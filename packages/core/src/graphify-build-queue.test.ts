@@ -162,6 +162,64 @@ describe('Graphify auto-build queue', () => {
     expect(calls[1]?.reason).toBe('memorySaved');
   });
 
+  describe('with several projects waiting', () => {
+    const started: string[] = [];
+    let releaseBuild: () => void = () => undefined;
+
+    beforeEach(() => {
+      started.length = 0;
+      vault.setGraphifyProjectSourceRoot('Second Project', sourceRoot);
+      queue = createQueue(async (request) => {
+        started.push(request.project);
+        await new Promise<void>((resolveRelease) => {
+          releaseBuild = resolveRelease;
+        });
+        return recordBuild(request, 'fresh');
+      });
+      // What a Graphify update does: it queues every project at the same moment.
+      queue.triggerAutoBuild('The Vault', { reason: 'runtimeUpdated' });
+      queue.triggerAutoBuild('Second Project', { reason: 'runtimeUpdated' });
+      timers.advanceBy(100);
+    });
+
+    it('builds one project at a time', async () => {
+      expect(started).toEqual(['The Vault']);
+      expect(vault.getGraphifyProjectState('Second Project')?.freshness).toBe('queued');
+
+      releaseBuild();
+      await queue!.waitForIdle('The Vault');
+      expect(started).toEqual(['The Vault', 'Second Project']);
+      expect(vault.getGraphifyProjectState('Second Project')?.freshness).toBe('building');
+
+      releaseBuild();
+      await queue!.waitForIdle('Second Project');
+      expect(vault.getGraphifyProjectState('Second Project')?.freshness).toBe('fresh');
+    });
+
+    it('drops a waiting build when its project is turned off', async () => {
+      vault.setGraphifyProjectEnabled('Second Project', false);
+
+      releaseBuild();
+      await queue!.waitForIdle('Second Project');
+
+      expect(started).toEqual(['The Vault']);
+      expect(vault.getGraphifyProjectState('Second Project')).toEqual(expect.objectContaining({
+        freshness: 'disabled',
+        lastError: null,
+      }));
+    });
+
+    it('starts no waiting build after it is disposed', async () => {
+      const running = queue!.waitForIdle('The Vault');
+      queue!.dispose();
+
+      releaseBuild();
+      await running;
+
+      expect(started).toEqual(['The Vault']);
+    });
+  });
+
   it('lets a manual rebuild preempt a debounced automatic build', async () => {
     const calls: GraphifyQueuedBuildRequest[] = [];
     queue = createQueue(async (request) => {

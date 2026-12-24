@@ -50,6 +50,11 @@ export const GraphifyInstallProfileSchema = z.enum(GRAPHIFY_INSTALL_PROFILES);
 // and reclaimed/reconciled. Shared by the build lock and the project-status recovery.
 export const GRAPHIFY_BUILD_STALE_MS = 35 * 60 * 1000;
 
+// Larger files (virtual disks, emulator images, installers) hold nothing Graphify can
+// map, and copying them for a build could fill the disk. Same as Graphify's own limit
+// for documents.
+export const GRAPHIFY_MAX_FILE_BYTES = 50 * 1024 * 1024;
+
 // Directory names that are never useful (and often harmful) to feed into Graphify:
 // VCS metadata, dependency/build output, and packaged Electron bundles. Copying a
 // packaged `app.asar` in particular breaks staging, because Electron's main process

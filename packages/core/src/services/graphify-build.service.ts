@@ -3,7 +3,11 @@ import { chmod, cp, lstat, mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { now } from '../utils/datetime.js';
 import { slugify } from '../rules/naming.js';
-import { GRAPHIFY_BUILD_STALE_MS, createGraphifySourceFilter } from '../rules/graphify.js';
+import {
+  GRAPHIFY_BUILD_STALE_MS,
+  GRAPHIFY_MAX_FILE_BYTES,
+  createGraphifySourceFilter,
+} from '../rules/graphify.js';
 import { exportGraphifyProjectCorpus } from './graphify-corpus.service.js';
 import { getGraphifyRuntimeConfig } from './graphify-config.service.js';
 import { assertGraphifySemanticBuildAllowed } from './graphify-quality.service.js';
@@ -196,7 +200,7 @@ async function runBuildGraphifyProjectGraph(
 
   await mkdir(paths.logsRoot, { recursive: true });
   await mkdir(paths.artifactRoot, { recursive: true });
-  const corpus = exportGraphifyProjectCorpus(db, vaultRoot, { project: status.project, buildMode }, workspaceRegistry);
+  const corpus = await exportGraphifyProjectCorpus(db, vaultRoot, { project: status.project, buildMode }, workspaceRegistry);
   // The graph reflects whatever was checked out at build time, not the remote branch.
   const sourceGit = corpus.sourceGit
     ? `${corpus.sourceGit.branch ?? '(detached HEAD)'} @ ${corpus.sourceGit.head ?? 'unknown'}`
@@ -549,16 +553,20 @@ async function clearReadonlyRecursive(target: string): Promise<void> {
   }
 }
 
-function shouldCopySourcePath(
+async function shouldCopySourcePath(
   sourceRoot: string,
   sourcePath: string,
   isExcluded: (relativePath: string) => boolean,
-): boolean {
+): Promise<boolean> {
   const relativePath = relative(sourceRoot, sourcePath).replace(/\\/g, '/');
   if (!relativePath) {
     return true;
   }
-  return !isExcluded(relativePath);
+  if (isExcluded(relativePath)) {
+    return false;
+  }
+  const stats = await lstat(sourcePath);
+  return !stats.isFile() || stats.size <= GRAPHIFY_MAX_FILE_BYTES;
 }
 
 function createBuildId(project: string): string {

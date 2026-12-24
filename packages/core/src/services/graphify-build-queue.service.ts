@@ -125,6 +125,8 @@ export class GraphifyBuildQueue {
   private readonly backoffMs: number;
   private readonly entries = new Map<string, QueueEntry>();
   private buildSequence = 0;
+  private building = false;
+  private readonly waitingForTurn: Array<() => void> = [];
 
   constructor(options: GraphifyBuildQueueOptions) {
     this.projectStore = options.projectStore;
@@ -271,6 +273,7 @@ export class GraphifyBuildQueue {
       this.clearQueuedTimer(entry);
     }
     this.entries.clear();
+    this.waitingForTurn.length = 0;
   }
 
   private runQueuedBuild(project: string): void {
@@ -310,31 +313,31 @@ export class GraphifyBuildQueue {
 
     entry.queuedBuildId = null;
     entry.scheduledForMs = null;
-    writeGraphifyProjectFreshness(this.projectStore, status.project, 'building', {
-      buildMode: status.buildMode,
-      latestBuildId: buildId,
-      lastBuildStartedAt: this.clock.isoNow(),
-      lastBuildCompletedAt: null,
-      lastError: null,
-    });
 
-    const request: GraphifyQueuedBuildRequest = {
-      project: status.project,
-      buildId,
-      buildMode: status.buildMode,
-      trigger,
-      reason,
-      coalescedReasons,
-    };
+    const activePromise = this.runInTurn(() => {
+      // The project may have been turned off while its build was waiting.
+      const eligibility = getBuildEligibility(this.projectStore.getProjectStatus(status.project));
+      if (!eligibility.ok) {
+        throw new Error(eligibility.reason);
+      }
 
-    let buildResult: Promise<GraphifyProjectBuildResult> | GraphifyProjectBuildResult;
-    try {
-      buildResult = this.buildExecutor(request);
-    } catch (error) {
-      buildResult = this.recordThrownFailure(status.project, status.buildMode, buildId, error, trigger);
-    }
+      writeGraphifyProjectFreshness(this.projectStore, status.project, 'building', {
+        buildMode: status.buildMode,
+        latestBuildId: buildId,
+        lastBuildStartedAt: this.clock.isoNow(),
+        lastBuildCompletedAt: null,
+        lastError: null,
+      });
 
-    const activePromise = Promise.resolve(buildResult)
+      return this.buildExecutor({
+        project: status.project,
+        buildId,
+        buildMode: status.buildMode,
+        trigger,
+        reason,
+        coalescedReasons,
+      });
+    })
       .then((result) => {
         this.recordResult(entry, result, trigger);
         return result;
@@ -364,6 +367,28 @@ export class GraphifyBuildQueue {
 
     entry.activePromise = activePromise;
     return activePromise;
+  }
+
+  /**
+   * Run one build at a time across all projects. A Graphify update queues every
+   * project at once, and each build reads, copies and maps a whole source folder.
+   */
+  private async runInTurn<T>(run: () => Promise<T> | T): Promise<T> {
+    if (this.building) {
+      await new Promise<void>((resolve) => this.waitingForTurn.push(resolve));
+    }
+    this.building = true;
+
+    try {
+      return await run();
+    } finally {
+      const startNext = this.waitingForTurn.shift();
+      if (startNext) {
+        startNext();
+      } else {
+        this.building = false;
+      }
+    }
   }
 
   private recordResult(
@@ -401,13 +426,16 @@ export class GraphifyBuildQueue {
     }
 
     const message = error instanceof Error ? error.message : String(error);
-    const state = writeGraphifyProjectFreshness(this.projectStore, project, 'failed', {
-      buildMode,
-      latestBuildId: buildId,
-      lastBuildCompletedAt: this.clock.isoNow(),
-      failureCountIncrement: 1,
-      lastError: message,
-    });
+    // A project that was turned off in the meantime stays turned off, not failed.
+    const state = getBuildEligibility(this.projectStore.getProjectStatus(project)).ok
+      ? writeGraphifyProjectFreshness(this.projectStore, project, 'failed', {
+          buildMode,
+          latestBuildId: buildId,
+          lastBuildCompletedAt: this.clock.isoNow(),
+          failureCountIncrement: 1,
+          lastError: message,
+        })
+      : null;
 
     return {
       buildId,
