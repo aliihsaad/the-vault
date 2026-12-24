@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  VAULT_COLLAB_PACKAGE_SPEC,
   VAULT_COLLAB_REPOSITORY_URL,
   detectVaultCollabRuntime,
   getDefaultVaultCollabRuntimeConfig,
@@ -114,6 +115,12 @@ describe('Vault Collab extension runtime config', () => {
     ]);
   });
 
+  it('pins Vault Collab to one commit, in the short form that npm starts quickly', () => {
+    const [url, commit] = VAULT_COLLAB_PACKAGE_SPEC.split('#');
+    expect(url).toBe(VAULT_COLLAB_REPOSITORY_URL);
+    expect(commit).toMatch(/^[0-9a-f]{12}$/);
+  });
+
   it('uses the public GitHub repo for managed install preview when runtime is missing', () => {
     const vaultRoot = mkdtempSync(join(tmpdir(), 'vault-collab-managed-'));
     const config = getDefaultVaultCollabRuntimeConfig(vaultRoot);
@@ -125,7 +132,7 @@ describe('Vault Collab extension runtime config', () => {
     expect(status.message).toContain('GitHub npm exec install check');
     expect(plan.repositoryUrl).toBe(VAULT_COLLAB_REPOSITORY_URL);
     expect(plan.commands).toEqual([
-      `$db = "${config.databasePath}"; New-Item -ItemType Directory -Force -Path (Split-Path $db) | Out-Null; npm exec --yes --package ${VAULT_COLLAB_REPOSITORY_URL} -- vault-collab check --db $db`,
+      `$db = "${config.databasePath}"; New-Item -ItemType Directory -Force -Path (Split-Path $db) | Out-Null; npm exec --yes --package ${VAULT_COLLAB_PACKAGE_SPEC} -- vault-collab check --db $db`,
     ]);
     expect(plan.notes.join('\n')).toContain('no source checkout is required');
     expect(plan.notes.join('\n')).toContain('does not run it silently');

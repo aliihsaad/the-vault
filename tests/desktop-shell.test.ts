@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { VAULT_COLLAB_PACKAGE_SPEC } from '../packages/core/src/services/vault-collab-runtime.service.js';
 
 describe('desktop shell navigation', () => {
   const appSource = readFileSync(join(process.cwd(), 'packages/desktop/src/App.tsx'), 'utf8');
@@ -54,6 +55,14 @@ describe('desktop shell navigation', () => {
 
   it('never switches AI enrichment back on by itself', () => {
     expect(electronMainSource).not.toContain("setSetting('enrichment_enabled'");
+  });
+
+  it('starts the pinned Vault Collab version everywhere', () => {
+    const unpinned = /'https:\/\/github\.com\/aliihsaad\/vault-collab'/;
+    expect(electronMainSource).not.toMatch(unpinned);
+    expect(electronMainSource.match(/VAULT_COLLAB_PACKAGE_SPEC,\s*'--'/g)).toHaveLength(2);
+    // The renderer cannot import core, so its fallback snippet repeats the value.
+    expect(connectPanelSource).toContain(`'--package', '${VAULT_COLLAB_PACKAGE_SPEC}', '--'`);
   });
 
   it('keeps the executor status current without a task event', () => {

@@ -305,3 +305,13 @@ one of its memories stayed queued. Settings and the agent page were tried in a b
 ## Verified
 486 tests, type checks and builds. Three rounds of five processes racing for an abandoned
 backup: one backup each, no errors. Both screens checked in a browser with made-up data.
+
+# Tests on every push, fixed vault-collab version (2026-12-24)
+
+- [x] Managed mode runs one `vault-collab` commit, in all five places that start it or show the
+      command. Written with 12 characters: with all 40, npm rebuilds the package on each start
+      (about 10.7 s instead of 4 to 5 s)
+- [x] `.github/workflows/ci.yml` runs the type check and all tests on every branch push
+
+To move to a newer vault-collab, change the commit in `vault-collab-runtime.service.ts` and in
+`ConnectPanel.tsx`; a test fails if the two differ.

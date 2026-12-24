@@ -4,6 +4,12 @@ import type { VaultCollabRuntimeConfig } from '../types/vault-collab.js';
 
 export const VAULT_COLLAB_REPOSITORY_URL = 'https://github.com/aliihsaad/vault-collab';
 
+/**
+ * The Vault Collab commit this version runs. Keep it at 12 characters: given all
+ * 40, npm rebuilds the package on every start, which takes over twice as long.
+ */
+export const VAULT_COLLAB_PACKAGE_SPEC = `${VAULT_COLLAB_REPOSITORY_URL}#55abcd6f9ad4`;
+
 export interface VaultCollabDetectedPath {
   available: boolean;
   path: string | null;
@@ -155,7 +161,7 @@ function buildManagedVaultCollabCheckCommand(databasePath: string): string {
   return [
     `$db = "${escapePowerShellDoubleQuotedString(databasePath)}"`,
     'New-Item -ItemType Directory -Force -Path (Split-Path $db) | Out-Null',
-    `npm exec --yes --package ${VAULT_COLLAB_REPOSITORY_URL} -- vault-collab check --db $db`,
+    `npm exec --yes --package ${VAULT_COLLAB_PACKAGE_SPEC} -- vault-collab check --db $db`,
   ].join('; ');
 }
 

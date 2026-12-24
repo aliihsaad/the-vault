@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Vault Collab: managed mode now runs one fixed `vault-collab` commit instead of whatever is newest on its main branch. Clients that are already set up keep the old command and show as not connected until you press Connect Vault Collab MCP in Settings -> Client setup.
+- Repository: every branch push now runs the type check and all tests on GitHub.
+
 ## v0.6.8 - 2026-12-24
 
 Fixes Vault sometimes being unreachable when a client starts, adds automatic database backups, runs background tasks without a click, and updates all vulnerable dependencies that ship.

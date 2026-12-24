@@ -11,6 +11,7 @@ import {
   executeVaultCollabHandoffActions,
   redactVaultCollabActionInvocation,
 } from './services/vault-collab-actions.service.js';
+import { VAULT_COLLAB_PACKAGE_SPEC } from './services/vault-collab-runtime.service.js';
 import type { VaultCollabLaunchRequestSnapshot, VaultCollabRuntimeConfig } from './types/vault-collab.js';
 
 const config: VaultCollabRuntimeConfig = {
@@ -62,6 +63,12 @@ function makeLaunchRequest(
 }
 
 describe('Vault Collab dashboard action invocation', () => {
+  it('runs the pinned Vault Collab version in managed mode', () => {
+    const invocation = buildVaultCollabHandoffActionsInvocation({ ...config, runtimeMode: 'managed' }, actor, 'vc_handoff_1');
+    expect(invocation.command).toBe('npm');
+    expect(invocation.args.slice(0, 6)).toEqual(['exec', '--yes', '--package', VAULT_COLLAB_PACKAGE_SPEC, '--', 'vault-collab']);
+  });
+
   it('builds token-free Codex launch commands with workspace and role context', () => {
     const launchCommand = buildVaultCollabLaunchCommand(makeLaunchRequest());
 

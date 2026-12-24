@@ -39,6 +39,7 @@ import {
   resolveGraphifyCommandForRuntimeConfig,
   resolveVaultCollabCliPath,
   resolveVaultCollabMcpServerPath,
+  VAULT_COLLAB_PACKAGE_SPEC,
   Vault,
   GRAPHIFY_IGNORE_FILENAME,
   createGraphifySourceFilter,
@@ -534,7 +535,7 @@ function buildVaultCollabCliCommand(config: VaultCollabRuntimeConfig): { command
   if (config.runtimeMode === 'managed') {
     return {
       command: 'npm',
-      args: ['exec', '--yes', '--package', 'https://github.com/aliihsaad/vault-collab', '--', 'vault-collab'],
+      args: ['exec', '--yes', '--package', VAULT_COLLAB_PACKAGE_SPEC, '--', 'vault-collab'],
     };
   }
 
@@ -3655,7 +3656,7 @@ app.whenReady().then(() => {
           'exec',
           '--yes',
           '--package',
-          'https://github.com/aliihsaad/vault-collab',
+          VAULT_COLLAB_PACKAGE_SPEC,
           '--',
           'vault-collab-mcp',
           '--db',

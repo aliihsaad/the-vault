@@ -1,0 +1,53 @@
+name: Tests
+
+# Runs on every branch push. Tags are left to the release workflow.
+on:
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces the run before it.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests and types
+    # The same Windows and Node.js versions as the release build.
+    runs-on: windows-2022
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          # The tests don't start the app, so its download is not needed.
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+
+      # Also builds core, which the tests import.
+      - name: Typecheck
+        run: pnpm lint
+
+      # Runs even if the type check fails, so one push shows both results.
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: pnpm test
