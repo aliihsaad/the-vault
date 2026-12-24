@@ -34,6 +34,38 @@ describe('desktop shell navigation', () => {
   const codexSkillSource = readFileSync(join(process.cwd(), 'skills/codex-vault-skill.md'), 'utf8');
   const claudeSkillSource = readFileSync(join(process.cwd(), 'skills/claude-vault-skill.md'), 'utf8');
 
+  it('backs up the vault database while the app runs', () => {
+    expect(electronMainSource).toContain('vault.startAutomaticBackups(');
+    expect(electronMainSource).toContain('taskExecutor.startAfter(');
+  });
+
+  it('turns background tasks on and off for every Vault process', () => {
+    expect(electronMainSource).toContain('...taskExecutor.turnOn(),');
+    expect(electronMainSource).toContain('...taskExecutor.turnOff(),');
+  });
+
+  it('tells agents to leave the background task switch to the user', () => {
+    for (const guide of [codexSkillSource, claudeSkillSource]) {
+      expect(guide).toContain('call `vault_start_task_executor` only when the user asks for it');
+      expect(guide).not.toContain('should run queued work and the executor is stopped');
+      expect(guide).not.toContain('If the executor is stopped and this process should run the queue');
+    }
+  });
+
+  it('never switches AI enrichment back on by itself', () => {
+    expect(electronMainSource).not.toContain("setSetting('enrichment_enabled'");
+  });
+
+  it('keeps the executor status current without a task event', () => {
+    expect(agentSource).toContain('setInterval(() => void refreshExecutorStatus(), EXECUTOR_STATUS_REFRESH_MS)');
+    expect(agentSource).toContain('clearInterval(timer)');
+  });
+
+  it('does not save settings that were never loaded', () => {
+    expect(settingsSource).toContain('disabled={loading || saving || !settingsLoaded}');
+    expect(agentSource).toContain('disabled={saving || !settings}');
+  });
+
   it('removes Recall Console from the primary desktop shell', () => {
     expect(appSource).not.toContain('Recall Console');
     expect(appSource).not.toContain('ChatView');

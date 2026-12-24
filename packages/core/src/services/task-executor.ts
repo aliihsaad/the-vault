@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
@@ -51,6 +52,8 @@ export interface TaskExecutorStatus {
   lastTickAt: string | null;
   lastCompletedAt: string | null;
   lastError: string | null;
+  /** Why the queue is not being worked on right now, if it isn't. */
+  idleReason: string | null;
   processedCount: number;
   failedCount: number;
 }
@@ -107,7 +110,12 @@ interface TaskExecutionSuccess {
 }
 
 export class TaskExecutor {
-  private static readonly MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000;
+  // Pause when different tasks fail in a row, doubling up to the maximum.
+  private static readonly FIRST_PAUSE_MS = 60 * 1000;
+  private static readonly MAX_PAUSE_MS = 60 * 60 * 1000;
+  // Looking up the provider decrypts its key, which is too slow for every poll.
+  private static readonly PROVIDER_CHECK_INTERVAL_MS = 60 * 1000;
+  private readonly runnerId = randomUUID();
   private readonly vault: Vault;
   private readonly getApiKey: () => string;
   private readonly getProviderConfig?: () => AiProviderConfig;
@@ -116,15 +124,21 @@ export class TaskExecutor {
   private readonly pollIntervalMs: number;
   private readonly createClient: (apiKey: string, modelId: string, providerConfig?: AiProviderConfig) => TaskExecutorClient;
   private timer: NodeJS.Timeout | null = null;
+  private startTimer: NodeJS.Timeout | null = null;
   private running = false;
   private processing = false;
   private activeTaskUid: string | null = null;
   private lastTickAt: string | null = null;
   private lastCompletedAt: string | null = null;
   private lastError: string | null = null;
+  private idleReason: string | null = null;
+  private lastFailedTaskUid: string | null = null;
+  private failuresInARow = 0;
+  private pausedUntil = 0;
+  private providerIssue: string | null = null;
+  private providerCheckedAt = 0;
   private processedCount = 0;
   private failedCount = 0;
-  private lastMaintenanceRunAt = 0;
 
   constructor(options: TaskExecutorOptions) {
     this.vault = options.vault;
@@ -157,7 +171,11 @@ export class TaskExecutor {
       return this.getStatus();
     }
 
+    this.cancelDelayedStart();
     this.running = true;
+    this.clearFailures();
+    this.pausedUntil = 0;
+    this.providerCheckedAt = 0;
     this.timer = setInterval(() => {
       void this.tick();
     }, this.pollIntervalMs);
@@ -166,35 +184,82 @@ export class TaskExecutor {
     return this.getStatus();
   }
 
+  /** Start later, so opening the app or answering a client's first calls comes first. */
+  startAfter(delayMs: number): void {
+    this.cancelDelayedStart();
+    this.startTimer = setTimeout(() => this.start(), delayMs);
+    this.startTimer.unref();
+  }
+
+  private cancelDelayedStart(): void {
+    if (this.startTimer) {
+      clearTimeout(this.startTimer);
+      this.startTimer = null;
+    }
+  }
+
+  /** Turn background tasks on in every Vault process, and work on them now. */
+  turnOn(): TaskExecutorStatus {
+    this.vault.setSetting('background_tasks_enabled', true);
+    this.stop(); // So a pause or an earlier provider check doesn't delay it.
+    return this.start();
+  }
+
+  /**
+   * Turn background tasks off in every Vault process. Stopping only this one
+   * would hand the queue to the next. Polling goes on, for the memory clean-up
+   * and to notice when the switch is turned on again.
+   */
+  turnOff(): TaskExecutorStatus {
+    this.vault.setSetting('background_tasks_enabled', false);
+    return this.getStatus();
+  }
+
+  /** End this process's part, for when it closes. Another one takes over. */
   stop(): TaskExecutorStatus {
+    this.cancelDelayedStart();
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
     }
 
-    this.running = false;
+    if (this.running) {
+      this.running = false;
+      this.idleReason = null;
+      try {
+        this.vault.releaseTaskRunner(this.runnerId);
+      } catch {
+        // Another process takes the role over once this one has been silent.
+      }
+    }
     return this.getStatus();
   }
 
   isRunning(): boolean {
-    return this.running;
+    return this.running && this.vault.getSetting('background_tasks_enabled') !== false;
   }
 
   getStatus(): TaskExecutorStatus {
     return {
-      running: this.running,
+      running: this.isRunning(),
       pollIntervalMs: this.pollIntervalMs,
       activeTaskUid: this.activeTaskUid,
       lastTickAt: this.lastTickAt,
       lastCompletedAt: this.lastCompletedAt,
       lastError: this.lastError,
+      idleReason: this.idleReason,
       processedCount: this.processedCount,
       failedCount: this.failedCount,
     };
   }
 
   private async tick(): Promise<void> {
-    if (!this.running || this.processing) {
+    if (!this.running) {
+      return;
+    }
+
+    if (this.processing) {
+      this.confirmRunnerRole();
       return;
     }
 
@@ -202,8 +267,14 @@ export class TaskExecutor {
     this.lastTickAt = new Date().toISOString();
 
     try {
+      this.cleanUpMemoriesIfDue();
+
+      this.idleReason = this.findIdleReason();
+      if (this.idleReason) {
+        return;
+      }
+
       this.recoverStaleTasks();
-      this.runMaintenanceIfDue();
 
       const task = this.vault.claimNextTask();
       if (!task) {
@@ -229,6 +300,7 @@ export class TaskExecutor {
       this.processedCount += 1;
       this.lastCompletedAt = new Date().toISOString();
       this.lastError = null;
+      this.clearFailures();
 
       const dutyApply = this.applyDutyResultIfNeeded(completedTask);
       this.emit('task-completed', completedTask, `Completed task: ${task.title}`, {
@@ -241,21 +313,13 @@ export class TaskExecutor {
       this.failedCount += 1;
 
       if (this.activeTaskUid) {
-        const failedTask = this.vault.getTask(this.activeTaskUid);
-        if (failedTask && failedTask.status === 'cancelled') {
-          this.emit('task-cancelled', failedTask, `Task was cancelled during execution: ${failedTask.title}`);
-        } else if (failedTask && failedTask.retryCount < failedTask.maxRetries) {
-          const retriedTask = this.vault.retryTask(failedTask.taskUid);
-          this.emit('task-retried', retriedTask, `Retrying task: ${failedTask.title}`, {
-            error: message,
-            retryCount: retriedTask?.retryCount ?? failedTask.retryCount + 1,
-            maxRetries: failedTask.maxRetries,
-          });
-        } else if (failedTask) {
-          const finalizedTask = this.vault.failTask(failedTask.taskUid, message);
-          this.emit('task-failed', finalizedTask, `Failed task: ${failedTask.title}`, {
-            error: message,
-          });
+        this.noteFailure(this.activeTaskUid);
+        try {
+          this.recordFailure(this.activeTaskUid, message);
+        } catch (recordError) {
+          // Nothing awaits a tick, so an error escaping here would end the
+          // whole process. Stale-task recovery requeues the task later.
+          this.lastError = recordError instanceof Error ? recordError.message : String(recordError);
         }
       }
     } finally {
@@ -264,9 +328,78 @@ export class TaskExecutor {
     }
   }
 
+  private recordFailure(taskUid: string, message: string): void {
+    const failedTask = this.vault.getTask(taskUid);
+    if (failedTask && failedTask.status === 'cancelled') {
+      this.emit('task-cancelled', failedTask, `Task was cancelled during execution: ${failedTask.title}`);
+    } else if (failedTask && failedTask.retryCount < failedTask.maxRetries) {
+      const retriedTask = this.vault.retryTask(failedTask.taskUid);
+      this.emit('task-retried', retriedTask, `Retrying task: ${failedTask.title}`, {
+        error: message,
+        retryCount: retriedTask?.retryCount ?? failedTask.retryCount + 1,
+        maxRetries: failedTask.maxRetries,
+      });
+    } else if (failedTask) {
+      const finalizedTask = this.vault.failTask(failedTask.taskUid, message);
+      this.emit('task-failed', finalizedTask, `Failed task: ${failedTask.title}`, {
+        error: message,
+      });
+    }
+  }
+
+  private clearFailures(): void {
+    this.lastFailedTaskUid = null;
+    this.failuresInARow = 0;
+  }
+
+  /**
+   * One task that fails is put behind the others when it is retried. Different
+   * tasks failing in a row point to the provider, so the whole queue pauses.
+   * Without that, one outage would fail every task.
+   */
+  private noteFailure(taskUid: string): void {
+    const otherTaskFailedBefore = this.lastFailedTaskUid !== null && this.lastFailedTaskUid !== taskUid;
+    this.lastFailedTaskUid = taskUid;
+    if (!otherTaskFailedBefore) return;
+
+    const pauseMs = Math.min(TaskExecutor.FIRST_PAUSE_MS * 2 ** this.failuresInARow, TaskExecutor.MAX_PAUSE_MS);
+    this.failuresInARow += 1;
+    this.pausedUntil = Date.now() + pauseMs;
+  }
+
+  private findIdleReason(): string | null {
+    // Before claiming the role: a process without a usable provider must not
+    // keep it from one that has one.
+    if (Date.now() - this.providerCheckedAt >= TaskExecutor.PROVIDER_CHECK_INTERVAL_MS) {
+      const { primary, fallback } = this.resolveProviderChain();
+      const usable = [primary, fallback].some(isProviderConfigUsable);
+      this.providerIssue = usable ? null : getProviderConfigurationError(primary.provider);
+      this.providerCheckedAt = Date.now();
+    }
+    if (this.providerIssue) {
+      return this.providerIssue;
+    }
+
+    const claim = this.vault.claimTaskRunner(this.runnerId);
+    if (!claim.granted) {
+      return claim.reason;
+    }
+
+    return Date.now() < this.pausedUntil
+      ? `Waiting because several tasks failed in a row. Next try at ${new Date(this.pausedUntil).toISOString()}.`
+      : null;
+  }
+
+  private confirmRunnerRole(): void {
+    try {
+      this.vault.claimTaskRunner(this.runnerId);
+    } catch {
+      // Tried again on the next tick, well before the role times out.
+    }
+  }
+
   private applyDutyResultIfNeeded(task: VaultTask): { applied: boolean; appliedFields: string[] } | null {
-    const dutyType = task.context?.dutyType;
-    if (dutyType !== 'post_save_enrich' && dutyType !== 'post_save_organize') {
+    if (!isMetadataDuty(task)) {
       return null;
     }
 
@@ -310,15 +443,16 @@ export class TaskExecutor {
     }
   }
 
-  private runMaintenanceIfDue(): void {
-    const nowMs = Date.now();
-    if (this.lastMaintenanceRunAt !== 0 && (nowMs - this.lastMaintenanceRunAt) < TaskExecutor.MAINTENANCE_INTERVAL_MS) {
-      return;
-    }
+  /** Needs no AI, so it doesn't depend on a provider or on who runs the queue. */
+  private cleanUpMemoriesIfDue(): void {
+    try {
+      if (!this.vault.claimMemoryCleanUp()) return;
 
-    this.vault.executeStaleArchival();
-    this.vault.executeAutoPromotion();
-    this.lastMaintenanceRunAt = nowMs;
+      this.vault.executeStaleArchival(); // Has its own switch in Settings.
+      if (this.isRunning()) this.vault.executeAutoPromotion();
+    } catch (error) {
+      this.lastError = `Memory clean-up failed: ${error instanceof Error ? error.message : String(error)}`;
+    }
   }
 
   private async executeTask(task: VaultTask): Promise<TaskExecutionSuccess> {
@@ -529,7 +663,9 @@ export class TaskExecutor {
 
   private async buildProjectContextBlock(task: VaultTask): Promise<string> {
     const project = task.project?.trim();
-    if (!project || task.context?.skipProjectContext === true) {
+    // Metadata duties carry all they need in their prompt. Recalling context
+    // for them costs two more AI calls and counts as using those memories.
+    if (!project || task.context?.skipProjectContext === true || isMetadataDuty(task)) {
       return '';
     }
 
@@ -540,6 +676,7 @@ export class TaskExecutor {
       maxRecall: PROJECT_CONTEXT_RECALL_LIMIT,
       maxLatest: PROJECT_CONTEXT_RECENT_MEMORIES,
       maxLogs: PROJECT_CONTEXT_RECENT_LOGS,
+      excludeProject: (name) => this.vault.isProjectHeldBack(name),
     });
 
     return pack.markdown;
@@ -594,6 +731,12 @@ function getRouteModelIds(route: ModelRouteConfig): string[] {
   return [route.modelId, route.fallbackModelId]
     .filter((model): model is string => typeof model === 'string' && model.trim().length > 0)
     .filter((model, index, models) => models.indexOf(model) === index);
+}
+
+/** Duties that only suggest tags and keywords for one saved memory. */
+function isMetadataDuty(task: VaultTask): boolean {
+  const dutyType = task.context?.dutyType;
+  return dutyType === 'post_save_enrich' || dutyType === 'post_save_organize';
 }
 
 function getProviderConfigurationError(provider: AiProviderId): string {

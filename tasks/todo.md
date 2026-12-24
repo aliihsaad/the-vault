@@ -206,3 +206,102 @@ tests need the Node-v137 build in node_modules, electron-builder needs Electron-
 They overwrite each other locally. Sequence that works: `prebuild-install` (Node
 build) → run tests → `pnpm --filter @the-vault/desktop build` (electron-builder
 rebuilds to v132 during packaging). CI does a clean install so it is unaffected.
+
+---
+
+# Vault unreachable at startup (2026-12-24)
+
+## Root cause
+`initializeSchema()` took the Open-Loops v2 pre-migration snapshot (read + SHA-256 of
+every memory file) on every start, although the ledger row has existed since 23 July.
+The MCP server did this before `server.connect()`, so clients timed out.
+
+## Done
+- [x] Skip the snapshot once the migration is in `migration_ledger`
+- [x] Connect first, open the vault on the first tool call, retry after a failure
+- [x] Log startup timings, connection errors, crashes and exits to stderr
+- [x] Packaged-runtime check calls a tool before looking for the database
+
+## Verified
+Fresh copy of the live vault (4,650 files not opened yet): v0.6.7 answered the
+handshake in 42.7 s and 50.9 s, this change in 0.46 s.
+
+## Open
+- [ ] Release and install; running clients keep the old server until then
+- [ ] 8 mid-session disconnects are unexplained; check the new stderr lines next time
+
+# Bundled with it: backups and UID recall (2026-12-24)
+
+- [x] `extractMemoryUidTokens` keeps a trailing `-` (70 live UIDs end in one; it also made
+      `task-system.test.ts` fail about 1 run in 64)
+- [x] Daily verified backup in `backups/auto`, 7 daily + 4 weekly, run by MCP server and app
+- [x] Copy from a pinned read snapshot: plain `db.backup()` restarts on every write by
+      another process and never finished while one kept writing
+
+Trial on a copy of the live vault (74 MB): five processes at once plus a constant writer
+gave one backup in under a second, longest pause 176 ms, and it opened as a working vault.
+
+# Bundled with it: background tasks and dependencies (2026-12-24)
+
+## Root cause
+Nothing started the task executor except the Start button in the app (or an undocumented
+env var), so 324 `post_save_organize` tasks had waited since 4 November.
+
+## Done
+- [x] Start it in the MCP server and the app two minutes in; one process holds the
+      `task_runner` role, released on stop, taken over after 2 minutes of silence
+- [x] Pause after failures, wait without a provider, survive database errors
+- [x] Metadata duties skip project context: one AI call per task instead of three
+- [x] Lifecycle clean-up rests by last change or access, and follows its settings
+- [x] `background_tasks_enabled` switch in Settings -> Agent duties
+- [x] `background_tasks_held_projects`: those tasks stay queued, and the project review
+      after a save skips them too
+- [x] Dependencies: 154 advisories (6 critical) down to 25, none in what ships
+- [x] `deploy-mcp.js` reads its dependencies from the workspace packages
+
+## Verified
+Four real servers on a copy of the live vault with a fake local provider: 324 tasks in
+33 s, 324 AI calls, never two at once, takeover in under 50 ms. zod 3 and 4 agree on 270
+validation inputs, and the tool list clients see has the same 54 tools and required fields.
+
+## Open
+- [ ] The first clean-up after installing moves about 414 idle memories (202 to stale,
+      83 archived, 129 to pending delete); it runs a minute after the first check for a
+      due backup, and does not wait for that backup
+- [ ] The rest is in electron-builder's own tar, minimatch and semver (build machine only)
+
+# Fixes from the v0.6.8 review (2026-12-24)
+
+- [x] Settings and the agent page can't be saved before they have loaded
+- [x] Stop and Start change `background_tasks_enabled`, so they apply to every process
+- [x] `enrichment_enabled` stops all saves, recalls and background tasks from calling the AI;
+      the app no longer turns it back on
+- [x] The memory clean-up has its own hourly claim (`memory_clean_up_at`), apart from the AI queue
+- [x] Tasks that name a held-back project's memory wait too, and linked memories stay out of prompts
+- [x] Merging a held-back project holds back the target
+- [x] A failed task waits behind the others; only different tasks failing in a row pause the queue
+- [x] Agent guides no longer say to start a stopped executor
+
+## Verified
+476 tests, type checks and builds. On a copy of the live vault: 283 of 324 waiting tasks were
+claimed in 0.36 s, none from the held-back project, and one task from another project that names
+one of its memories stayed queued. Settings and the agent page were tried in a browser with fake data.
+
+## Open
+- [ ] The first start of the bundled server after its files are written takes 14-17 s, then 0.5 s.
+      Most likely Windows scanning new files; the client limit is 30 s
+
+# Fixes from the PR review comments (2026-12-24)
+
+- [x] Held-back names match in any case, also with accents and umlauts (SQLite's NOCASE only
+      folds A to Z), and a memory's UID counts in any letter case
+- [x] Held-back list is one name per line, so names with commas survive a save
+- [x] Recall by UID prefers the longest UID that exists and ignores dashes after it
+- [x] Only one process can replace an abandoned partial backup (database write lock)
+- [x] The agent page refreshes the executor status every 5 seconds
+- [x] Changelog: unreadable files still matter until the migration is recorded, and the
+      executor waits for the backup check, not for the backup
+
+## Verified
+486 tests, type checks and builds. Three rounds of five processes racing for an abandoned
+backup: one backup each, no errors. Both screens checked in a browser with made-up data.

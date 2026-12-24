@@ -11,7 +11,6 @@ import {
   type PriorityValue,
 } from '../rules/controlled-values.js';
 import { isWithinDays } from '../utils/datetime.js';
-import { extractMemoryUidTokens } from '../utils/memory-uid.js';
 
 // ---------------------------------------------------------------------------
 // Scoring weights
@@ -118,8 +117,9 @@ export function queryHasRelevanceInputs(query: RecallQuery): boolean {
 export function rankCandidates(
   candidates: MemoryItem[],
   query: RecallQuery,
+  requestedItemUids: string[] = [],
 ): RankedCandidate[] {
-  const ranked = candidates.map((item) => scoreCandidate(item, query));
+  const ranked = candidates.map((item) => scoreCandidate(item, query, requestedItemUids));
   const relevanceFirst = queryHasRelevanceInputs(query);
 
   ranked.sort((a, b) => {
@@ -137,14 +137,11 @@ export function rankCandidates(
 /**
  * Score a single candidate against a recall query.
  */
-function scoreCandidate(item: MemoryItem, query: RecallQuery): RankedCandidate {
+function scoreCandidate(item: MemoryItem, query: RecallQuery, requestedItemUids: string[]): RankedCandidate {
   const signals: Record<string, number> = {};
   let score = 0;
-  const requestedMemoryUids = extractMemoryUidTokens(query.queryText, query.subject, query.keywords, query.tags)
-    .map((uid) => uid.toLowerCase());
-  const itemUid = item.itemUid.toLowerCase();
 
-  if (requestedMemoryUids.includes(itemUid)) {
+  if (requestedItemUids.includes(item.itemUid)) {
     signals.memoryUidExact = WEIGHTS.MEMORY_UID_EXACT;
     score += WEIGHTS.MEMORY_UID_EXACT;
   }

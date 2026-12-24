@@ -9,13 +9,14 @@ import { getRawDatabase } from '../database/connection.js';
 import { logActivity } from './log.service.js';
 import { saveMemory } from './save.service.js';
 import { generateItemUid } from '../utils/uid.js';
+import { extractMemoryUidTokens } from '../utils/memory-uid.js';
 import { now } from '../utils/datetime.js';
 import { CreateTaskInputSchema, FindTaskQuerySchema } from '../rules/validation.js';
 import { evaluateProjectGate, evaluateProjectGateSnapshot } from './project-gate.service.js';
 import { getProject } from './project.service.js';
 import { OpenLoopServiceError } from './open-loop-errors.js';
 import { resolveModelRoute, mergeRoutingTable, DEFAULT_MODEL_ROUTING } from '../rules/model-routing.js';
-import { getSetting, getPrimaryProviderId, getRoutingTableKey } from '../config/settings.js';
+import { getSetting, heldBackProjectMatcher, getPrimaryProviderId, getRoutingTableKey } from '../config/settings.js';
 import type { AiProviderId } from './openrouter-client.js';
 import type { VaultTask, CreateTaskInput, FindTaskQuery, SaveMemoryResult, TaskQueueStats, ModelRoutingTable } from '../types/index.js';
 import type { MemoryType, RoutineType, TaskType } from '../rules/controlled-values.js';
@@ -23,6 +24,9 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type * as schema from '../database/schema.js';
 
 type DB = BetterSQLite3Database<typeof schema>;
+
+/** A failed task waits 1 minute before its next try, then 2, 4 and so on, up to this. */
+const MAX_RETRY_WAIT_MINUTES = 60;
 
 // ---------------------------------------------------------------------------
 // Create Task
@@ -308,6 +312,9 @@ export function getTask(
  * Atomically claim the next pending task.
  * Sets status to 'running' and startedAt to now.
  * Uses raw SQL for atomic UPDATE...WHERE...LIMIT 1 with RETURNING.
+ * Tasks of held-back projects stay pending, and so do tasks of other projects
+ * that name one of their memories, such as a summary across projects.
+ * A task that failed goes behind the others and waits before its next try.
  */
 export function claimNextTask(
   db: DB,
@@ -317,12 +324,23 @@ export function claimNextTask(
   if (!raw) throw new Error('Database not initialized');
 
   const claim = raw.transaction(() => {
+    const isHeldBack = heldBackProjectMatcher(db);
+    const waitingProjects = raw.prepare(`
+      SELECT DISTINCT project FROM tasks WHERE status = 'pending' AND project IS NOT NULL
+    `).pluck().all() as string[];
+    const heldBack = JSON.stringify(waitingProjects.filter(isHeldBack));
+    const skipped: string[] = [];
     while (true) {
       const typeFilter = taskType ? 'AND task_type = ?' : '';
       const candidate = raw.prepare(`
         SELECT * FROM tasks
         WHERE status = 'pending' ${typeFilter}
+          AND COALESCE(project, '') NOT IN (SELECT value FROM json_each(?))
+          AND task_uid NOT IN (SELECT value FROM json_each(?))
+          AND (retry_count = 0 OR ABS(julianday(?) - julianday(updated_at)) * 1440
+            >= MIN(${MAX_RETRY_WAIT_MINUTES}, 1 << (retry_count - 1)))
         ORDER BY
+          retry_count > 0,
           CASE priority
             WHEN 'urgent' THEN 0
             WHEN 'high' THEN 1
@@ -331,10 +349,14 @@ export function claimNextTask(
           END,
           created_at ASC
         LIMIT 1
-      `).get(...(taskType ? [taskType] : [])) as Record<string, unknown> | undefined;
+      `).get(...(taskType ? [taskType] : []), heldBack, JSON.stringify(skipped), now()) as Record<string, unknown> | undefined;
       if (!candidate) return null;
 
       const task = mapRawRow(candidate);
+      if (namesMemoryOf(raw, isHeldBack, task.title, task.prompt, candidate.context_json as string | null)) {
+        skipped.push(task.taskUid);
+        continue;
+      }
       const lifecycle = decodeTaskContext(candidate.context_json as string | null);
       const project = task.project ? getProject(db, task.project) : null;
       if (!task.project || !project) {
@@ -382,6 +404,24 @@ export function claimNextTask(
   });
 
   return claim.immediate();
+}
+
+/**
+ * Whether any of the texts mentions the UID of a memory whose project matches.
+ * Ignores the case of the UID, because recall finds the memory that way too.
+ */
+function namesMemoryOf(
+  raw: NonNullable<ReturnType<typeof getRawDatabase>>,
+  isMatch: (project: string) => boolean,
+  ...texts: Array<string | null>
+): boolean {
+  const itemUids = extractMemoryUidTokens(...texts).map((uid) => uid.toLowerCase());
+  if (itemUids.length === 0) return false;
+
+  const projects = raw.prepare(`
+    SELECT DISTINCT project FROM memory_items WHERE lower(item_uid) IN (SELECT value FROM json_each(?))
+  `).pluck().all(JSON.stringify(itemUids)) as string[];
+  return projects.some(isMatch);
 }
 
 // ---------------------------------------------------------------------------

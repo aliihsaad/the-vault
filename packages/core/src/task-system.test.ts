@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { eq } from 'drizzle-orm';
 import { Vault } from './index.js';
+import { getRawDatabase } from './database/connection.js';
 import { memoryItems, tasks } from './database/schema.js';
 
 describe('task delegation system', () => {
@@ -409,6 +410,9 @@ describe('task delegation system', () => {
     expect(retried?.startedAt).toBeNull();
     expect(retried?.errorMessage).toBeNull();
 
+    expect(vault.claimNextTask('coding')).toBeNull(); // Waits a minute before its next try.
+    getRawDatabase()!.prepare('UPDATE tasks SET updated_at = ? WHERE task_uid = ?')
+      .run(new Date(Date.now() - 61_000).toISOString(), task.taskUid);
     const runningAgain = vault.claimNextTask('coding');
     expect(runningAgain?.taskUid).toBe(task.taskUid);
 
@@ -783,6 +787,43 @@ describe('task delegation system', () => {
 
     expect(pack.topMatches[0]?.item.itemUid).toBe(target.item.itemUid);
     expect(pack.topMatches[0]?.reasons).toContain('exact memory UID match');
+  });
+
+  it('lists a requested memory of another project that did not fit the limit', async () => {
+    const saveElsewhere = (title: string) => vault.saveMemory({
+      title, project: 'Elsewhere', memoryType: 'summary', subject: 'note', summary: 'Generic copy.', sourceApp: 'codex',
+    }).item.itemUid;
+    const requested = [saveElsewhere('First'), saveElsewhere('Second')];
+
+    const pack = await vault.recallContext({ project: 'Vault', queryText: requested.join(' and '), limit: 1 });
+    const shown = [...pack.topMatches, ...(pack.crossProject ?? [])].map((match) => match.item.itemUid);
+    expect(shown.sort()).toEqual(requested.sort());
+  });
+
+  describe('recall by a UID that is longer than generated ones', () => {
+    function saveAs(itemUid: string, project: string): void {
+      const saved = vault.saveMemory({
+        title: `Note in ${project}`, project, memoryType: 'summary', subject: 'note', summary: 'Generic copy.', sourceApp: 'codex',
+      });
+      getRawDatabase()!.prepare('UPDATE memory_items SET item_uid = ? WHERE item_uid = ?').run(itemUid, saved.item.itemUid);
+    }
+
+    it('finds it when dashes follow, even if it is archived', async () => {
+      saveAs('vm_xk9m2qTaskAgentPlan', 'Vault');
+      vault.archiveMemory('vm_xk9m2qTaskAgentPlan');
+
+      const pack = await vault.recallContext({ project: 'Vault', queryText: 'vm_xk9m2qTaskAgentPlan-- the handoff' });
+      expect(pack.topMatches.map((match) => match.item.itemUid)).toEqual(['vm_xk9m2qTaskAgentPlan']);
+    });
+
+    it('prefers it over another UID that it begins with', async () => {
+      saveAs('vm_xk9m2qTaskAgentPlan', 'Elsewhere');
+      saveAs('vm_xk9m2qTaskAgentP', 'Vault');
+
+      const recall = (queryText: string) => vault.recallContext({ project: 'Vault', queryText, limit: 1 });
+      expect((await recall('vm_xk9m2qTaskAgentPlan')).topMatches[0]?.item.itemUid).toBe('vm_xk9m2qTaskAgentPlan');
+      expect((await recall('vm_xk9m2qTaskAgentP')).topMatches[0]?.item.itemUid).toBe('vm_xk9m2qTaskAgentP');
+    });
   });
 
   it('logs agent retrieval tools as recall activity only when explicitly requested', () => {

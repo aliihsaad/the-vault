@@ -121,8 +121,8 @@ Prefer immediate chat responses when the result is needed right now in the same 
 ### Step 2: Check executor availability
 Before relying on queued work, inspect executor state with `vault_get_task_executor_status`.
 
-### Step 3: Start an executor if needed
-If the current MCP process is expected to execute the queue and its executor is stopped, start it with `vault_start_task_executor`.
+### Step 3: Respect the switch
+If `running` is false, the user turned background tasks off. Say so, and call `vault_start_task_executor` only when the user asks for it: it turns them on in every Vault process. `idleReason` says why tasks wait while they are on.
 
 ### Step 4: Create the task
 Use:
@@ -136,10 +136,10 @@ Use:
 - `vault_get_task_queue_stats` for queue pressure
 
 ### Step 6: Stop execution when appropriate
-Use `vault_stop_task_executor` only when the current MCP process should stop consuming the queue.
+Use `vault_stop_task_executor` only when the user wants background tasks off. It applies to every Vault process and lasts until they are turned on again.
 
 ### Important rule
-Task creation is not execution. A task stays `pending` until some executor process is running. Vault now supports executor control from MCP as well as from the desktop app.
+Task creation is not execution. One Vault process at a time, the desktop app or an MCP server, works through the queue by itself.
 
 ---
 

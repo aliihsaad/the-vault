@@ -12,9 +12,12 @@ import type { MemoryItem, RecallMatch } from '../types/index.js';
 // ---------------------------------------------------------------------------
 
 let client: EnrichmentClient | null = null;
+let isSwitchedOn: () => boolean = () => true;
 
-export function setEnrichmentClient(c: EnrichmentClient | null): void {
+/** `switchedOn` is asked before every use, so turning AI off applies at once. */
+export function setEnrichmentClient(c: EnrichmentClient | null, switchedOn: () => boolean = () => true): void {
   client = c;
+  isSwitchedOn = switchedOn;
 }
 
 export function getEnrichmentClient(): EnrichmentClient | null {
@@ -22,7 +25,7 @@ export function getEnrichmentClient(): EnrichmentClient | null {
 }
 
 export function isEnrichmentAvailable(): boolean {
-  return client !== null && client.isAvailable();
+  return client !== null && client.isAvailable() && isSwitchedOn();
 }
 
 // ---------------------------------------------------------------------------

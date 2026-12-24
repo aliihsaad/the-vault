@@ -4,6 +4,8 @@ import { formatDistanceToNow } from 'date-fns';
 import { getAiProviderDisplayName, resolveAiProviderSettings } from '@the-vault/core/provider-resolution';
 import { DayGroupedList } from './DayGroupedList.js';
 
+const EXECUTOR_STATUS_REFRESH_MS = 5_000;
+
 const VAULT_AGENT_ROUTING_PRESETS: Array<{
   id: 'cost_saver' | 'balanced' | 'high_reasoning';
   label: string;
@@ -129,6 +131,12 @@ export function VaultAgentView() {
     });
 
     return unsubscribe;
+  }, []);
+
+  // No task event tells when a pause ends or another process takes over.
+  useEffect(() => {
+    const timer = setInterval(() => void refreshExecutorStatus(), EXECUTOR_STATUS_REFRESH_MS);
+    return () => clearInterval(timer);
   }, []);
 
   async function loadAgentData() {
@@ -281,6 +289,15 @@ export function VaultAgentView() {
     }
   }
 
+  async function refreshExecutorStatus() {
+    try {
+      const response = await window.vaultAPI.getTaskExecutorStatus();
+      if (response.success && response.data) setExecutorStatus(response.data);
+    } catch {
+      // Keeps the last known status until the next refresh.
+    }
+  }
+
   async function submitTask() {
     const normalizedTitle = taskTitle.trim();
     const normalizedPrompt = taskPrompt.trim();
@@ -371,7 +388,7 @@ export function VaultAgentView() {
       }
 
       setExecutorStatus(response.data);
-      setMessage('Task executor started.');
+      setMessage('Background tasks are on.');
       setActiveAgentTab('queue');
       await loadTaskData(true);
     } catch (err) {
@@ -393,7 +410,7 @@ export function VaultAgentView() {
       }
 
       setExecutorStatus(response.data);
-      setMessage('Task executor stopped.');
+      setMessage('Background tasks are off in every Vault process. Start turns them on again.');
       setActiveAgentTab('queue');
       await loadTaskData(true);
     } catch (err) {
@@ -508,7 +525,7 @@ export function VaultAgentView() {
       .filter((entry): entry is { taskType: string; modelId: string; fallbackModelId: string | null } => Boolean(entry));
   }, [routingTable]);
   const runtimeStateLabel = enrichmentActive ? 'Live' : apiKeyConfigured ? 'Configured' : 'Missing key';
-  const executorStateLabel = executorStatus?.running ? 'Running' : taskLoading ? 'Loading' : 'Stopped';
+  const executorStateLabel = executorStatus?.running ? (executorStatus.idleReason ? 'Waiting' : 'Running') : taskLoading ? 'Loading' : 'Stopped';
   const activeQueueCount = pendingTasks + runningTasks;
   const failureSignalCount = (executorStatus?.failedCount ?? 0) + failedTasks + recentErrors;
 
@@ -708,7 +725,7 @@ export function VaultAgentView() {
                 <div className="detail-grid agent-runtime-detail-grid">
                   <div className="detail-block">
                     <span className="detail-label">Runner state</span>
-                    <strong>{executorStatus?.running ? 'running' : 'stopped'}</strong>
+                    <strong>{executorStateLabel.toLowerCase()}</strong>
                   </div>
                   <div className="detail-block">
                     <span className="detail-label">Last poll tick</span>
@@ -731,6 +748,12 @@ export function VaultAgentView() {
                         {type} {count}
                       </span>
                     ))}
+                  </div>
+                ) : null}
+
+                {executorStatus?.idleReason ? (
+                  <div className="note-card">
+                    <p>{executorStatus.idleReason}</p>
                   </div>
                 ) : null}
 
@@ -1139,7 +1162,7 @@ export function VaultAgentView() {
                     <RefreshCw size={16} />
                     <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
                   </button>
-                  <button type="button" className="primary-button" onClick={() => void saveQuickControls()} disabled={saving}>
+                  <button type="button" className="primary-button" onClick={() => void saveQuickControls()} disabled={saving || !settings}>
                     <Save size={16} />
                     <span>{saving ? 'Saving...' : 'Save controls'}</span>
                   </button>

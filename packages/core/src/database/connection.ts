@@ -16,6 +16,12 @@ export type VaultDB = BetterSQLite3Database<typeof schema>;
 let dbInstance: VaultDB | null = null;
 let sqliteInstance: Database.Database | null = null;
 
+/** Open a SQLite file with the native binding this runtime needs. */
+export function openSqlite(path: string): Database.Database {
+  const nativeBinding = process.env.VAULT_BETTER_SQLITE3_NATIVE_BINDING?.trim();
+  return nativeBinding ? new Database(path, { nativeBinding }) : new Database(path);
+}
+
 /**
  * Get or create the database connection.
  * The database file is stored at {vaultRoot}/registry/vault.db
@@ -30,10 +36,7 @@ export function getDatabase(dbPath: string): VaultDB {
   }
 
   // Create SQLite connection with performance pragmas
-  const nativeBinding = process.env.VAULT_BETTER_SQLITE3_NATIVE_BINDING?.trim();
-  sqliteInstance = nativeBinding
-    ? new Database(dbPath, { nativeBinding })
-    : new Database(dbPath);
+  sqliteInstance = openSqlite(dbPath);
   sqliteInstance.pragma('journal_mode = WAL');
   sqliteInstance.pragma('synchronous = normal');
   sqliteInstance.pragma('foreign_keys = ON');
@@ -61,7 +64,11 @@ export function initializeSchema(dbPath: string): void {
   const raw = getRawDatabase();
   if (!raw) throw new Error('Database not initialized');
 
-  const preMigrationState = captureOpenLoopsPreMigrationState(raw, dbPath);
+  // The snapshot reads and hashes every memory file, so take it only while the
+  // migration still has to be recorded, never on an ordinary start.
+  const preMigrationState = isOpenLoopsMigrationRecorded(raw)
+    ? null
+    : captureOpenLoopsPreMigrationState(raw, dbPath);
   createOpenLoopsPreMigrationBackup(raw, dbPath);
 
   // Create tables using raw SQL for reliability
@@ -297,7 +304,9 @@ export function initializeSchema(dbPath: string): void {
   // on next start; new databases match the CREATE TABLE definition.
   applyAdditiveMigrations(raw);
   createOpenLoopsSchema(raw);
-  recordOpenLoopsMigration(raw, preMigrationState);
+  if (preMigrationState) {
+    recordOpenLoopsMigration(raw, preMigrationState);
+  }
 }
 
 function applyAdditiveMigrations(raw: Database.Database): void {
@@ -790,6 +799,8 @@ function createOpenLoopsTriggers(raw: Database.Database): void {
   `);
 }
 
+const OPEN_LOOPS_MIGRATION_UID = 'open_loops_v2_phase_a_v1';
+
 interface OpenLoopsPreMigrationState {
   projects: number;
   memoryItems: number;
@@ -877,12 +888,18 @@ function recordOpenLoopsMigration(
       migration_uid, phase, version, pre_state_json, applied_at
     ) VALUES (?, ?, ?, ?, ?)
   `).run(
-    'open_loops_v2_phase_a_v1',
+    OPEN_LOOPS_MIGRATION_UID,
     'A',
     1,
     JSON.stringify(preState),
     new Date().toISOString(),
   );
+}
+
+function isOpenLoopsMigrationRecorded(raw: Database.Database): boolean {
+  return hasSqliteTable(raw, 'migration_ledger') && Boolean(raw.prepare(
+    'SELECT 1 FROM migration_ledger WHERE migration_uid = ?',
+  ).get(OPEN_LOOPS_MIGRATION_UID));
 }
 
 function shouldRunOpenLoopsProjectMigration(raw: Database.Database): boolean {

@@ -8,7 +8,7 @@
  * two don't conflict.
  */
 import { execSync } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
@@ -35,29 +35,16 @@ try {
 
 // 2. Create package.json with all runtime dependencies (merged from core + mcp-server).
 //    npm install compiles better-sqlite3 for system Node in a flat node_modules.
+//    Taken from their package.json files, so there is no second list to update.
+const dependenciesOf = (name) =>
+  JSON.parse(readFileSync(resolve(root, 'packages', name, 'package.json'), 'utf8')).dependencies;
+const dependencies = { ...dependenciesOf('core'), ...dependenciesOf('mcp-server') };
+delete dependencies['@the-vault/core']; // Copied in from the workspace build below.
 const pkg = {
   name: 'vault-mcp-standalone',
   private: true,
   type: 'module',
-  dependencies: {
-    // From @the-vault/core
-    'better-sqlite3': '^12.0.0',
-    'drizzle-orm': '^0.45.2',
-    'nanoid': '^5.1.0',
-    'zod': '^3.24.0',
-    'gray-matter': '^4.0.3',
-    // From @the-vault/mcp-server
-    '@modelcontextprotocol/sdk': '^1.12.0',
-  },
-  overrides: {
-    '@hono/node-server': '2.0.11',
-    'body-parser': '2.3.0',
-    'fast-uri': '3.1.4',
-    'hono': '4.12.31',
-    'js-yaml': '3.15.0',
-    'qs': '6.15.3',
-    'shell-quote': '1.9.0',
-  },
+  dependencies,
 };
 writeFileSync(resolve(standalone, 'package.json'), JSON.stringify(pkg, null, 2));
 

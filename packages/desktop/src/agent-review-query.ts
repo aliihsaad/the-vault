@@ -12,6 +12,7 @@ const PROJECT_REVIEW_SKIP_LABELS: Record<VaultProjectReviewSkipReason, string> =
   cooldown: 'it was reviewed recently',
   project_not_found: 'the project could not be found',
   below_item_threshold: 'there is not enough project memory yet',
+  held_back: 'the project is held back from background tasks',
 };
 
 export function describeProjectReviewResult(result: VaultProjectReviewResult): string {

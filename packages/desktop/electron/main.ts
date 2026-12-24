@@ -90,6 +90,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // Initialize Vault
 const vault = new Vault();
 vault.initialize();
+vault.startAutomaticBackups((line) => console.log(`[vault] ${line}`));
 
 function runVaultOperation<T>(operation: () => T) {
   try {
@@ -105,8 +106,8 @@ function runVaultOperation<T>(operation: () => T) {
 }
 
 // Initialize AI enrichment from saved settings.
-// Enrichment activates automatically when API key + model are configured.
-// The `enrichment_enabled` toggle in Settings is a user-facing kill switch only.
+// Enrichment is active when API key + model are configured, unless the user
+// turned off `enrichment_enabled`, which core checks before every AI call.
 // Build a provider's enrichment client using that provider's own saved
 // enrichment model. Also mirrors the API key into the portable encrypted
 // copy so the MCP server process can decrypt it.
@@ -136,13 +137,10 @@ function initializeEnrichment(): boolean {
       return false;
     }
 
-    // Auto-mark as enabled since we have valid credentials
-    vault.setSetting('enrichment_enabled', true);
-
     vault.setEnrichmentClient(primaryClient && fallbackClient
       ? new FailoverEnrichmentClient(primaryClient, fallbackClient)
       : (primaryClient ?? fallbackClient));
-    return true;
+    return vault.isEnrichmentAvailable();
   } catch (err) {
     console.error('[vault] initializeEnrichment failed:', err instanceof Error ? err.message : String(err));
     vault.setEnrichmentClient(null);
@@ -374,6 +372,8 @@ const taskExecutor = new TaskExecutor({
   },
   pollIntervalMs: 5000,
 });
+// After the first backup check, because the first run also cleans up old memories.
+taskExecutor.startAfter(2 * 60_000);
 
 // --- Graphify auto-build: debounced queue + per-project source watchers ---
 // Source changes for an enabled, source-rooted project queue a debounced build.
@@ -2493,7 +2493,7 @@ app.whenReady().then(() => {
       return {
         success: true,
         data: {
-          ...taskExecutor.start(),
+          ...taskExecutor.turnOn(),
           queue: vault.getTaskQueueStats(),
         },
       };
@@ -2507,7 +2507,7 @@ app.whenReady().then(() => {
       return {
         success: true,
         data: {
-          ...taskExecutor.stop(),
+          ...taskExecutor.turnOff(),
           queue: vault.getTaskQueueStats(),
         },
       };

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { ConnectPanel } from './ConnectPanel.js';
 import { buildGraphifySettingsViewModel } from '../graphify-view-model.js';
+import { formatProjectNames, parseProjectNames } from '../project-names.js';
 import { resolveAiProviderSettings } from '@the-vault/core/provider-resolution';
 import type {
   GraphifyInstallPlan,
@@ -54,6 +55,9 @@ type AgentDutiesState = {
   projectMaintenanceCooldownDays: number;
   projectMaintenanceMinItemsForReview: number;
   projectMaintenanceMergeCandidateMaxItems: number;
+  backgroundTasksEnabled: boolean;
+  /** Project names, separated by commas. */
+  heldBackProjects: string;
   staleArchivalEnabled: boolean;
   staleActiveToStaleDays: number;
   staleStaleToArchivedDays: number;
@@ -65,6 +69,8 @@ const DEFAULT_AGENT_DUTIES: AgentDutiesState = {
   projectMaintenanceCooldownDays: 7,
   projectMaintenanceMinItemsForReview: 3,
   projectMaintenanceMergeCandidateMaxItems: 2,
+  backgroundTasksEnabled: true,
+  heldBackProjects: '',
   staleArchivalEnabled: false,
   staleActiveToStaleDays: 30,
   staleStaleToArchivedDays: 30,
@@ -85,7 +91,7 @@ type RoutingPresetId = 'cost_saver' | 'balanced' | 'high_reasoning';
 const DEFAULT_SETTINGS: VaultSettings = {
   vault_root: '',
   enrichment_model: '',
-  enrichment_enabled: false,
+  enrichment_enabled: true,
   recall_max_results: 10,
   recall_compact_limit: 6,
   recall_top_match_limit: 4,
@@ -418,6 +424,8 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
   const routingTable = routingTables[routingProvider];
   const models = modelsByProvider[routingProvider];
   const [loading, setLoading] = useState(true);
+  // Until then the form holds defaults, and saving those would overwrite the real settings.
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -515,11 +523,14 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
         projectMaintenanceCooldownDays: num('agent.project_maintenance.cooldown_days', DEFAULT_AGENT_DUTIES.projectMaintenanceCooldownDays),
         projectMaintenanceMinItemsForReview: num('agent.project_maintenance.min_items_for_review', DEFAULT_AGENT_DUTIES.projectMaintenanceMinItemsForReview),
         projectMaintenanceMergeCandidateMaxItems: num('agent.project_maintenance.merge_candidate_max_items', DEFAULT_AGENT_DUTIES.projectMaintenanceMergeCandidateMaxItems),
+        backgroundTasksEnabled: bool('background_tasks_enabled', DEFAULT_AGENT_DUTIES.backgroundTasksEnabled),
+        heldBackProjects: formatProjectNames(raw.background_tasks_held_projects),
         staleArchivalEnabled: bool('agent.stale_archival.enabled', DEFAULT_AGENT_DUTIES.staleArchivalEnabled),
         staleActiveToStaleDays: num('agent.stale_archival.active_to_stale_days', DEFAULT_AGENT_DUTIES.staleActiveToStaleDays),
         staleStaleToArchivedDays: num('agent.stale_archival.stale_to_archived_days', DEFAULT_AGENT_DUTIES.staleStaleToArchivedDays),
         staleArchivedToPendingDeleteDays: num('agent.stale_archival.archived_to_pending_delete_days', DEFAULT_AGENT_DUTIES.staleArchivedToPendingDeleteDays),
       });
+      setSettingsLoaded(true);
 
       // Load each provider's model list with its own saved selections pinned.
       const openRouterSelected = collectSelectedTextModels(nextEnrichmentModels.openrouter, nextRoutingTables.openrouter);
@@ -918,6 +929,8 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
         ['agent.project_maintenance.cooldown_days', Math.max(0, Math.floor(agentDuties.projectMaintenanceCooldownDays) || 0)],
         ['agent.project_maintenance.min_items_for_review', Math.max(1, Math.floor(agentDuties.projectMaintenanceMinItemsForReview) || 1)],
         ['agent.project_maintenance.merge_candidate_max_items', Math.max(1, Math.floor(agentDuties.projectMaintenanceMergeCandidateMaxItems) || 1)],
+        ['background_tasks_enabled', agentDuties.backgroundTasksEnabled],
+        ['background_tasks_held_projects', parseProjectNames(agentDuties.heldBackProjects)],
         ['agent.stale_archival.enabled', agentDuties.staleArchivalEnabled],
         ['agent.stale_archival.active_to_stale_days', Math.max(1, Math.floor(agentDuties.staleActiveToStaleDays) || 1)],
         ['agent.stale_archival.stale_to_archived_days', Math.max(1, Math.floor(agentDuties.staleStaleToArchivedDays) || 1)],
@@ -1454,12 +1467,36 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
             <div className="panel-header">
               <div>
                 <div className="panel-title">Agent duties</div>
-                <div className="panel-subtitle">Background maintenance the Vault agent runs on the registry. All duties are off by default and produce reviewable proposals rather than acting silently.</div>
+                <div className="panel-subtitle">Background maintenance the Vault agent runs on the registry. Reviews produce proposals for you to decide on rather than acting silently.</div>
               </div>
               <Gauge size={18} className="panel-icon" />
             </div>
 
             <div className="field-grid">
+              <label className="toggle-row">
+                <div>
+                  <span className="field-label">Run background tasks</span>
+                  <span className="field-help">Works through the task queue while the app or a connected client is open, one task at a time. Each task sends its prompt, such as a memory's title, summary and tags, to your AI provider. Start executor and Stop executor on the agent page change this too.</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={agentDuties.backgroundTasksEnabled}
+                  onChange={(event) => setAgentDuties((d) => ({ ...d, backgroundTasksEnabled: event.target.checked }))}
+                />
+              </label>
+
+              <label className="field-row">
+                <span className="field-label">Projects to hold back</span>
+                <textarea
+                  className="text-area-input"
+                  rows={3}
+                  placeholder="One project name per line"
+                  value={agentDuties.heldBackProjects}
+                  onChange={(event) => setAgentDuties((d) => ({ ...d, heldBackProjects: event.target.value }))}
+                />
+                <span className="field-help">One name per line. Background work skips these projects, and tasks that use their memories stay queued. Saving or recalling a memory yourself can still use your AI provider.</span>
+              </label>
+
               <label className="toggle-row">
                 <div>
                   <span className="field-label">Project review duty</span>
@@ -1599,7 +1636,7 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
               <label className="toggle-row">
                 <div>
                   <span className="field-label">Enable enrichment</span>
-                  <span className="field-help">Allow the vault to use model-backed enrichment when that feature path is invoked.</span>
+                  <span className="field-help">Turn this off to stop AI calls when saving, recalling and running background tasks.</span>
                 </div>
                 <input
                   type="checkbox"
@@ -2678,8 +2715,14 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
             <div className="settings-active-actions">
               {message ? <span className="success-text">{message}</span> : null}
               {error ? <span className="error-text">{error}</span> : null}
+              {!loading && !settingsLoaded ? (
+                <button type="button" className="header-button" onClick={() => void loadSettings()}>
+                  <RefreshCw size={16} />
+                  <span>Try loading again</span>
+                </button>
+              ) : null}
               {activeTab === 'overview' || activeTab === 'ai' || activeTab === 'memory' ? (
-                <button type="button" className="primary-button" onClick={() => void saveSettings()} disabled={loading || saving}>
+                <button type="button" className="primary-button" onClick={() => void saveSettings()} disabled={loading || saving || !settingsLoaded}>
                   <Save size={16} />
                   <span>{saving ? 'Saving...' : 'Save settings'}</span>
                 </button>

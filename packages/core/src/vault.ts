@@ -49,6 +49,7 @@ import {
   getSetting,
   setSetting,
   getAllSettings,
+  isProjectHeldBack,
   getPrimaryProviderId,
   getFallbackProviderId,
   getRoutingTableKey,
@@ -72,6 +73,8 @@ import {
   resolveLoopBatch,
 } from './services/retrieve.service.js';
 import { getRecentLogs, logActivity } from './services/log.service.js';
+import { backupDatabaseIfDue } from './services/backup.service.js';
+import { claimMemoryCleanUp, claimTaskRunner, releaseTaskRunner, type TaskRunnerClaim } from './services/task-runner.service.js';
 import {
   createTask as createTaskService,
   findTasks as findTasksService,
@@ -333,6 +336,7 @@ export class Vault {
   private dbPath: string;
   private logsPath: string;
   private initialized = false;
+  private backupTimers: NodeJS.Timeout[] = [];
 
   constructor(rootPath?: string) {
     this.vaultRoot = rootPath || DEFAULT_VAULT_ROOT;
@@ -365,6 +369,7 @@ export class Vault {
    * Close the Vault and release resources.
    */
   close(): void {
+    this.stopAutomaticBackups();
     closeDatabase();
     this.initialized = false;
   }
@@ -373,8 +378,47 @@ export class Vault {
    * Reset the connection (for testing).
    */
   reset(): void {
+    this.stopAutomaticBackups();
     resetConnection();
     this.initialized = false;
+  }
+
+  /**
+   * Back up the database once a day for as long as this process runs. Checks
+   * shortly after start-up, then hourly, because clients stay open for days.
+   */
+  startAutomaticBackups(
+    report: (line: string) => void,
+    { firstCheckMs = 60_000, intervalMs = 60 * 60_000 } = {},
+  ): void {
+    this.stopAutomaticBackups();
+    this.backupTimers = [
+      setTimeout(() => void this.runBackupCheck(report), firstCheckMs),
+      setInterval(() => void this.runBackupCheck(report), intervalMs),
+    ];
+    // A pending check must not keep a finished process alive.
+    this.backupTimers.forEach((timer) => timer.unref());
+    report('automatic backups are on');
+  }
+
+  private stopAutomaticBackups(): void {
+    this.backupTimers.forEach((timer) => clearTimeout(timer));
+    this.backupTimers = [];
+  }
+
+  private async runBackupCheck(report: (line: string) => void): Promise<void> {
+    try {
+      const path = await backupDatabaseIfDue(this.vaultRoot);
+      if (path) report(`database backed up to ${path}`);
+    } catch (error) {
+      const message = `database backup failed: ${error instanceof Error ? error.message : String(error)}`;
+      report(message);
+      try {
+        logActivity(this.db, this.logsPath, { sourceClient: 'system', actionType: 'error', status: 'error', message });
+      } catch {
+        // The database may be what is broken; the report above still stands.
+      }
+    }
   }
 
   // =========================================================================
@@ -1397,6 +1441,30 @@ export class Vault {
     return mergeMemoryItemsService(this.db, this.vaultRoot, this.logsPath, keepUid, mergeUid);
   }
 
+  /** Take, or keep, the role of the one process that runs background tasks. */
+  claimTaskRunner(holder: string, nowMs?: number): TaskRunnerClaim {
+    this.ensureInitialized();
+    return claimTaskRunner(this.db, holder, nowMs);
+  }
+
+  releaseTaskRunner(holder: string): void {
+    this.ensureInitialized();
+    releaseTaskRunner(holder);
+  }
+
+  /** Whether the caller should run the hourly memory clean-up now. */
+  claimMemoryCleanUp(): boolean {
+    this.ensureInitialized();
+    return claimMemoryCleanUp(this.db);
+  }
+
+  /** Whether background work must not send this project's content to an AI provider. */
+  isProjectHeldBack(project: string): boolean {
+    this.ensureInitialized();
+    return isProjectHeldBack(this.db, project);
+  }
+
+  /** Without options, follows the lifecycle settings, including its on/off switch. */
   executeStaleArchival(
     optionsOrDays?: StaleArchivalOptions | number,
   ): AgentDutyMaintenanceResult {
@@ -1521,10 +1589,11 @@ export class Vault {
 
   /**
    * Inject an enrichment client for AI-powered enrichment.
-   * Call after initialize(). Pass null to disable.
+   * Call after initialize(). Pass null to disable. It is not used while
+   * `enrichment_enabled` is off, whichever process turned it off.
    */
   setEnrichmentClient(client: EnrichmentClient | null): void {
-    setGlobalEnrichmentClient(client);
+    setGlobalEnrichmentClient(client, () => this.initialized && this.getSetting('enrichment_enabled') !== false);
   }
 
   /**

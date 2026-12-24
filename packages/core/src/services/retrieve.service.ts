@@ -34,7 +34,7 @@ import { getProject, resolveCanonicalProjectName } from './project.service.js';
 import { isEnrichmentAvailable, reRankWithLLM, generateContextSummary } from './enrichment.service.js';
 import { expandRecallWithRelated, surfaceProactiveContext } from './agent-duties.service.js';
 import { now } from '../utils/datetime.js';
-import { extractMemoryUidTokens } from '../utils/memory-uid.js';
+import { extractMemoryUidTokens, pickMentionedUids } from '../utils/memory-uid.js';
 import type {
   MemoryItem,
   MemoryItemDetail,
@@ -247,6 +247,20 @@ const CONTEXT_SUMMARY_MIN_RELEVANCE = 20;
 const CROSS_PROJECT_MIN_PHRASE_RELEVANCE = 15;
 const CROSS_PROJECT_CAP = 3;
 
+/** The existing memories a query names by UID, in whatever case it writes them. */
+function findRequestedItemUids(db: DB, query: RecallQuery): string[] {
+  const texts = [query.queryText, query.subject, query.keywords, query.tags];
+  const tokens = extractMemoryUidTokens(...texts).map((uid) => uid.toLowerCase());
+  if (tokens.length === 0) return [];
+
+  const existing = db
+    .select({ itemUid: memoryItems.itemUid })
+    .from(memoryItems)
+    .where(inArray(sql`lower(${memoryItems.itemUid})`, tokens))
+    .all();
+  return pickMentionedUids(existing.map((row) => row.itemUid), ...texts);
+}
+
 // ---------------------------------------------------------------------------
 // recallContext — Smart recall with ranking
 // ---------------------------------------------------------------------------
@@ -257,12 +271,7 @@ export async function recallContext(
 ): Promise<MemoryPack> {
   const startTime = Date.now();
   const validated = RecallQuerySchema.parse(query);
-  const requestedItemUids = extractMemoryUidTokens(
-    validated.queryText,
-    validated.subject,
-    validated.keywords,
-    validated.tags,
-  );
+  const requestedItemUids = findRequestedItemUids(db, validated);
 
   // Step 1: Get broad candidate set. Resolve the project through the registry
   // so slug/casing variants ("vault-collab", "VAULT COLLAB") reach the
@@ -303,7 +312,7 @@ export async function recallContext(
 
   // Step 2: Rank candidates (against the resolved project name so the
   // same-project signal fires consistently for slug/casing queries)
-  const ranked = rankCandidates(items, { ...validated, project: projectName });
+  const ranked = rankCandidates(items, { ...validated, project: projectName }, requestedItemUids);
 
   // Step 3: Take top N
   const limit = validated.limit || 10;
@@ -366,7 +375,7 @@ export async function recallContext(
       .all()
       .map(mapRow)
       .filter((item) => !shownUids.has(item.itemUid));
-    expandedPack.crossProject = rankCandidates(foreignItems, { ...validated, project: undefined })
+    expandedPack.crossProject = rankCandidates(foreignItems, { ...validated, project: undefined }, requestedItemUids)
       .map((candidate) => ({
         candidate,
         phrase: phraseRelevanceScore(candidate.signals),

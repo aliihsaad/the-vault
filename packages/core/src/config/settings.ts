@@ -48,7 +48,8 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   enrichment_model: '',
   enrichment_model_llm_hub: '',
   model_routing_table_llm_hub: null,
-  enrichment_enabled: false,
+  // The switch for all AI calls. Without a configured provider it has no effect.
+  enrichment_enabled: true,
   recall_max_results: 10,
   recall_compact_limit: 6,
   recall_top_match_limit: 4,
@@ -58,6 +59,10 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   auto_log: true,
   model_routing_table: null,
   project_workspace_registry: {},
+  // Work through the task queue whenever the app or a client has Vault open.
+  background_tasks_enabled: true,
+  // Project names whose content background work must not send to an AI provider.
+  background_tasks_held_projects: [],
   // Project maintenance duty (Layer 2 step 3)
   'agent.project_maintenance.enabled': false,
   'agent.project_maintenance.cooldown_days': 7,
@@ -106,6 +111,27 @@ export function getSetting(db: DB, key: string): unknown {
 
   if (!row) return undefined;
   return JSON.parse(row.valueJson);
+}
+
+/** Projects kept out of background work. Compare names without regard to case. */
+export function getHeldBackProjects(db: DB): string[] {
+  const names = getSetting(db, 'background_tasks_held_projects');
+  return Array.isArray(names) ? names.map((name) => String(name).trim()).filter(Boolean) : [];
+}
+
+export function isProjectHeldBack(db: DB, project: string): boolean {
+  return heldBackProjectMatcher(db)(project);
+}
+
+/** Like isProjectHeldBack, for checking many projects with one settings read. */
+export function heldBackProjectMatcher(db: DB): (project: string) => boolean {
+  const heldBack = new Set(getHeldBackProjects(db).map(foldProjectName));
+  return (project) => heldBack.has(foldProjectName(project));
+}
+
+/** Upper case first, so that "Straße" and "STRASSE" match. SQLite's NOCASE only knows A to Z. */
+function foldProjectName(name: string): string {
+  return name.trim().normalize('NFC').toUpperCase().toLowerCase();
 }
 
 /**

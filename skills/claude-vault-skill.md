@@ -39,9 +39,9 @@ You may also have Vault task tools available through MCP:
 | `vault_get_task` | Read the full task prompt, result, and status |
 | `vault_cancel_task` | Cancel work that should no longer run |
 | `vault_get_task_queue_stats` | Check queue pressure and active work by type |
-| `vault_get_task_executor_status` | Verify whether this MCP process is currently executing tasks |
-| `vault_start_task_executor` | Start the MCP-hosted executor when this process should consume the queue |
-| `vault_stop_task_executor` | Stop the MCP-hosted executor in this process |
+| `vault_get_task_executor_status` | Check whether background tasks are on, and why the queue is waiting |
+| `vault_start_task_executor` | Turn background tasks on in every Vault process, only when the user asks |
+| `vault_stop_task_executor` | Turn background tasks off in every Vault process, only when the user asks |
 | `vault_request_summary` | Create an async summary task for existing memory items |
 | `vault_get_project_briefing` | Get a curated project-start briefing |
 
@@ -228,14 +228,14 @@ Good uses:
 
 Recommended sequence:
 1. Check `vault_get_task_executor_status`.
-2. If this MCP process should run queued work and the executor is stopped, call `vault_start_task_executor`.
+2. If `running` is false, the user turned background tasks off: tell them, and call `vault_start_task_executor` only when the user asks for it. It turns them on in every Vault process. Right after connecting it can also be false, because the executor starts after two minutes.
 3. Queue work with `vault_create_task` or `vault_request_summary`.
 4. Poll with `vault_get_task` or inspect broader queue state with `vault_list_tasks` and `vault_get_task_queue_stats`.
-5. Use `vault_stop_task_executor` only when this process should stop consuming queued work.
+5. Use `vault_stop_task_executor` only when the user wants background tasks off. It stays off until turned on again.
 
 Important:
-- Creating a task only puts it in the queue. Execution still requires a running executor.
-- Vault MCP can now host that executor directly, so task execution is no longer desktop-only.
+- Creating a task only puts it in the queue. One Vault process at a time works through it by itself, in the desktop app or an MCP server.
+- `idleReason` in the status says why tasks wait, for example another process running them or a missing AI provider.
 - Prefer direct responses over queued tasks when the user needs an immediate answer in the same turn.
 
 ---
