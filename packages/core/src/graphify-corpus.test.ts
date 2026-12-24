@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -228,18 +228,14 @@ describe('Graphify corpus export pipeline', () => {
   });
 
   it('lets the app keep working while it scans the source folder', async () => {
-    let turns = 0;
-    let scanning = true;
-    const countTurn = () => {
-      turns += 1;
-      if (scanning) setImmediate(countTurn);
-    };
-    setImmediate(countTurn);
+    await mkdir(join(sourceRoot, 'a-folder'));
+    const before = await vault.exportGraphifyProjectCorpus('The Vault');
 
-    await vault.exportGraphifyProjectCorpus('The Vault');
-    scanning = false;
+    // A scan that blocks is already past this folder when the call returns.
+    const running = vault.exportGraphifyProjectCorpus('The Vault');
+    writeFileSync(join(sourceRoot, 'a-folder', 'late.ts'), 'export {};');
 
-    expect(turns).toBeGreaterThan(0);
+    expect((await running).sourceHash).not.toBe(before.sourceHash);
   });
 
   it('leaves out files that are too large to map, such as virtual disks', async () => {

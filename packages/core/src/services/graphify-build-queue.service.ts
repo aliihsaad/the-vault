@@ -115,6 +115,9 @@ const STALE_MEMORY_TYPES = new Set<MemoryItem['memoryType']>([
   'session',
 ]);
 
+/** A waiting build that is no longer wanted. It does not count as a failed build. */
+class SkippedBuildError extends Error {}
+
 export class GraphifyBuildQueue {
   private readonly projectStore: GraphifyBuildQueueProjectStore;
   private readonly timers: GraphifyBuildQueueTimers;
@@ -126,6 +129,7 @@ export class GraphifyBuildQueue {
   private readonly entries = new Map<string, QueueEntry>();
   private buildSequence = 0;
   private building = false;
+  private disposed = false;
   private readonly waitingForTurn: Array<() => void> = [];
 
   constructor(options: GraphifyBuildQueueOptions) {
@@ -273,7 +277,10 @@ export class GraphifyBuildQueue {
       this.clearQueuedTimer(entry);
     }
     this.entries.clear();
-    this.waitingForTurn.length = 0;
+    this.disposed = true;
+    for (const endWait of this.waitingForTurn.splice(0)) {
+      endWait();
+    }
   }
 
   private runQueuedBuild(project: string): void {
@@ -315,14 +322,15 @@ export class GraphifyBuildQueue {
     entry.scheduledForMs = null;
 
     const activePromise = this.runInTurn(() => {
-      // The project may have been turned off while its build was waiting.
-      const eligibility = getBuildEligibility(this.projectStore.getProjectStatus(status.project));
+      // The project may have changed or been turned off while its build was waiting.
+      const current = this.projectStore.getProjectStatus(status.project);
+      const eligibility = getBuildEligibility(current);
       if (!eligibility.ok) {
-        throw new Error(eligibility.reason);
+        throw new SkippedBuildError(eligibility.reason);
       }
 
       writeGraphifyProjectFreshness(this.projectStore, status.project, 'building', {
-        buildMode: status.buildMode,
+        buildMode: current.buildMode,
         latestBuildId: buildId,
         lastBuildStartedAt: this.clock.isoNow(),
         lastBuildCompletedAt: null,
@@ -332,7 +340,7 @@ export class GraphifyBuildQueue {
       return this.buildExecutor({
         project: status.project,
         buildId,
-        buildMode: status.buildMode,
+        buildMode: current.buildMode,
         trigger,
         reason,
         coalescedReasons,
@@ -348,7 +356,7 @@ export class GraphifyBuildQueue {
       })
       .finally(() => {
         entry.activePromise = null;
-        if (entry.pendingWhileActive) {
+        if (entry.pendingWhileActive && !this.disposed) {
           const pendingReasons: GraphifyBuildQueueReason[] = entry.coalescedReasons.length > 0
             ? [...entry.coalescedReasons]
             : ['sourceChanged'];
@@ -370,12 +378,15 @@ export class GraphifyBuildQueue {
   }
 
   /**
-   * Run one build at a time across all projects. A Graphify update queues every
-   * project at once, and each build reads, copies and maps a whole source folder.
+   * Run one build of this queue at a time, manual rebuilds included. A Graphify update
+   * queues every project at once, and each build copies and maps a whole source folder.
    */
   private async runInTurn<T>(run: () => Promise<T> | T): Promise<T> {
     if (this.building) {
       await new Promise<void>((resolve) => this.waitingForTurn.push(resolve));
+      if (this.disposed) {
+        throw new SkippedBuildError('disposed');
+      }
     }
     this.building = true;
 
@@ -417,8 +428,9 @@ export class GraphifyBuildQueue {
     error: unknown,
     trigger: GraphifyBuildQueueTrigger,
   ): GraphifyProjectBuildResult {
-    const entry = this.getEntry(project);
-    if (trigger === 'auto') {
+    const skipped = error instanceof SkippedBuildError;
+    if (trigger === 'auto' && !skipped) {
+      const entry = this.getEntry(project);
       entry.failureStreak += 1;
       if (entry.failureStreak >= this.maxAutoFailures) {
         entry.backoffUntilMs = this.clock.now() + this.backoffMs;
@@ -426,16 +438,15 @@ export class GraphifyBuildQueue {
     }
 
     const message = error instanceof Error ? error.message : String(error);
-    // A project that was turned off in the meantime stays turned off, not failed.
-    const state = getBuildEligibility(this.projectStore.getProjectStatus(project)).ok
-      ? writeGraphifyProjectFreshness(this.projectStore, project, 'failed', {
+    const state = skipped
+      ? null
+      : writeGraphifyProjectFreshness(this.projectStore, project, 'failed', {
           buildMode,
           latestBuildId: buildId,
           lastBuildCompletedAt: this.clock.isoNow(),
           failureCountIncrement: 1,
           lastError: message,
-        })
-      : null;
+        });
 
     return {
       buildId,

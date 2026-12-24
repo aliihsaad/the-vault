@@ -164,13 +164,24 @@ describe('Graphify auto-build queue', () => {
 
   describe('with several projects waiting', () => {
     const started: string[] = [];
+    const modes: string[] = [];
+    const waitingRequest: GraphifyQueuedBuildRequest = {
+      project: 'Second Project',
+      buildId: 'manual_build',
+      buildMode: 'fast',
+      trigger: 'manual',
+      reason: 'manualRebuild',
+      coalescedReasons: [],
+    };
     let releaseBuild: () => void = () => undefined;
 
     beforeEach(() => {
       started.length = 0;
+      modes.length = 0;
       vault.setGraphifyProjectSourceRoot('Second Project', sourceRoot);
       queue = createQueue(async (request) => {
         started.push(request.project);
+        modes.push(request.buildMode);
         await new Promise<void>((resolveRelease) => {
           releaseBuild = resolveRelease;
         });
@@ -207,16 +218,32 @@ describe('Graphify auto-build queue', () => {
         freshness: 'disabled',
         lastError: null,
       }));
+      expect(queue!.getProjectQueueState('Second Project')?.failureStreak).toBe(0);
     });
 
-    it('starts no waiting build after it is disposed', async () => {
+    it('builds in the mode that is set when the turn comes', async () => {
+      recordBuild({ ...waitingRequest, buildMode: 'full' }, 'fresh');
+
+      releaseBuild();
+      await queue!.waitForIdle('The Vault');
+
+      expect(modes).toEqual(['fast', 'full']);
+      expect(vault.getGraphifyProjectState('Second Project')?.buildMode).toBe('full');
+      releaseBuild();
+      await queue!.waitForIdle('Second Project');
+    });
+
+    it('ends waiting builds without starting them when it is disposed', async () => {
       const running = queue!.waitForIdle('The Vault');
+      const waiting = queue!.waitForIdle('Second Project');
       queue!.dispose();
 
+      await waiting;
       releaseBuild();
       await running;
 
       expect(started).toEqual(['The Vault']);
+      expect(vault.getGraphifyProjectState('Second Project')?.freshness).toBe('queued');
     });
   });
 
