@@ -649,6 +649,8 @@ function createVaultHarness(
   const vaultRoot = options?.vaultRoot ?? 'C:/tmp/vault-test';
 
   const vault = {
+    claimTaskRunner: vi.fn(() => ({ granted: true, reason: null })),
+    releaseTaskRunner: vi.fn(),
     claimNextTask: vi.fn(() => {
       if (!nextClaim) {
         return null;

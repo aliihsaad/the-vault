@@ -32,7 +32,7 @@ export function registerOpenLoopsV2McpTools(server: McpServer, vault: Vault): vo
       memory_purpose: z.string().max(5000).optional(),
       authorization_policy_id: z.string().max(200).optional(),
       evidence_policy_id: z.string().max(200).optional(),
-      type_config: z.record(z.unknown()).optional(),
+      type_config: z.record(z.string(), z.unknown()).optional(),
     },
     async (args) => toolResult(() => vault.createProject({
       name: args.name,
@@ -106,7 +106,7 @@ export function registerOpenLoopsV2McpTools(server: McpServer, vault: Vault): vo
       source_session_uid: z.string().max(200).optional(),
       source_handoff_uid: z.string().max(200).optional(),
       external_reference: z.string().max(2000).optional(),
-      source_context: z.record(z.unknown()),
+      source_context: z.record(z.string(), z.unknown()),
       authorization_request_uid: z.string().max(200).optional(),
       idempotency_key: z.string().min(1).max(200),
       correlation_uid: z.string().max(200).optional(),
@@ -347,7 +347,7 @@ const ProjectConfigShape = {
   memory_purpose: z.string().max(5000).optional(),
   authorization_policy_id: z.string().max(200).optional(),
   evidence_policy_id: z.string().max(200).optional(),
-  type_config: z.record(z.unknown()).optional(),
+  type_config: z.record(z.string(), z.unknown()).optional(),
 };
 
 const ProjectConfigSchema = z.object(ProjectConfigShape);

@@ -12,10 +12,40 @@ import { registerGraphifyMcpTools } from './graphify-tools.js';
 import { registerOpenLoopsV2McpTools } from './open-loops-v2-tools.js';
 import { requireTypedProjectForAgentWrite } from './project-admission.js';
 import { detectSourceApp } from './source-app.js';
+import { logProcessExit, logToStderr, runBeforeEveryTool } from './startup.js';
 
-// Initialize Vault
+logProcessExit(process, logToStderr);
+
+// Opened by the first tool call, not here: clients drop a server that is slow
+// to answer the handshake, and opening the vault can wait on a busy disk.
 const vault = new Vault();
-vault.initialize();
+let vaultOpen = false;
+
+function openVault(): void {
+  if (vaultOpen) {
+    return;
+  }
+
+  const startedAt = performance.now();
+  try {
+    vault.initialize();
+    initializeEnrichment();
+  } catch (error) {
+    const message = `Vault could not be opened: ${error instanceof Error ? error.message : String(error)}`;
+    logToStderr(message);
+    throw new Error(`${message}. The next Vault call will try again.`);
+  }
+
+  vaultOpen = true;
+  logToStderr(`vault opened in ${Math.round(performance.now() - startedAt)} ms`);
+  vault.startAutomaticBackups(logToStderr);
+  if (process.env.VAULT_AUTO_START_TASK_EXECUTOR !== 'false') {
+    // Two minutes by default: after the client's first calls, and after the
+    // backup check, because the first run also cleans up old memories.
+    taskExecutor.startAfter(taskExecutorPollMs * 24);
+    logToStderr('background tasks are on');
+  }
+}
 
 // Resolve a provider API key from the shared vault settings (written by the
 // desktop app). Priority: env var > portable-encrypted key > plain key.
@@ -111,25 +141,21 @@ function initializeEnrichment(): void {
     : (primaryClient ?? fallbackClient));
 }
 
-initializeEnrichment();
-
+const taskExecutorPollMs = Number(process.env.VAULT_TASK_EXECUTOR_POLL_MS || 5000);
 const taskExecutor = new TaskExecutor({
   vault,
   getApiKey: () => getOpenRouterApiKey(),
   getProviderChain: () => getAiProviderChain(),
   emitEvent: () => {},
-  pollIntervalMs: Number(process.env.VAULT_TASK_EXECUTOR_POLL_MS || 5000),
+  pollIntervalMs: taskExecutorPollMs,
 });
-
-if (process.env.VAULT_AUTO_START_TASK_EXECUTOR === 'true') {
-  taskExecutor.start();
-}
 
 // Create MCP server
 const server = new McpServer({
   name: 'vault-memory',
-  version: '0.6.7',
+  version: '0.6.8',
 });
+runBeforeEveryTool(server, openVault);
 
 // ============================================================================
 // Tool: vault_save_memory
@@ -815,7 +841,7 @@ server.tool(
     prompt: z.string().describe('The instruction/prompt for the AI model'),
     priority: z.enum(TASK_PRIORITIES).optional().describe('Execution priority (default: normal)'),
     project: z.string().min(1).describe('Canonical project scope'),
-    context: z.record(z.unknown()).optional().describe('Additional context: related memory UIDs (item_uids), file paths (related_files), etc. Recall-quality keys for the persisted result memory: subject (string — the topic used for recall matching), tags (string[] — topical tags), keywords (string[] — search terms), skipResultMemory (true — do not persist the result as a memory).'),
+    context: z.record(z.string(), z.unknown()).optional().describe('Additional context: related memory UIDs (item_uids), file paths (related_files), etc. Recall-quality keys for the persisted result memory: subject (string — the topic used for recall matching), tags (string[] — topical tags), keywords (string[] — search terms), skipResultMemory (true — do not persist the result as a memory).'),
     max_retries: z.number().optional().describe('Max retry attempts (default: 2)'),
     source_memory_uid: z.string().optional().describe('Memory item that triggered this task'),
     target_memory_uid: z.string().optional().describe('Memory item this task should update'),
@@ -1486,18 +1512,27 @@ function briefProposal(p: { id: number; proposalUid: string; project: string; pr
 // ============================================================================
 // Start server
 // ============================================================================
+
 async function main() {
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  server.server.oninitialized = () => {
+    const client = server.server.getClientVersion()?.name ?? 'unknown';
+    logToStderr(`client ${client} connected ${Math.round(performance.now())} ms after launch`);
+  };
+  server.server.onerror = (error) => logToStderr(`connection error: ${error.message}`);
+
+  await server.connect(new StdioServerTransport());
+  logToStderr(`listening ${Math.round(performance.now())} ms after launch`);
 }
 
-process.once('SIGINT', () => {
+// Its timers would otherwise keep the process alive after the client is gone.
+function stopTaskExecutor(reason: string): void {
+  logToStderr(reason);
   taskExecutor.stop();
-});
+}
 
-process.once('SIGTERM', () => {
-  taskExecutor.stop();
-});
+process.stdin.once('end', () => stopTaskExecutor('client closed the connection'));
+process.once('SIGINT', () => stopTaskExecutor('received SIGINT'));
+process.once('SIGTERM', () => stopTaskExecutor('received SIGTERM'));
 
 main().catch((error) => {
   console.error('Fatal MCP server error:', error);

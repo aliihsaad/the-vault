@@ -34,6 +34,11 @@ describe('desktop shell navigation', () => {
   const codexSkillSource = readFileSync(join(process.cwd(), 'skills/codex-vault-skill.md'), 'utf8');
   const claudeSkillSource = readFileSync(join(process.cwd(), 'skills/claude-vault-skill.md'), 'utf8');
 
+  it('backs up the vault database while the app runs', () => {
+    expect(electronMainSource).toContain('vault.startAutomaticBackups(');
+    expect(electronMainSource).toContain('taskExecutor.startAfter(');
+  });
+
   it('removes Recall Console from the primary desktop shell', () => {
     expect(appSource).not.toContain('Recall Console');
     expect(appSource).not.toContain('ChatView');

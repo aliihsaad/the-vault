@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -118,6 +118,22 @@ describe.sequential('Open-Loops v2 Phase A migration and safeguards', () => {
     vault.reset();
     vault = new Vault(root);
     vault.initialize();
+    expect(getRawDatabase()!.prepare('SELECT COUNT(*) AS count FROM migration_ledger').get()).toEqual({ count: 1 });
+  });
+
+  it('does not scan memory files on later starts once the migration is recorded', () => {
+    root = mkdtempSync(join(tmpdir(), 'vault-open-loops-restart-'));
+    vault = new Vault(root);
+    vault.initialize();
+    vault.reset();
+
+    // A dangling link makes any scan of the memory folders throw, so a clean
+    // start proves the folders were left alone.
+    mkdirSync(join(root, 'projects'), { recursive: true });
+    symlinkSync(join(root, 'missing-target'), join(root, 'projects', 'dangling'), 'junction');
+
+    vault = new Vault(root);
+    expect(() => vault!.initialize()).not.toThrow();
     expect(getRawDatabase()!.prepare('SELECT COUNT(*) AS count FROM migration_ledger').get()).toEqual({ count: 1 });
   });
 

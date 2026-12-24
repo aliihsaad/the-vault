@@ -655,6 +655,7 @@ export type {
   ResolvedAiProviderSettings,
 } from './config/settings.js';
 export { TaskExecutor } from './services/task-executor.js';
+export type { TaskRunnerClaim } from './services/task-runner.service.js';
 export type {
   TaskExecutorEvent,
   TaskExecutorEventType,

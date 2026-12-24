@@ -15,7 +15,7 @@ import { evaluateProjectGate, evaluateProjectGateSnapshot } from './project-gate
 import { getProject } from './project.service.js';
 import { OpenLoopServiceError } from './open-loop-errors.js';
 import { resolveModelRoute, mergeRoutingTable, DEFAULT_MODEL_ROUTING } from '../rules/model-routing.js';
-import { getSetting, getPrimaryProviderId, getRoutingTableKey } from '../config/settings.js';
+import { getHeldBackProjects, getSetting, getPrimaryProviderId, getRoutingTableKey } from '../config/settings.js';
 import type { AiProviderId } from './openrouter-client.js';
 import type { VaultTask, CreateTaskInput, FindTaskQuery, SaveMemoryResult, TaskQueueStats, ModelRoutingTable } from '../types/index.js';
 import type { MemoryType, RoutineType, TaskType } from '../rules/controlled-values.js';
@@ -308,6 +308,7 @@ export function getTask(
  * Atomically claim the next pending task.
  * Sets status to 'running' and startedAt to now.
  * Uses raw SQL for atomic UPDATE...WHERE...LIMIT 1 with RETURNING.
+ * Tasks of held-back projects stay pending.
  */
 export function claimNextTask(
   db: DB,
@@ -317,11 +318,13 @@ export function claimNextTask(
   if (!raw) throw new Error('Database not initialized');
 
   const claim = raw.transaction(() => {
+    const heldBack = JSON.stringify(getHeldBackProjects(db));
     while (true) {
       const typeFilter = taskType ? 'AND task_type = ?' : '';
       const candidate = raw.prepare(`
         SELECT * FROM tasks
         WHERE status = 'pending' ${typeFilter}
+          AND COALESCE(project, '') COLLATE NOCASE NOT IN (SELECT value FROM json_each(?))
         ORDER BY
           CASE priority
             WHEN 'urgent' THEN 0
@@ -331,7 +334,7 @@ export function claimNextTask(
           END,
           created_at ASC
         LIMIT 1
-      `).get(...(taskType ? [taskType] : [])) as Record<string, unknown> | undefined;
+      `).get(...(taskType ? [taskType] : []), heldBack) as Record<string, unknown> | undefined;
       if (!candidate) return null;
 
       const task = mapRawRow(candidate);

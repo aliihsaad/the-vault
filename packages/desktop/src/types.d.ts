@@ -271,7 +271,8 @@ declare global {
     | 'disabled'
     | 'cooldown'
     | 'project_not_found'
-    | 'below_item_threshold';
+    | 'below_item_threshold'
+    | 'held_back';
 
   interface VaultProjectReviewResult {
     project: string;
@@ -368,6 +369,7 @@ declare global {
     lastTickAt: string | null;
     lastCompletedAt: string | null;
     lastError: string | null;
+    idleReason: string | null;
     processedCount: number;
     failedCount: number;
     queue: VaultTaskQueueStats;

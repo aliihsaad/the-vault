@@ -606,6 +606,24 @@ Secrets and machine-specific files should stay out of Git:
 - client-local settings
 - API keys and runtime state
 
+### Automatic Backups
+
+While the desktop app or an MCP client is using Vault, the registry database is backed up once a day to `<Vault root>/backups/auto`. Each copy passes an integrity check before older ones are removed. Vault keeps the newest 7, plus one per week for the 4 weeks before those. The memory Markdown files are not included, and the copies are on the same disk, so back up the whole Vault folder elsewhere to survive a disk failure.
+
+To restore a backup:
+
+1. Quit the desktop app and every MCP client that uses Vault.
+2. In `<Vault root>/registry`, move `vault.db`, `vault.db-wal` and `vault.db-shm` to another folder. A leftover `-wal` file can damage the restored database.
+3. Copy the backup into `registry` and rename it to `vault.db`.
+
+### Background Tasks
+
+Saving a memory can queue follow-up work, such as suggesting better tags. Vault works through that queue while the desktop app or an MCP client is open, one task at a time across all of them, starting two minutes after opening. Each task sends its prompt, such as a memory's title, summary and tags, to the AI provider chosen in Settings and uses that provider's credits. Without a configured provider, tasks wait.
+
+To keep a project's content away from the provider, add its name under **Settings -> Agent duties -> Projects to hold back**. Its tasks stay queued. This covers background work only: saving or recalling a memory yourself can still use the provider.
+
+To turn background tasks off, clear **Settings -> Agent duties -> Run background tasks**. To turn it off for a single MCP server, set `VAULT_AUTO_START_TASK_EXECUTOR=false` in its environment.
+
 ## Troubleshooting
 
 ### Desktop Opens But MCP Client Does Not See Vault

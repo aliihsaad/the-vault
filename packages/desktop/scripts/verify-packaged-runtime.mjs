@@ -80,6 +80,15 @@ try {
     throw new Error('Packaged MCP tools/list returned no tools');
   }
 
+  // The server opens its vault on the first tool call, not at launch.
+  const listProjects = await request(child, responses, 3, 'tools/call', {
+    name: 'vault_list_projects',
+    arguments: {},
+  });
+  if (listProjects.result?.isError) {
+    throw new Error(`Packaged MCP vault_list_projects failed: ${JSON.stringify(listProjects.result.content)}`);
+  }
+
   const databasePath = join(fakeHome, 'Vault', 'registry', 'vault.db');
   if (!existsSync(databasePath)) {
     throw new Error(`Packaged MCP did not create its sandbox database: ${databasePath}`);

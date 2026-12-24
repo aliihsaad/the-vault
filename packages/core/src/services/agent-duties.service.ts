@@ -6,7 +6,7 @@ import {
   projectRelationships,
   tasks,
 } from '../database/schema.js';
-import { getSetting, setSetting, getPrimaryProviderId } from '../config/settings.js';
+import { getHeldBackProjects, getSetting, setSetting, getPrimaryProviderId } from '../config/settings.js';
 import { slugify } from '../rules/naming.js';
 import {
   detectDuplicates,
@@ -371,7 +371,15 @@ export function executeStaleArchival(
   logsPath: string,
   optionsOrDays?: StaleArchivalOptions | number,
 ): AgentDutyMaintenanceResult {
-  const opts = normalizeStaleOptions(optionsOrDays);
+  if (optionsOrDays === undefined && !getBooleanSetting(db, 'agent.stale_archival.enabled', false)) {
+    return { archivedItemUids: [], promotedItemUids: [], staledItemUids: [], pendingDeleteItemUids: [] };
+  }
+
+  const opts = normalizeStaleOptions(optionsOrDays ?? {
+    activeToStaleDays: getNumberSetting(db, 'agent.stale_archival.active_to_stale_days', 30),
+    staleToArchivedDays: getNumberSetting(db, 'agent.stale_archival.stale_to_archived_days', 30),
+    archivedToPendingDeleteDays: getNumberSetting(db, 'agent.stale_archival.archived_to_pending_delete_days', 60),
+  });
   const dayMs = 24 * 60 * 60 * 1000;
   const nowMs = Date.now();
   const activeCutoff = nowMs - opts.activeToStaleDays * dayMs;
@@ -443,7 +451,7 @@ export function executeStaleArchival(
 }
 
 function normalizeStaleOptions(
-  optionsOrDays: StaleArchivalOptions | number | undefined,
+  optionsOrDays: StaleArchivalOptions | number,
 ): Required<StaleArchivalOptions> {
   if (typeof optionsOrDays === 'number') {
     const base = optionsOrDays;
@@ -454,24 +462,23 @@ function normalizeStaleOptions(
     };
   }
   return {
-    activeToStaleDays: optionsOrDays?.activeToStaleDays ?? 30,
-    staleToArchivedDays: optionsOrDays?.staleToArchivedDays ?? 30,
-    archivedToPendingDeleteDays: optionsOrDays?.archivedToPendingDeleteDays ?? 60,
+    activeToStaleDays: optionsOrDays.activeToStaleDays ?? 30,
+    staleToArchivedDays: optionsOrDays.staleToArchivedDays ?? 30,
+    archivedToPendingDeleteDays: optionsOrDays.archivedToPendingDeleteDays ?? 60,
   };
 }
 
 function isStaleCandidate(item: MemoryItem, cutoffTime: number): boolean {
-  const last = Date.parse(item.lastAccessedAt || item.updatedAt || item.createdAt);
-  if (Number.isNaN(last) || last > cutoffTime) return false;
-  return isLightlyUsed(item);
+  return hasRestedSince(item, cutoffTime) && isLightlyUsed(item);
 }
 
 function hasRestedSince(item: MemoryItem, cutoffTime: number): boolean {
-  // updatedAt is the canonical "last status change" stamp — bumped on every
-  // mark/archive/recall edit. If it has stayed quiet past the cutoff, the
-  // item has earned its next transition.
-  const last = Date.parse(item.lastAccessedAt || item.updatedAt || item.createdAt);
-  return !Number.isNaN(last) && last <= cutoffTime;
+  // Whichever came last: being opened, or being changed. Every transition
+  // bumps updatedAt, so each stage gets its full rest. Going by the last
+  // access alone moved old memories through all the stages within hours.
+  const changed = Date.parse(item.updatedAt || item.createdAt);
+  const opened = item.lastAccessedAt ? Date.parse(item.lastAccessedAt) : changed;
+  return Math.max(changed, opened) <= cutoffTime;
 }
 
 function isLightlyUsed(item: MemoryItem): boolean {
@@ -1100,6 +1107,12 @@ export async function executeProjectReview(
 
   const canonicalName = projectRow.name;
   const projectSlug = slugify(canonicalName);
+
+  // Drafting a description sends memory summaries to the AI provider.
+  const heldBack = getHeldBackProjects(db).some((name) => name.toLowerCase() === canonicalName.toLowerCase());
+  if (heldBack && !force) {
+    return emptyReviewResult(canonicalName, 'held_back', reviewedAt);
+  }
 
   // Cooldown gate
   const cooldownDays = getNumberSetting(db, 'agent.project_maintenance.cooldown_days', 7);

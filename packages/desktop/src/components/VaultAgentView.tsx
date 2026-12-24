@@ -508,7 +508,7 @@ export function VaultAgentView() {
       .filter((entry): entry is { taskType: string; modelId: string; fallbackModelId: string | null } => Boolean(entry));
   }, [routingTable]);
   const runtimeStateLabel = enrichmentActive ? 'Live' : apiKeyConfigured ? 'Configured' : 'Missing key';
-  const executorStateLabel = executorStatus?.running ? 'Running' : taskLoading ? 'Loading' : 'Stopped';
+  const executorStateLabel = executorStatus?.running ? (executorStatus.idleReason ? 'Waiting' : 'Running') : taskLoading ? 'Loading' : 'Stopped';
   const activeQueueCount = pendingTasks + runningTasks;
   const failureSignalCount = (executorStatus?.failedCount ?? 0) + failedTasks + recentErrors;
 
@@ -708,7 +708,7 @@ export function VaultAgentView() {
                 <div className="detail-grid agent-runtime-detail-grid">
                   <div className="detail-block">
                     <span className="detail-label">Runner state</span>
-                    <strong>{executorStatus?.running ? 'running' : 'stopped'}</strong>
+                    <strong>{executorStateLabel.toLowerCase()}</strong>
                   </div>
                   <div className="detail-block">
                     <span className="detail-label">Last poll tick</span>
@@ -731,6 +731,12 @@ export function VaultAgentView() {
                         {type} {count}
                       </span>
                     ))}
+                  </div>
+                ) : null}
+
+                {executorStatus?.idleReason ? (
+                  <div className="note-card">
+                    <p>{executorStatus.idleReason}</p>
                   </div>
                 ) : null}
 

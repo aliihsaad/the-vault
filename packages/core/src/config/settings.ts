@@ -58,6 +58,10 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   auto_log: true,
   model_routing_table: null,
   project_workspace_registry: {},
+  // Work through the task queue whenever the app or a client has Vault open.
+  background_tasks_enabled: true,
+  // Project names whose content background work must not send to an AI provider.
+  background_tasks_held_projects: [],
   // Project maintenance duty (Layer 2 step 3)
   'agent.project_maintenance.enabled': false,
   'agent.project_maintenance.cooldown_days': 7,
@@ -106,6 +110,12 @@ export function getSetting(db: DB, key: string): unknown {
 
   if (!row) return undefined;
   return JSON.parse(row.valueJson);
+}
+
+/** Projects kept out of background work. Compare names without regard to case. */
+export function getHeldBackProjects(db: DB): string[] {
+  const names = getSetting(db, 'background_tasks_held_projects');
+  return Array.isArray(names) ? names.map((name) => String(name).trim()).filter(Boolean) : [];
 }
 
 /**

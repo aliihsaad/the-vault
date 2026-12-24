@@ -90,6 +90,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // Initialize Vault
 const vault = new Vault();
 vault.initialize();
+vault.startAutomaticBackups((line) => console.log(`[vault] ${line}`));
 
 function runVaultOperation<T>(operation: () => T) {
   try {
@@ -374,6 +375,8 @@ const taskExecutor = new TaskExecutor({
   },
   pollIntervalMs: 5000,
 });
+// After the first backup check, because the first run also cleans up old memories.
+taskExecutor.startAfter(2 * 60_000);
 
 // --- Graphify auto-build: debounced queue + per-project source watchers ---
 // Source changes for an enabled, source-rooted project queue a debounced build.

@@ -180,7 +180,7 @@ const ProjectTypeConfigSchema = z.object({
   memoryPurpose: z.string().trim().min(1).max(5000).optional(),
   authorizationPolicyId: z.string().trim().min(1).max(200).optional(),
   evidencePolicyId: z.string().trim().min(1).max(200).optional(),
-  typeConfig: z.record(z.unknown()).optional().default({}),
+  typeConfig: z.record(z.string(), z.unknown()).optional().default({}),
 });
 
 function validateProjectTypeFields(
@@ -269,7 +269,7 @@ export const CreateOpenLoopInputSchema = z.object({
   sourceSessionUid: z.string().trim().min(1).max(200).optional(),
   sourceHandoffUid: z.string().trim().min(1).max(200).optional(),
   externalReference: z.string().trim().min(1).max(2000).optional(),
-  sourceContext: z.record(z.unknown()).refine((value) => Object.keys(value).length > 0, 'Source context must not be empty'),
+  sourceContext: z.record(z.string(), z.unknown()).refine((value) => Object.keys(value).length > 0, 'Source context must not be empty'),
   creatingActor: ActorContextSchema,
   idempotencyKey: IdempotencyKeySchema,
   authorizationRequestUid: z.string().trim().min(1).max(200).optional(),
@@ -388,7 +388,7 @@ export const CreateTaskInputSchema = z.object({
   prompt: z.string().min(1).max(50000),
   priority: TaskPrioritySchema.optional().default('normal'),
   project: z.string().trim().min(1).max(100),
-  context: z.record(z.unknown()).optional().default({}),
+  context: z.record(z.string(), z.unknown()).optional().default({}),
   maxRetries: z.number().int().min(0).max(10).optional().default(2),
   parentTaskUid: z.string().optional(),
   sourceMemoryUid: z.string().optional(),

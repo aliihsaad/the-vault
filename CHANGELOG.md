@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.6.8 - 2026-12-24
+
+Fixes Vault sometimes being unreachable when a client starts, adds automatic database backups, runs background tasks without a click, and updates all vulnerable dependencies that ship.
+
+- MCP: every start read and hashed all memory files for a migration that had already run, before answering the client. With about 4,650 files that Windows had not opened recently this took 40-50 seconds, past the 30-second limit in Claude Code. The snapshot is now taken only until the migration is recorded. One unreadable file or broken link in the memory folders can no longer stop Vault from starting.
+- MCP: the server answers the handshake first and opens the vault on the first tool call. If the vault cannot be opened, that call returns the reason and the next call tries again, instead of the server exiting.
+- MCP: startup time, vault opening time, connection errors, crashes and the exit reason are written to stderr, which clients keep in their server log.
+- MCP: a server with the task executor running now exits when its client disconnects.
+- Backups: the desktop app and the MCP server back up the registry database once a day to `backups/auto` in the Vault root, check the copy, and keep the newest 7 plus one per week for the 4 weeks before. A failed backup is written to the activity log. The README explains how to restore one.
+- Background tasks: the queue is now worked through whenever the desktop app or an MCP client has Vault open. Before, it only ran after pressing Start executor in the app, so tasks piled up. One process at a time does the work, another takes over when it closes, and it starts two minutes in, after the first backup. Turn it off in Settings -> Agent duties -> Run background tasks, or for one MCP server with `VAULT_AUTO_START_TASK_EXECUTOR=false`.
+- Background tasks: projects listed under Settings -> Agent duties -> Projects to hold back are skipped, and their tasks stay queued. Nothing of theirs goes to the AI provider in the background.
+- Background tasks: after a failed task the queue pauses, from 1 minute up to 1 hour, so a provider outage no longer fails every task. Tasks stay queued while no provider is configured. A failing memory clean-up no longer blocks the queue.
+- Background tasks: tagging a saved memory takes one AI call instead of three, and no longer counts as using the project's other memories.
+- Lifecycle: memories get their full rest at each stage. Old ones could go from active to pending delete within hours, because only the last access counted. The on/off switch and day counts in Settings, which were ignored, now apply.
+- Dependencies: MCP SDK 1.32, zod 4, Electron 42, better-sqlite3 12.11 and vitest 4. `pnpm audit --prod` reports nothing. The exact version overrides that had gone stale are gone, and the bundled MCP server takes its dependency list from the workspace packages.
+- Recall: asking for a memory by its exact UID now works for UIDs ending in `-`, and for a UID followed directly by more text.
+
 ## v0.6.7 - 2026-10-10
 
 Stops Graphify from rebuilding graphs whenever source files are read.

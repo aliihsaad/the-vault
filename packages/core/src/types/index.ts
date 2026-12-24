@@ -980,7 +980,8 @@ export type ProjectReviewSkipReason =
   | 'disabled'
   | 'cooldown'
   | 'project_not_found'
-  | 'below_item_threshold';
+  | 'below_item_threshold'
+  | 'held_back';
 
 export interface ProjectReviewOptions {
   /** Bypass the cooldown and threshold gates. */

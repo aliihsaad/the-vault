@@ -54,6 +54,9 @@ type AgentDutiesState = {
   projectMaintenanceCooldownDays: number;
   projectMaintenanceMinItemsForReview: number;
   projectMaintenanceMergeCandidateMaxItems: number;
+  backgroundTasksEnabled: boolean;
+  /** Project names, separated by commas. */
+  heldBackProjects: string;
   staleArchivalEnabled: boolean;
   staleActiveToStaleDays: number;
   staleStaleToArchivedDays: number;
@@ -65,6 +68,8 @@ const DEFAULT_AGENT_DUTIES: AgentDutiesState = {
   projectMaintenanceCooldownDays: 7,
   projectMaintenanceMinItemsForReview: 3,
   projectMaintenanceMergeCandidateMaxItems: 2,
+  backgroundTasksEnabled: true,
+  heldBackProjects: '',
   staleArchivalEnabled: false,
   staleActiveToStaleDays: 30,
   staleStaleToArchivedDays: 30,
@@ -515,6 +520,8 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
         projectMaintenanceCooldownDays: num('agent.project_maintenance.cooldown_days', DEFAULT_AGENT_DUTIES.projectMaintenanceCooldownDays),
         projectMaintenanceMinItemsForReview: num('agent.project_maintenance.min_items_for_review', DEFAULT_AGENT_DUTIES.projectMaintenanceMinItemsForReview),
         projectMaintenanceMergeCandidateMaxItems: num('agent.project_maintenance.merge_candidate_max_items', DEFAULT_AGENT_DUTIES.projectMaintenanceMergeCandidateMaxItems),
+        backgroundTasksEnabled: bool('background_tasks_enabled', DEFAULT_AGENT_DUTIES.backgroundTasksEnabled),
+        heldBackProjects: Array.isArray(raw.background_tasks_held_projects) ? raw.background_tasks_held_projects.join(', ') : '',
         staleArchivalEnabled: bool('agent.stale_archival.enabled', DEFAULT_AGENT_DUTIES.staleArchivalEnabled),
         staleActiveToStaleDays: num('agent.stale_archival.active_to_stale_days', DEFAULT_AGENT_DUTIES.staleActiveToStaleDays),
         staleStaleToArchivedDays: num('agent.stale_archival.stale_to_archived_days', DEFAULT_AGENT_DUTIES.staleStaleToArchivedDays),
@@ -918,6 +925,8 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
         ['agent.project_maintenance.cooldown_days', Math.max(0, Math.floor(agentDuties.projectMaintenanceCooldownDays) || 0)],
         ['agent.project_maintenance.min_items_for_review', Math.max(1, Math.floor(agentDuties.projectMaintenanceMinItemsForReview) || 1)],
         ['agent.project_maintenance.merge_candidate_max_items', Math.max(1, Math.floor(agentDuties.projectMaintenanceMergeCandidateMaxItems) || 1)],
+        ['background_tasks_enabled', agentDuties.backgroundTasksEnabled],
+        ['background_tasks_held_projects', agentDuties.heldBackProjects.split(',').map((name) => name.trim()).filter(Boolean)],
         ['agent.stale_archival.enabled', agentDuties.staleArchivalEnabled],
         ['agent.stale_archival.active_to_stale_days', Math.max(1, Math.floor(agentDuties.staleActiveToStaleDays) || 1)],
         ['agent.stale_archival.stale_to_archived_days', Math.max(1, Math.floor(agentDuties.staleStaleToArchivedDays) || 1)],
@@ -1454,12 +1463,36 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
             <div className="panel-header">
               <div>
                 <div className="panel-title">Agent duties</div>
-                <div className="panel-subtitle">Background maintenance the Vault agent runs on the registry. All duties are off by default and produce reviewable proposals rather than acting silently.</div>
+                <div className="panel-subtitle">Background maintenance the Vault agent runs on the registry. Reviews produce proposals for you to decide on rather than acting silently.</div>
               </div>
               <Gauge size={18} className="panel-icon" />
             </div>
 
             <div className="field-grid">
+              <label className="toggle-row">
+                <div>
+                  <span className="field-label">Run background tasks</span>
+                  <span className="field-help">Works through the task queue while the app or a connected client is open, one task at a time. Each task sends its prompt, such as a memory's title, summary and tags, to your AI provider.</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={agentDuties.backgroundTasksEnabled}
+                  onChange={(event) => setAgentDuties((d) => ({ ...d, backgroundTasksEnabled: event.target.checked }))}
+                />
+              </label>
+
+              <label className="field-row">
+                <span className="field-label">Projects to hold back</span>
+                <input
+                  className="text-input"
+                  type="text"
+                  placeholder="Project names, separated by commas"
+                  value={agentDuties.heldBackProjects}
+                  onChange={(event) => setAgentDuties((d) => ({ ...d, heldBackProjects: event.target.value }))}
+                />
+                <span className="field-help">Background work skips these projects and their tasks stay queued. Saving or recalling a memory yourself can still use your AI provider.</span>
+              </label>
+
               <label className="toggle-row">
                 <div>
                   <span className="field-label">Project review duty</span>
