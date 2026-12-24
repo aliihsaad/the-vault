@@ -409,6 +409,7 @@ export {
 } from './services/graphify-runtime.service.js';
 
 export {
+  VAULT_COLLAB_PACKAGE_SPEC,
   VAULT_COLLAB_REPOSITORY_URL,
   detectVaultCollabRuntime,
   planVaultCollabInstall,

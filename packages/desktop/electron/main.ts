@@ -39,6 +39,7 @@ import {
   resolveGraphifyCommandForRuntimeConfig,
   resolveVaultCollabCliPath,
   resolveVaultCollabMcpServerPath,
+  VAULT_COLLAB_PACKAGE_SPEC,
   Vault,
   GRAPHIFY_IGNORE_FILENAME,
   createGraphifySourceFilter,
@@ -46,7 +47,11 @@ import {
 } from '@the-vault/core';
 import type { MemoryItemDetail, MemoryPack, ModelRoutingTable, RecallQuery } from '@the-vault/core';
 import {
+  hasCodexMcpEntry,
+  hasCurrentCodexMcpEntry,
   mcpEntriesMatch,
+  removeCodexMcpEntry,
+  setCodexMcpEntry,
   shouldAutoConnectJsonMcp,
   shouldAutoInstallClaudeSkill,
 } from './connection-migration.js';
@@ -534,7 +539,7 @@ function buildVaultCollabCliCommand(config: VaultCollabRuntimeConfig): { command
   if (config.runtimeMode === 'managed') {
     return {
       command: 'npm',
-      args: ['exec', '--yes', '--package', 'https://github.com/aliihsaad/vault-collab', '--', 'vault-collab'],
+      args: ['exec', '--yes', '--package', VAULT_COLLAB_PACKAGE_SPEC, '--', 'vault-collab'],
     };
   }
 
@@ -3655,7 +3660,7 @@ app.whenReady().then(() => {
           'exec',
           '--yes',
           '--package',
-          'https://github.com/aliihsaad/vault-collab',
+          VAULT_COLLAB_PACKAGE_SPEC,
           '--',
           'vault-collab-mcp',
           '--db',
@@ -3677,10 +3682,6 @@ app.whenReady().then(() => {
 
   function getServerDisplayName(serverName: string): string {
     return serverName === 'vault-collab' ? 'Vault Collab MCP' : 'Vault memory MCP';
-  }
-
-  function escapeRegExp(value: string): string {
-    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
   function buildVaultCollabCommandContent(): string {
@@ -3741,38 +3742,8 @@ app.whenReady().then(() => {
     return removeCodexMcpEntry(content, 'vault-memory');
   }
 
-  function hasCodexMcpEntry(content: string, serverName: string): boolean {
-    const escaped = escapeRegExp(serverName);
-    return new RegExp(`\\[mcp_servers(?:\\."${escaped}"|\\.${escaped})\\]`).test(content);
-  }
-
-  function removeCodexMcpEntry(content: string, serverName: string): string {
-    const escaped = escapeRegExp(serverName);
-    return content
-      .replace(new RegExp(`\\n*\\[mcp_servers(?:\\."${escaped}"|\\.${escaped})\\]\\n[\\s\\S]*?(?=\\n\\[|$)`, 'g'), '\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trimEnd();
-  }
-
   function hasCurrentCodexVaultEntry(content: string, launchConfig: McpLaunchConfig): boolean {
     return hasCurrentCodexMcpEntry(content, 'vault-memory', launchConfig);
-  }
-
-  function buildCodexVaultEntry(launchConfig: McpLaunchConfig): string {
-    return buildCodexMcpEntry('vault-memory', launchConfig);
-  }
-
-  function hasCurrentCodexMcpEntry(content: string, serverName: string, launchConfig: McpLaunchConfig): boolean {
-    return content.includes(buildCodexMcpEntry(serverName, launchConfig).trim());
-  }
-
-  function buildCodexMcpEntry(serverName: string, launchConfig: McpLaunchConfig): string {
-    return [
-      `[mcp_servers.${serverName}]`,
-      `command = ${JSON.stringify(launchConfig.command)}`,
-      `args = [${launchConfig.args.map((arg) => JSON.stringify(arg)).join(', ')}]`,
-      '',
-    ].join('\n');
   }
 
   async function connectMcpToConfig(
@@ -3951,8 +3922,7 @@ app.whenReady().then(() => {
     }
 
     try {
-      const cleaned = removeCodexMcpEntry(configContent, serverName);
-      const nextContent = `${cleaned.trimEnd()}${cleaned.trim() ? '\n\n' : ''}${buildCodexMcpEntry(serverName, launchConfig)}`;
+      const nextContent = setCodexMcpEntry(configContent, serverName, launchConfig);
       await mkdir(dirname(codexConfigPath), { recursive: true });
       await writeFile(codexConfigPath, nextContent, 'utf8');
       steps.push({ id: 'write-config', label: 'Write MCP entry', status: 'success', detail: `${serverName} entry written to config.toml` });

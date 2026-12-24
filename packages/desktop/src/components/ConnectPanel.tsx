@@ -42,7 +42,7 @@ function buildJsonClientSnippet(runtime?: ConnectionStatus['mcpRuntime'], server
   const fallback = serverName === 'vault-collab'
     ? {
         command: 'npm',
-        args: ['exec', '--yes', '--package', 'https://github.com/aliihsaad/vault-collab', '--', 'vault-collab-mcp'],
+        args: ['exec', '--yes', '--package', 'https://github.com/aliihsaad/vault-collab#55abcd6f9ad4', '--', 'vault-collab-mcp'],
       }
     : { command: 'pnpm', args: ['--filter', '@the-vault/mcp-server', 'dev'] };
 

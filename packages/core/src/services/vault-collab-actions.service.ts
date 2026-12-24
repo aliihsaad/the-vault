@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { resolveVaultCollabCliPath, VAULT_COLLAB_REPOSITORY_URL } from './vault-collab-runtime.service.js';
+import { resolveVaultCollabCliPath, VAULT_COLLAB_PACKAGE_SPEC } from './vault-collab-runtime.service.js';
 import type {
   VaultCollabActionResult,
   VaultCollabActionInvocation,
@@ -336,7 +336,7 @@ function buildBaseInvocation(config: VaultCollabRuntimeConfig): VaultCollabActio
   if (config.runtimeMode === 'managed') {
     return {
       command: 'npm',
-      args: ['exec', '--yes', '--package', VAULT_COLLAB_REPOSITORY_URL, '--', 'vault-collab'],
+      args: ['exec', '--yes', '--package', VAULT_COLLAB_PACKAGE_SPEC, '--', 'vault-collab'],
     };
   }
 

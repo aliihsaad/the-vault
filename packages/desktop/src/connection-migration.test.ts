@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  buildCodexMcpEntry,
   hasAnyMcpEntry,
+  hasCodexMcpEntry,
+  hasCurrentCodexMcpEntry,
   mcpEntriesMatch,
+  removeCodexMcpEntry,
+  setCodexMcpEntry,
   shouldAutoConnectJsonMcp,
   shouldAutoInstallClaudeSkill,
   type McpLaunchConfig,
@@ -78,5 +83,45 @@ describe('connection migration decisions', () => {
       installedSkillContent: 'current skill',
       claudeInstructionsContent: '## Vault Memory Skill',
     })).toBe(false);
+  });
+});
+
+describe.each([['Unix', '\n'], ['Windows', '\r\n']])('Codex config with %s line endings', (_name, eol) => {
+  const config = [
+    'model = "example"',
+    '',
+    '[mcp_servers.vault-collab]',
+    'command = "npm"',
+    'args = ["old"]',
+    '',
+    '[mcp_servers.vault-collab.tools.example]',
+    'approval_mode = "approve"',
+    '',
+    '[mcp_servers.other]',
+    'command = "node"',
+    '',
+  ].join(eol);
+
+  it('replaces an existing entry instead of adding a second one', () => {
+    const next = setCodexMcpEntry(config, 'vault-collab', launchConfig);
+
+    expect(next.split('[mcp_servers.vault-collab]')).toHaveLength(2);
+    expect(next).not.toContain('"old"');
+    expect(hasCurrentCodexMcpEntry(next, 'vault-collab', launchConfig)).toBe(true);
+    // Everything else stays, in the line endings the file already had.
+    expect(next).toContain(['[mcp_servers.vault-collab.tools.example]', 'approval_mode = "approve"', ''].join(eol));
+    expect(next).toContain(['[mcp_servers.other]', 'command = "node"', ''].join(eol));
+    expect(next.split('\n').slice(0, -1).every((line) => line.endsWith('\r') === (eol === '\r\n'))).toBe(true);
+  });
+
+  it('recognizes its own entry, so nothing is rewritten', () => {
+    const written = buildCodexMcpEntry('vault-collab', launchConfig).replaceAll('\n', eol);
+    expect(hasCurrentCodexMcpEntry(`model = "example"${eol}${eol}${written}`, 'vault-collab', launchConfig)).toBe(true);
+  });
+
+  it('removes an entry completely', () => {
+    const next = removeCodexMcpEntry(config, 'vault-collab');
+    expect(hasCodexMcpEntry(next, 'vault-collab')).toBe(false);
+    expect(next).toContain('[mcp_servers.other]');
   });
 });

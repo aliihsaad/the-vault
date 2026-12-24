@@ -153,7 +153,7 @@ const taskExecutor = new TaskExecutor({
 // Create MCP server
 const server = new McpServer({
   name: 'vault-memory',
-  version: '0.6.8',
+  version: '0.6.9',
 });
 runBeforeEveryTool(server, openVault);
 
