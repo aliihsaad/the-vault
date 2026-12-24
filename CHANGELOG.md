@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.6.9 - 2026-12-24
+
+Runs one fixed version of Vault Collab, and tests every push on GitHub.
 
 - Vault Collab: managed mode now runs one fixed `vault-collab` commit instead of whatever is newest on its main branch. Clients that are already set up keep the old command and show as not connected until you press Connect Vault Collab MCP in Settings -> Client setup.
 - Repository: every branch push now runs the type check and all tests on GitHub.
