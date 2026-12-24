@@ -48,7 +48,8 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   enrichment_model: '',
   enrichment_model_llm_hub: '',
   model_routing_table_llm_hub: null,
-  enrichment_enabled: false,
+  // The switch for all AI calls. Without a configured provider it has no effect.
+  enrichment_enabled: true,
   recall_max_results: 10,
   recall_compact_limit: 6,
   recall_top_match_limit: 4,
@@ -116,6 +117,10 @@ export function getSetting(db: DB, key: string): unknown {
 export function getHeldBackProjects(db: DB): string[] {
   const names = getSetting(db, 'background_tasks_held_projects');
   return Array.isArray(names) ? names.map((name) => String(name).trim()).filter(Boolean) : [];
+}
+
+export function isProjectHeldBack(db: DB, project: string): boolean {
+  return getHeldBackProjects(db).some((name) => name.toLowerCase() === project.toLowerCase());
 }
 
 /**

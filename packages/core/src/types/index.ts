@@ -506,6 +506,8 @@ export interface ProjectContextPackInput {
   maxRecall?: number;
   maxLatest?: number;
   maxLogs?: number;
+  /** Leave out recalled memories of these projects. */
+  excludeProject?: (project: string) => boolean;
 }
 
 export interface ProjectContextPack {
@@ -970,6 +972,8 @@ export interface MergeProjectResult {
   rewrittenTaskUids: string[];
   rewrittenProposalUids: string[];
   movedLoopUids: string[];
+  /** The source was held back from background tasks, so the target now is too. */
+  heldBack: boolean;
   sourceProjectDeleted: boolean;
 }
 

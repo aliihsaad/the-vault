@@ -6,7 +6,7 @@ import {
   projectRelationships,
   tasks,
 } from '../database/schema.js';
-import { getHeldBackProjects, getSetting, setSetting, getPrimaryProviderId } from '../config/settings.js';
+import { getSetting, isProjectHeldBack, setSetting, getPrimaryProviderId } from '../config/settings.js';
 import { slugify } from '../rules/naming.js';
 import {
   detectDuplicates,
@@ -1109,8 +1109,7 @@ export async function executeProjectReview(
   const projectSlug = slugify(canonicalName);
 
   // Drafting a description sends memory summaries to the AI provider.
-  const heldBack = getHeldBackProjects(db).some((name) => name.toLowerCase() === canonicalName.toLowerCase());
-  if (heldBack && !force) {
+  if (!force && isProjectHeldBack(db, canonicalName)) {
     return emptyReviewResult(canonicalName, 'held_back', reviewedAt);
   }
 

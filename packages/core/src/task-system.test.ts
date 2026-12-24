@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { eq } from 'drizzle-orm';
 import { Vault } from './index.js';
+import { getRawDatabase } from './database/connection.js';
 import { memoryItems, tasks } from './database/schema.js';
 
 describe('task delegation system', () => {
@@ -409,6 +410,9 @@ describe('task delegation system', () => {
     expect(retried?.startedAt).toBeNull();
     expect(retried?.errorMessage).toBeNull();
 
+    expect(vault.claimNextTask('coding')).toBeNull(); // Waits a minute before its next try.
+    getRawDatabase()!.prepare('UPDATE tasks SET updated_at = ? WHERE task_uid = ?')
+      .run(new Date(Date.now() - 61_000).toISOString(), task.taskUid);
     const runningAgain = vault.claimNextTask('coding');
     expect(runningAgain?.taskUid).toBe(task.taskUid);
 

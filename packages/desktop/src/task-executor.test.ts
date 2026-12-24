@@ -651,6 +651,9 @@ function createVaultHarness(
   const vault = {
     claimTaskRunner: vi.fn(() => ({ granted: true, reason: null })),
     releaseTaskRunner: vi.fn(),
+    claimMemoryCleanUp: vi.fn(() => true),
+    isProjectHeldBack: vi.fn(() => false),
+    getSetting: vi.fn(() => undefined),
     claimNextTask: vi.fn(() => {
       if (!nextClaim) {
         return null;

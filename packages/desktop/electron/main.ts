@@ -106,8 +106,8 @@ function runVaultOperation<T>(operation: () => T) {
 }
 
 // Initialize AI enrichment from saved settings.
-// Enrichment activates automatically when API key + model are configured.
-// The `enrichment_enabled` toggle in Settings is a user-facing kill switch only.
+// Enrichment is active when API key + model are configured, unless the user
+// turned off `enrichment_enabled`, which core checks before every AI call.
 // Build a provider's enrichment client using that provider's own saved
 // enrichment model. Also mirrors the API key into the portable encrypted
 // copy so the MCP server process can decrypt it.
@@ -137,13 +137,10 @@ function initializeEnrichment(): boolean {
       return false;
     }
 
-    // Auto-mark as enabled since we have valid credentials
-    vault.setSetting('enrichment_enabled', true);
-
     vault.setEnrichmentClient(primaryClient && fallbackClient
       ? new FailoverEnrichmentClient(primaryClient, fallbackClient)
       : (primaryClient ?? fallbackClient));
-    return true;
+    return vault.isEnrichmentAvailable();
   } catch (err) {
     console.error('[vault] initializeEnrichment failed:', err instanceof Error ? err.message : String(err));
     vault.setEnrichmentClient(null);
@@ -2496,7 +2493,7 @@ app.whenReady().then(() => {
       return {
         success: true,
         data: {
-          ...taskExecutor.start(),
+          ...taskExecutor.turnOn(),
           queue: vault.getTaskQueueStats(),
         },
       };
@@ -2510,7 +2507,7 @@ app.whenReady().then(() => {
       return {
         success: true,
         data: {
-          ...taskExecutor.stop(),
+          ...taskExecutor.turnOff(),
           queue: vault.getTaskQueueStats(),
         },
       };

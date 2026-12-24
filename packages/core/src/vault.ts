@@ -49,6 +49,7 @@ import {
   getSetting,
   setSetting,
   getAllSettings,
+  isProjectHeldBack,
   getPrimaryProviderId,
   getFallbackProviderId,
   getRoutingTableKey,
@@ -73,7 +74,7 @@ import {
 } from './services/retrieve.service.js';
 import { getRecentLogs, logActivity } from './services/log.service.js';
 import { backupDatabaseIfDue } from './services/backup.service.js';
-import { claimTaskRunner, releaseTaskRunner, type TaskRunnerClaim } from './services/task-runner.service.js';
+import { claimMemoryCleanUp, claimTaskRunner, releaseTaskRunner, type TaskRunnerClaim } from './services/task-runner.service.js';
 import {
   createTask as createTaskService,
   findTasks as findTasksService,
@@ -1451,6 +1452,18 @@ export class Vault {
     releaseTaskRunner(holder);
   }
 
+  /** Whether the caller should run the hourly memory clean-up now. */
+  claimMemoryCleanUp(): boolean {
+    this.ensureInitialized();
+    return claimMemoryCleanUp(this.db);
+  }
+
+  /** Whether background work must not send this project's content to an AI provider. */
+  isProjectHeldBack(project: string): boolean {
+    this.ensureInitialized();
+    return isProjectHeldBack(this.db, project);
+  }
+
   /** Without options, follows the lifecycle settings, including its on/off switch. */
   executeStaleArchival(
     optionsOrDays?: StaleArchivalOptions | number,
@@ -1576,10 +1589,11 @@ export class Vault {
 
   /**
    * Inject an enrichment client for AI-powered enrichment.
-   * Call after initialize(). Pass null to disable.
+   * Call after initialize(). Pass null to disable. It is not used while
+   * `enrichment_enabled` is off, whichever process turned it off.
    */
   setEnrichmentClient(client: EnrichmentClient | null): void {
-    setGlobalEnrichmentClient(client);
+    setGlobalEnrichmentClient(client, () => this.initialized && this.getSetting('enrichment_enabled') !== false);
   }
 
   /**

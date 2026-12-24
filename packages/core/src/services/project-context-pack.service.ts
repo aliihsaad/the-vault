@@ -55,7 +55,7 @@ export async function buildProjectContextPack(
     project,
     queryText,
     limit: clampPositive(input.maxRecall, DEFAULT_CONTEXT_RECALL_LIMIT),
-  });
+  }, input.excludeProject);
   if (recallSection) {
     sections.push(recallSection);
   }
@@ -98,10 +98,13 @@ function safeProjectDescription(source: ProjectContextPackSource, project: strin
 async function safeRecallSection(
   source: ProjectContextPackSource,
   query: RecallQuery,
+  excludeProject: (project: string) => boolean = () => false,
 ): Promise<ProjectContextPackSection | null> {
   try {
     const pack = await source.recallContext(query);
+    // Recall adds linked memories, which can belong to other projects.
     const lines = pack.topMatches
+      .filter((match) => !excludeProject(match.item.project))
       .slice(0, query.limit ?? DEFAULT_CONTEXT_RECALL_LIMIT)
       .map((match) => formatMemoryLine(match.item));
 

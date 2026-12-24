@@ -110,8 +110,7 @@ interface TaskExecutionSuccess {
 }
 
 export class TaskExecutor {
-  private static readonly MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000;
-  // Pause after a failed task, doubling up to the maximum while failures go on.
+  // Pause when different tasks fail in a row, doubling up to the maximum.
   private static readonly FIRST_PAUSE_MS = 60 * 1000;
   private static readonly MAX_PAUSE_MS = 60 * 60 * 1000;
   // Looking up the provider decrypts its key, which is too slow for every poll.
@@ -133,13 +132,13 @@ export class TaskExecutor {
   private lastCompletedAt: string | null = null;
   private lastError: string | null = null;
   private idleReason: string | null = null;
+  private lastFailedTaskUid: string | null = null;
   private failuresInARow = 0;
   private pausedUntil = 0;
   private providerIssue: string | null = null;
   private providerCheckedAt = 0;
   private processedCount = 0;
   private failedCount = 0;
-  private lastMaintenanceRunAt = 0;
 
   constructor(options: TaskExecutorOptions) {
     this.vault = options.vault;
@@ -174,7 +173,7 @@ export class TaskExecutor {
 
     this.cancelDelayedStart();
     this.running = true;
-    this.failuresInARow = 0;
+    this.clearFailures();
     this.pausedUntil = 0;
     this.providerCheckedAt = 0;
     this.timer = setInterval(() => {
@@ -199,6 +198,24 @@ export class TaskExecutor {
     }
   }
 
+  /** Turn background tasks on in every Vault process, and work on them now. */
+  turnOn(): TaskExecutorStatus {
+    this.vault.setSetting('background_tasks_enabled', true);
+    this.stop(); // So a pause or an earlier provider check doesn't delay it.
+    return this.start();
+  }
+
+  /**
+   * Turn background tasks off in every Vault process. Stopping only this one
+   * would hand the queue to the next. Polling goes on, for the memory clean-up
+   * and to notice when the switch is turned on again.
+   */
+  turnOff(): TaskExecutorStatus {
+    this.vault.setSetting('background_tasks_enabled', false);
+    return this.getStatus();
+  }
+
+  /** End this process's part, for when it closes. Another one takes over. */
   stop(): TaskExecutorStatus {
     this.cancelDelayedStart();
     if (this.timer) {
@@ -219,12 +236,12 @@ export class TaskExecutor {
   }
 
   isRunning(): boolean {
-    return this.running;
+    return this.running && this.vault.getSetting('background_tasks_enabled') !== false;
   }
 
   getStatus(): TaskExecutorStatus {
     return {
-      running: this.running,
+      running: this.isRunning(),
       pollIntervalMs: this.pollIntervalMs,
       activeTaskUid: this.activeTaskUid,
       lastTickAt: this.lastTickAt,
@@ -250,13 +267,14 @@ export class TaskExecutor {
     this.lastTickAt = new Date().toISOString();
 
     try {
+      this.cleanUpMemoriesIfDue();
+
       this.idleReason = this.findIdleReason();
       if (this.idleReason) {
         return;
       }
 
       this.recoverStaleTasks();
-      this.runMaintenanceIfDue();
 
       const task = this.vault.claimNextTask();
       if (!task) {
@@ -282,7 +300,7 @@ export class TaskExecutor {
       this.processedCount += 1;
       this.lastCompletedAt = new Date().toISOString();
       this.lastError = null;
-      this.failuresInARow = 0;
+      this.clearFailures();
 
       const dutyApply = this.applyDutyResultIfNeeded(completedTask);
       this.emit('task-completed', completedTask, `Completed task: ${task.title}`, {
@@ -295,7 +313,7 @@ export class TaskExecutor {
       this.failedCount += 1;
 
       if (this.activeTaskUid) {
-        this.pauseAfterFailure();
+        this.noteFailure(this.activeTaskUid);
         try {
           this.recordFailure(this.activeTaskUid, message);
         } catch (recordError) {
@@ -329,8 +347,21 @@ export class TaskExecutor {
     }
   }
 
-  /** Without this, one provider outage would fail every task in the queue. */
-  private pauseAfterFailure(): void {
+  private clearFailures(): void {
+    this.lastFailedTaskUid = null;
+    this.failuresInARow = 0;
+  }
+
+  /**
+   * One task that fails is put behind the others when it is retried. Different
+   * tasks failing in a row point to the provider, so the whole queue pauses.
+   * Without that, one outage would fail every task.
+   */
+  private noteFailure(taskUid: string): void {
+    const otherTaskFailedBefore = this.lastFailedTaskUid !== null && this.lastFailedTaskUid !== taskUid;
+    this.lastFailedTaskUid = taskUid;
+    if (!otherTaskFailedBefore) return;
+
     const pauseMs = Math.min(TaskExecutor.FIRST_PAUSE_MS * 2 ** this.failuresInARow, TaskExecutor.MAX_PAUSE_MS);
     this.failuresInARow += 1;
     this.pausedUntil = Date.now() + pauseMs;
@@ -355,7 +386,7 @@ export class TaskExecutor {
     }
 
     return Date.now() < this.pausedUntil
-      ? `Waiting after a failed task. Next try at ${new Date(this.pausedUntil).toISOString()}.`
+      ? `Waiting because several tasks failed in a row. Next try at ${new Date(this.pausedUntil).toISOString()}.`
       : null;
   }
 
@@ -412,17 +443,13 @@ export class TaskExecutor {
     }
   }
 
-  private runMaintenanceIfDue(): void {
-    const nowMs = Date.now();
-    if (this.lastMaintenanceRunAt !== 0 && (nowMs - this.lastMaintenanceRunAt) < TaskExecutor.MAINTENANCE_INTERVAL_MS) {
-      return;
-    }
-
-    // Set first, so a failing clean-up waits its hour instead of blocking the queue.
-    this.lastMaintenanceRunAt = nowMs;
+  /** Needs no AI, so it doesn't depend on a provider or on who runs the queue. */
+  private cleanUpMemoriesIfDue(): void {
     try {
-      this.vault.executeStaleArchival();
-      this.vault.executeAutoPromotion();
+      if (!this.vault.claimMemoryCleanUp()) return;
+
+      this.vault.executeStaleArchival(); // Has its own switch in Settings.
+      if (this.isRunning()) this.vault.executeAutoPromotion();
     } catch (error) {
       this.lastError = `Memory clean-up failed: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -649,6 +676,7 @@ export class TaskExecutor {
       maxRecall: PROJECT_CONTEXT_RECALL_LIMIT,
       maxLatest: PROJECT_CONTEXT_RECENT_MEMORIES,
       maxLogs: PROJECT_CONTEXT_RECENT_LOGS,
+      excludeProject: (name) => this.vault.isProjectHeldBack(name),
     });
 
     return pack.markdown;

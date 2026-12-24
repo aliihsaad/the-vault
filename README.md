@@ -620,9 +620,9 @@ To restore a backup:
 
 Saving a memory can queue follow-up work, such as suggesting better tags. Vault works through that queue while the desktop app or an MCP client is open, one task at a time across all of them, starting two minutes after opening. Each task sends its prompt, such as a memory's title, summary and tags, to the AI provider chosen in Settings and uses that provider's credits. Without a configured provider, tasks wait.
 
-To keep a project's content away from the provider, add its name under **Settings -> Agent duties -> Projects to hold back**. Its tasks stay queued. This covers background work only: saving or recalling a memory yourself can still use the provider.
+To keep a project's content away from the provider, add its name under **Settings -> Agent duties -> Projects to hold back**. Its tasks stay queued, and so do tasks of other projects that name one of its memories. This covers background work only: saving or recalling a memory yourself can still use the provider.
 
-To turn background tasks off, clear **Settings -> Agent duties -> Run background tasks**. To turn it off for a single MCP server, set `VAULT_AUTO_START_TASK_EXECUTOR=false` in its environment.
+To turn background tasks off, clear **Settings -> Agent duties -> Run background tasks**, press **Stop executor** on the agent page, or call `vault_stop_task_executor`. All three change the same setting, for every Vault process. To stop all AI calls when saving, recalling and running tasks, clear **Settings -> AI & Models -> Enable enrichment**. To turn background tasks off for a single MCP server, set `VAULT_AUTO_START_TASK_EXECUTOR=false` in its environment.
 
 ## Troubleshooting
 

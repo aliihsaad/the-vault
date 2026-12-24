@@ -268,3 +268,24 @@ validation inputs, and the tool list clients see has the same 54 tools and requi
 - [ ] The first clean-up after installing moves about 414 idle memories (202 to stale,
       83 archived, 129 to pending delete); it runs after the first backup
 - [ ] The rest is in electron-builder's own tar, minimatch and semver (build machine only)
+
+# Fixes from the v0.6.8 review (2026-12-24)
+
+- [x] Settings and the agent page can't be saved before they have loaded
+- [x] Stop and Start change `background_tasks_enabled`, so they apply to every process
+- [x] `enrichment_enabled` stops all saves, recalls and background tasks from calling the AI;
+      the app no longer turns it back on
+- [x] The memory clean-up has its own hourly claim (`memory_clean_up_at`), apart from the AI queue
+- [x] Tasks that name a held-back project's memory wait too, and linked memories stay out of prompts
+- [x] Merging a held-back project holds back the target
+- [x] A failed task waits behind the others; only different tasks failing in a row pause the queue
+- [x] Agent guides no longer say to start a stopped executor
+
+## Verified
+476 tests, type checks and builds. On a copy of the live vault: 283 of 324 waiting tasks were
+claimed in 0.36 s, none from the held-back project, and one task from another project that names
+one of its memories stayed queued. Settings and the agent page were tried in a browser with fake data.
+
+## Open
+- [ ] The first start of the bundled server after its files are written takes 14-17 s, then 0.5 s.
+      Most likely Windows scanning new files; the client limit is 30 s

@@ -371,7 +371,7 @@ export function VaultAgentView() {
       }
 
       setExecutorStatus(response.data);
-      setMessage('Task executor started.');
+      setMessage('Background tasks are on.');
       setActiveAgentTab('queue');
       await loadTaskData(true);
     } catch (err) {
@@ -393,7 +393,7 @@ export function VaultAgentView() {
       }
 
       setExecutorStatus(response.data);
-      setMessage('Task executor stopped.');
+      setMessage('Background tasks are off in every Vault process. Start turns them on again.');
       setActiveAgentTab('queue');
       await loadTaskData(true);
     } catch (err) {
@@ -1145,7 +1145,7 @@ export function VaultAgentView() {
                     <RefreshCw size={16} />
                     <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
                   </button>
-                  <button type="button" className="primary-button" onClick={() => void saveQuickControls()} disabled={saving}>
+                  <button type="button" className="primary-button" onClick={() => void saveQuickControls()} disabled={saving || !settings}>
                     <Save size={16} />
                     <span>{saving ? 'Saving...' : 'Save controls'}</span>
                   </button>

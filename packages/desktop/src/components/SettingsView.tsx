@@ -90,7 +90,7 @@ type RoutingPresetId = 'cost_saver' | 'balanced' | 'high_reasoning';
 const DEFAULT_SETTINGS: VaultSettings = {
   vault_root: '',
   enrichment_model: '',
-  enrichment_enabled: false,
+  enrichment_enabled: true,
   recall_max_results: 10,
   recall_compact_limit: 6,
   recall_top_match_limit: 4,
@@ -423,6 +423,8 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
   const routingTable = routingTables[routingProvider];
   const models = modelsByProvider[routingProvider];
   const [loading, setLoading] = useState(true);
+  // Until then the form holds defaults, and saving those would overwrite the real settings.
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -527,6 +529,7 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
         staleStaleToArchivedDays: num('agent.stale_archival.stale_to_archived_days', DEFAULT_AGENT_DUTIES.staleStaleToArchivedDays),
         staleArchivedToPendingDeleteDays: num('agent.stale_archival.archived_to_pending_delete_days', DEFAULT_AGENT_DUTIES.staleArchivedToPendingDeleteDays),
       });
+      setSettingsLoaded(true);
 
       // Load each provider's model list with its own saved selections pinned.
       const openRouterSelected = collectSelectedTextModels(nextEnrichmentModels.openrouter, nextRoutingTables.openrouter);
@@ -1472,7 +1475,7 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
               <label className="toggle-row">
                 <div>
                   <span className="field-label">Run background tasks</span>
-                  <span className="field-help">Works through the task queue while the app or a connected client is open, one task at a time. Each task sends its prompt, such as a memory's title, summary and tags, to your AI provider.</span>
+                  <span className="field-help">Works through the task queue while the app or a connected client is open, one task at a time. Each task sends its prompt, such as a memory's title, summary and tags, to your AI provider. Start executor and Stop executor on the agent page change this too.</span>
                 </div>
                 <input
                   type="checkbox"
@@ -1490,7 +1493,7 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
                   value={agentDuties.heldBackProjects}
                   onChange={(event) => setAgentDuties((d) => ({ ...d, heldBackProjects: event.target.value }))}
                 />
-                <span className="field-help">Background work skips these projects and their tasks stay queued. Saving or recalling a memory yourself can still use your AI provider.</span>
+                <span className="field-help">Background work skips these projects, and tasks that use their memories stay queued. Saving or recalling a memory yourself can still use your AI provider.</span>
               </label>
 
               <label className="toggle-row">
@@ -1632,7 +1635,7 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
               <label className="toggle-row">
                 <div>
                   <span className="field-label">Enable enrichment</span>
-                  <span className="field-help">Allow the vault to use model-backed enrichment when that feature path is invoked.</span>
+                  <span className="field-help">Turn this off to stop AI calls when saving, recalling and running background tasks.</span>
                 </div>
                 <input
                   type="checkbox"
@@ -2711,8 +2714,14 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
             <div className="settings-active-actions">
               {message ? <span className="success-text">{message}</span> : null}
               {error ? <span className="error-text">{error}</span> : null}
+              {!loading && !settingsLoaded ? (
+                <button type="button" className="header-button" onClick={() => void loadSettings()}>
+                  <RefreshCw size={16} />
+                  <span>Try loading again</span>
+                </button>
+              ) : null}
               {activeTab === 'overview' || activeTab === 'ai' || activeTab === 'memory' ? (
-                <button type="button" className="primary-button" onClick={() => void saveSettings()} disabled={loading || saving}>
+                <button type="button" className="primary-button" onClick={() => void saveSettings()} disabled={loading || saving || !settingsLoaded}>
                   <Save size={16} />
                   <span>{saving ? 'Saving...' : 'Save settings'}</span>
                 </button>

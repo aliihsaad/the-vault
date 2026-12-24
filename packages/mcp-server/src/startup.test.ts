@@ -91,6 +91,22 @@ describe('MCP server startup', () => {
     await vi.waitFor(() => expect(stderr).toContain('exiting with code 0'), 5_000);
   }, 30_000);
 
+  it('turns background tasks off and on for good through its tools', async () => {
+    const call = async (name: string) => {
+      const result = await client.callTool({ name, arguments: {} });
+      return JSON.parse((result.content as Array<{ text: string }>)[0].text);
+    };
+    await connect({ VAULT_TASK_EXECUTOR_POLL_MS: '20' });
+    expect((await call('vault_stop_task_executor')).running).toBe(false);
+    await client.close();
+
+    await connect({ VAULT_TASK_EXECUTOR_POLL_MS: '20' });
+    await call('vault_list_projects');
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(await call('vault_get_task_executor_status')).toMatchObject({ running: false, idleReason: expect.any(String) }); // Polling, but off.
+    expect((await call('vault_start_task_executor')).running).toBe(true);
+  }, 30_000);
+
   it('does not run background tasks when told not to', async () => {
     await connect({ VAULT_TASK_EXECUTOR_POLL_MS: '20', VAULT_AUTO_START_TASK_EXECUTOR: 'false' });
     await client.callTool({ name: 'vault_list_projects', arguments: {} });

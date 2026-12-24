@@ -14,6 +14,9 @@ const CONFIRM_EVERY_MS = 30_000;
 /** A holder silent for this long has crashed or been closed. */
 const TAKE_OVER_AFTER_MS = 120_000;
 
+const CLEAN_UP_KEY = 'memory_clean_up_at';
+const CLEAN_UP_EVERY_MS = 60 * 60_000;
+
 interface RunnerRole {
   holder: string;
   seenAt: number;
@@ -29,6 +32,9 @@ export interface TaskRunnerClaim {
 export function claimTaskRunner(db: VaultDB, holder: string, nowMs = Date.now()): TaskRunnerClaim {
   if (getSetting(db, 'background_tasks_enabled') === false) {
     return { granted: false, reason: 'Background tasks are turned off.' };
+  }
+  if (getSetting(db, 'enrichment_enabled') === false) {
+    return { granted: false, reason: 'AI enrichment is turned off in Settings.' };
   }
 
   const claim = (write: boolean): boolean => {
@@ -55,4 +61,21 @@ export function releaseTaskRunner(holder: string): void {
   getRawDatabase()!
     .prepare("DELETE FROM settings WHERE key = ? AND json_extract(value_json, '$.holder') = ?")
     .run(ROLE_KEY, holder);
+}
+
+/**
+ * Whether the caller should clean up memories now: once an hour across all
+ * processes. Separate from the role above, because the clean-up needs no AI.
+ */
+export function claimMemoryCleanUp(db: VaultDB, nowMs = Date.now()): boolean {
+  const isDue = (): boolean => {
+    const last = getSetting(db, CLEAN_UP_KEY);
+    return typeof last !== 'number' || Math.abs(nowMs - last) >= CLEAN_UP_EVERY_MS;
+  };
+
+  return isDue() && getRawDatabase()!.transaction(() => {
+    if (!isDue()) return false;
+    setSetting(db, CLEAN_UP_KEY, nowMs);
+    return true;
+  }).immediate();
 }

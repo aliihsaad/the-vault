@@ -9,6 +9,7 @@ import { getRawDatabase } from '../database/connection.js';
 import { logActivity } from './log.service.js';
 import { saveMemory } from './save.service.js';
 import { generateItemUid } from '../utils/uid.js';
+import { extractMemoryUidTokens } from '../utils/memory-uid.js';
 import { now } from '../utils/datetime.js';
 import { CreateTaskInputSchema, FindTaskQuerySchema } from '../rules/validation.js';
 import { evaluateProjectGate, evaluateProjectGateSnapshot } from './project-gate.service.js';
@@ -23,6 +24,9 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type * as schema from '../database/schema.js';
 
 type DB = BetterSQLite3Database<typeof schema>;
+
+/** A failed task waits 1 minute before its next try, then 2, 4 and so on, up to this. */
+const MAX_RETRY_WAIT_MINUTES = 60;
 
 // ---------------------------------------------------------------------------
 // Create Task
@@ -308,7 +312,9 @@ export function getTask(
  * Atomically claim the next pending task.
  * Sets status to 'running' and startedAt to now.
  * Uses raw SQL for atomic UPDATE...WHERE...LIMIT 1 with RETURNING.
- * Tasks of held-back projects stay pending.
+ * Tasks of held-back projects stay pending, and so do tasks of other projects
+ * that name one of their memories, such as a summary across projects.
+ * A task that failed goes behind the others and waits before its next try.
  */
 export function claimNextTask(
   db: DB,
@@ -319,13 +325,18 @@ export function claimNextTask(
 
   const claim = raw.transaction(() => {
     const heldBack = JSON.stringify(getHeldBackProjects(db));
+    const skipped: string[] = [];
     while (true) {
       const typeFilter = taskType ? 'AND task_type = ?' : '';
       const candidate = raw.prepare(`
         SELECT * FROM tasks
         WHERE status = 'pending' ${typeFilter}
           AND COALESCE(project, '') COLLATE NOCASE NOT IN (SELECT value FROM json_each(?))
+          AND task_uid NOT IN (SELECT value FROM json_each(?))
+          AND (retry_count = 0 OR ABS(julianday(?) - julianday(updated_at)) * 1440
+            >= MIN(${MAX_RETRY_WAIT_MINUTES}, 1 << (retry_count - 1)))
         ORDER BY
+          retry_count > 0,
           CASE priority
             WHEN 'urgent' THEN 0
             WHEN 'high' THEN 1
@@ -334,10 +345,14 @@ export function claimNextTask(
           END,
           created_at ASC
         LIMIT 1
-      `).get(...(taskType ? [taskType] : []), heldBack) as Record<string, unknown> | undefined;
+      `).get(...(taskType ? [taskType] : []), heldBack, JSON.stringify(skipped), now()) as Record<string, unknown> | undefined;
       if (!candidate) return null;
 
       const task = mapRawRow(candidate);
+      if (namesMemoryOf(raw, heldBack, task.title, task.prompt, candidate.context_json as string | null)) {
+        skipped.push(task.taskUid);
+        continue;
+      }
       const lifecycle = decodeTaskContext(candidate.context_json as string | null);
       const project = task.project ? getProject(db, task.project) : null;
       if (!task.project || !project) {
@@ -385,6 +400,21 @@ export function claimNextTask(
   });
 
   return claim.immediate();
+}
+
+/** Whether any of the texts mentions the UID of a memory in one of these projects. */
+function namesMemoryOf(
+  raw: NonNullable<ReturnType<typeof getRawDatabase>>,
+  projectsJson: string,
+  ...texts: Array<string | null>
+): boolean {
+  const itemUids = extractMemoryUidTokens(...texts);
+  return itemUids.length > 0 && projectsJson !== '[]' && Boolean(raw.prepare(`
+    SELECT 1 FROM memory_items
+    WHERE item_uid IN (SELECT value FROM json_each(?))
+      AND project COLLATE NOCASE IN (SELECT value FROM json_each(?))
+    LIMIT 1
+  `).get(JSON.stringify(itemUids), projectsJson));
 }
 
 // ---------------------------------------------------------------------------

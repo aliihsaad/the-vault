@@ -121,18 +121,200 @@ describe('background task runner', () => {
     expect(runner.getStatus().idleReason).toContain('OpenRouter is not configured');
   });
 
-  it('pauses after an error instead of failing the whole queue', async () => {
+  it('pauses when different tasks fail in a row instead of failing the whole queue', async () => {
     const tasks = [queueTask('One'), queueTask('Two'), queueTask('Three')];
     const runner = createExecutor({}, () => { throw new Error('provider is down'); });
     runner.start();
 
-    await vi.waitFor(() => expect(runner.getStatus().lastError).toBe('provider is down'));
-    const callsAfterFirstError = modelCalls;
+    await vi.waitFor(() => expect(runner.getStatus().idleReason).toContain('Waiting'));
     await wait(100);
 
-    expect(modelCalls).toBe(callsAfterFirstError);
-    expect(tasks.map((task) => vault.getTask(task.taskUid)?.status)).toEqual(['pending', 'pending', 'pending']);
-    expect(runner.getStatus().idleReason).toContain('Waiting');
+    expect(runner.getStatus().failedCount).toBe(2);
+    expect(tasks.map((task) => vault.getTask(task.taskUid)))
+      .toMatchObject([{ status: 'pending', retryCount: 1 }, { status: 'pending', retryCount: 1 }, { status: 'pending', retryCount: 0 }]);
+  });
+
+  it('works through the other tasks while one keeps failing, and tries that one again later', async () => {
+    const bad = vault.createTask({
+      title: 'Bad', taskType: 'summarize', project: 'Runner', prompt: 'BAD', priority: 'urgent', maxRetries: 10,
+    });
+    const others = [queueTask('One'), queueTask('Two'), queueTask('Three')];
+    let failures = 0;
+    const complete = async ({ userPrompt }: { userPrompt: string }) => {
+      if (userPrompt.includes('BAD')) {
+        failures += 1;
+        throw new Error('prompt rejected');
+      }
+      return { text: 'done', model: 'test-model' };
+    };
+    const runner = createExecutor({ createClient: () => ({ complete, generateImage: async () => { throw new Error('not used'); } }) });
+    runner.start();
+
+    await vi.waitFor(() => expect(others.map((task) => vault.getTask(task.taskUid)?.status)).toEqual(['completed', 'completed', 'completed']));
+    await wait(60);
+    expect(runner.getStatus().idleReason).toBeNull();
+    expect(vault.getTask(bad.taskUid)).toMatchObject({ status: 'pending', retryCount: 1 });
+    const failuresBefore = failures;
+
+    getRawDatabase()!.prepare('UPDATE tasks SET updated_at = ? WHERE task_uid = ?')
+      .run(new Date(Date.now() - 61_000).toISOString(), bad.taskUid);
+    await vi.waitFor(() => expect(vault.getTask(bad.taskUid)?.retryCount).toBe(2));
+    expect(failures).toBeGreaterThan(failuresBefore);
+  });
+
+  it('is turned off and on for every process by Stop and Start', async () => {
+    const app = createExecutor();
+    const other = createExecutor();
+    app.start();
+    other.start();
+
+    expect(app.turnOff().running).toBe(false);
+    const task = queueTask();
+    await wait(80);
+    expect(vault.getTask(task.taskUid)?.status).toBe('pending');
+    expect(other.getStatus()).toMatchObject({ running: false, idleReason: 'Background tasks are turned off.' });
+
+    expect(app.turnOn().running).toBe(true);
+    await vi.waitFor(() => expect(vault.getTask(task.taskUid)?.status).toBe('completed'));
+    app.stop();
+  });
+
+  it('makes no AI calls while AI enrichment is turned off in Settings', async () => {
+    vault.setEnrichmentClient({ isAvailable: () => true, complete: async () => ({ text: '[]', model: 'm' }) } as never);
+    try {
+      expect(vault.isEnrichmentAvailable()).toBe(true);
+      vault.setSetting('enrichment_enabled', false);
+      const task = queueTask();
+      const runner = createExecutor();
+      runner.start();
+      await wait(60);
+
+      expect(modelCalls).toBe(0);
+      expect(vault.getTask(task.taskUid)?.status).toBe('pending');
+      expect(runner.getStatus().idleReason).toBe('AI enrichment is turned off in Settings.');
+      expect(vault.isEnrichmentAvailable()).toBe(false);
+
+      vault.setSetting('enrichment_enabled', true);
+      await vi.waitFor(() => expect(vault.getTask(task.taskUid)?.status).toBe('completed'));
+    } finally {
+      vault.setEnrichmentClient(null);
+    }
+  });
+
+  describe('memory clean-up', () => {
+    it('runs without an AI provider, once an hour across all processes', async () => {
+      const cleanUp = vi.spyOn(vault, 'executeStaleArchival');
+      const promote = vi.spyOn(vault, 'executeAutoPromotion');
+      const first = createExecutor({ getApiKey: () => '' });
+      const second = createExecutor({ getApiKey: () => '' });
+      first.start();
+      second.start();
+      await wait(80);
+      expect(cleanUp).toHaveBeenCalledTimes(1);
+      expect(promote).toHaveBeenCalledTimes(1);
+
+      vault.setSetting('memory_clean_up_at', Date.now() - 61 * 60_000);
+      await vi.waitFor(() => expect(cleanUp).toHaveBeenCalledTimes(2));
+      first.stop();
+    });
+
+    it('follows its own switch when background tasks are turned off', async () => {
+      vault.setSetting('background_tasks_enabled', false);
+      const cleanUp = vi.spyOn(vault, 'executeStaleArchival');
+      const promote = vi.spyOn(vault, 'executeAutoPromotion');
+      createExecutor().start();
+      await vi.waitFor(() => expect(cleanUp).toHaveBeenCalledTimes(1));
+      expect(promote).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('held-back projects', () => {
+    let prompts: string;
+
+    beforeEach(() => {
+      prompts = '';
+      vault.createProject({ name: 'Private', projectType: 'work_project', description: 'Private', canonicalRoot: root });
+    });
+
+    function startRecording(): TaskExecutor {
+      const complete = async ({ userPrompt }: { userPrompt: string }) => {
+        prompts += userPrompt;
+        return { text: 'done', model: 'test-model' };
+      };
+      const runner = createExecutor({ createClient: () => ({ complete, generateImage: async () => { throw new Error('not used'); } }) });
+      runner.start();
+      return runner;
+    }
+
+    function saveNote(project: string, title: string, summary: string, relatedItemIds: string[] = []): string {
+      return vault.saveMemory({
+        title, project, memoryType: 'summary', subject: title, summary, relatedItemIds, sourceApp: 'codex',
+      }).item.itemUid;
+    }
+
+    it('keeps a summary waiting that mixes in one of their memories', async () => {
+      const open = saveNote('Runner', 'Public note', 'Nothing special.');
+      const secret = saveNote('Private', 'Payroll', 'SECRETMARK numbers.');
+      vault.setSetting('background_tasks_held_projects', ['private']);
+      const mixed = vault.requestClusterSummary([open, secret])!;
+      const allowed = vault.requestClusterSummary([open])!;
+      startRecording();
+
+      await vi.waitFor(() => expect(vault.getTask(allowed.taskUid)?.status).toBe('completed'));
+      await wait(60);
+      expect(mixed.project).toBe('Runner');
+      expect(vault.getTask(mixed.taskUid)?.status).toBe('pending');
+      expect(prompts).not.toContain('SECRETMARK');
+    });
+
+    it('keeps a task waiting whose prompt names one of their memories', async () => {
+      const secret = saveNote('Private', 'Payroll', 'SECRETMARK numbers.');
+      vault.setSetting('background_tasks_held_projects', ['Private']);
+      const naming = vault.createTask({ title: 'Check', taskType: 'summarize', project: 'Runner', prompt: `Summarize ${secret}.` });
+      const allowed = queueTask();
+      startRecording();
+
+      await vi.waitFor(() => expect(vault.getTask(allowed.taskUid)?.status).toBe('completed'));
+      await wait(60);
+      expect(vault.getTask(naming.taskUid)?.status).toBe('pending');
+      expect(prompts).not.toContain('SECRETMARK');
+    });
+
+    it('leaves their memories out of the context of other tasks that link to them', async () => {
+      const secret = saveNote('Private', 'Payroll', 'SECRETMARK numbers.');
+      saveNote('Runner', 'Rocket schedule', 'LINKMARK rocket schedule.', [secret]);
+      const before = vault.createTask({ title: 'Rocket schedule', taskType: 'summarize', project: 'Runner', prompt: 'Explain the rocket schedule.' });
+      startRecording();
+      await vi.waitFor(() => expect(vault.getTask(before.taskUid)?.status).toBe('completed'));
+      expect(prompts).toContain('SECRETMARK');
+
+      vault.setSetting('background_tasks_held_projects', ['Private']);
+      prompts = '';
+      const after = vault.createTask({ title: 'Rocket schedule', taskType: 'summarize', project: 'Runner', prompt: 'Explain the rocket schedule.' });
+      await vi.waitFor(() => expect(vault.getTask(after.taskUid)?.status).toBe('completed'));
+      expect(prompts).toContain('LINKMARK');
+      expect(prompts).not.toContain('SECRETMARK');
+    });
+
+    it('stay held back when merged into another project', async () => {
+      vault.setSetting('background_tasks_held_projects', ['private']);
+      const held = vault.createTask({ title: 'Held', taskType: 'summarize', project: 'Private', prompt: 'SECRETMARK numbers.' });
+      const merged = vault.mergeProject('Private', 'Runner', { relocateFiles: false });
+      startRecording();
+      await wait(80);
+
+      expect(merged.heldBack).toBe(true);
+      expect(vault.getSetting('background_tasks_held_projects')).toEqual(['private', 'Runner']);
+      expect(vault.getTask(held.taskUid)).toMatchObject({ status: 'pending', project: 'Runner' });
+      expect(prompts).toBe('');
+    });
+
+    it('do not hold back anything else when other projects are merged', () => {
+      vault.setSetting('background_tasks_held_projects', ['Private']);
+      vault.createProject({ name: 'Third', projectType: 'work_project', description: 'Third', canonicalRoot: root });
+      expect(vault.mergeProject('Third', 'Runner', { relocateFiles: false }).heldBack).toBe(false);
+      expect(vault.getSetting('background_tasks_held_projects')).toEqual(['Private']);
+    });
   });
 
   it('tags a memory without recalling, and so using, other memories', async () => {

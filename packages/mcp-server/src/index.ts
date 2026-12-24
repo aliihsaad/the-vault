@@ -1078,7 +1078,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_start_task_executor',
-  'Start the MCP-hosted Vault task executor so queued tasks can be claimed and executed in this process.',
+  'Turn background tasks on, for every Vault process and future sessions, and start working through the queue here. This is the user\'s "Run background tasks" setting: call it only when the user wants tasks to run. Tasks use the configured AI provider.',
   {},
   async () => {
     try {
@@ -1086,7 +1086,7 @@ server.tool(
         content: [{
           type: 'text' as const,
           text: JSON.stringify({
-            ...taskExecutor.start(),
+            ...taskExecutor.turnOn(),
             queue: vault.getTaskQueueStats(),
           }, null, 2),
         }],
@@ -1105,7 +1105,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_stop_task_executor',
-  'Stop the MCP-hosted Vault task executor in this process.',
+  'Turn background tasks off, for every Vault process and future sessions, until they are turned on again here or in the app. A task that is already running finishes.',
   {},
   async () => {
     try {
@@ -1113,7 +1113,7 @@ server.tool(
         content: [{
           type: 'text' as const,
           text: JSON.stringify({
-            ...taskExecutor.stop(),
+            ...taskExecutor.turnOff(),
             queue: vault.getTaskQueueStats(),
           }, null, 2),
         }],
@@ -1319,6 +1319,7 @@ server.tool(
             rewritten_task_uids: result.rewrittenTaskUids,
             rewritten_proposal_uids: result.rewrittenProposalUids,
             moved_loop_uids: result.movedLoopUids,
+            held_back_from_background_tasks: result.heldBack,
             source_project_deleted: result.sourceProjectDeleted,
           }, null, 2),
         }],

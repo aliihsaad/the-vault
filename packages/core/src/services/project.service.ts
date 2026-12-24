@@ -17,6 +17,7 @@ import {
 import { now } from '../utils/datetime.js';
 import { generateProjectUid } from '../utils/uid.js';
 import { ensureProjectDirs } from '../config/vault-root.js';
+import { getHeldBackProjects, isProjectHeldBack, setSetting } from '../config/settings.js';
 import { slugify } from '../rules/naming.js';
 import { PROJECT_LINK_TYPES, type ProjectLinkType } from '../rules/controlled-values.js';
 import { CreateProjectInputSchema } from '../rules/validation.js';
@@ -517,6 +518,14 @@ export function mergeProject(
     }
   }
 
+  // -------- background work --------
+  // Before any row moves, or a task runner could pick up a moved task first.
+  // The old name stays listed, because a later save can bring that project back.
+  const heldBack = isProjectHeldBack(db, sourceCanonicalName);
+  if (heldBack && !isProjectHeldBack(db, targetCanonicalName)) {
+    setSetting(db, 'background_tasks_held_projects', [...getHeldBackProjects(db), targetCanonicalName]);
+  }
+
   // -------- memory_items --------
   const sourceItems = db
     .select()
@@ -655,7 +664,8 @@ export function mergeProject(
     actionType: 'update',
     status: 'success',
     aiUsed: false,
-    message: `Merged project "${sourceCanonicalName}" into "${targetCanonicalName}"`,
+    message: `Merged project "${sourceCanonicalName}" into "${targetCanonicalName}"`
+      + (heldBack ? ', which is now held back from background tasks too' : ''),
     metadata: {
       mergeKind: 'project_merge',
       sourceProject: sourceCanonicalName,
@@ -682,6 +692,7 @@ export function mergeProject(
     rewrittenTaskUids,
     rewrittenProposalUids,
     movedLoopUids,
+    heldBack,
     sourceProjectDeleted: true,
   };
 }
