@@ -5,6 +5,7 @@
 Runs one fixed version of Vault Collab, and tests every push on GitHub.
 
 - Vault Collab: managed mode now runs one fixed `vault-collab` commit instead of whatever is newest on its main branch. Clients that are already set up keep the old command and show as not connected until you press Connect Vault Collab MCP in Settings -> Client setup.
+- Client setup: connecting to Codex no longer adds a second `vault-memory` or `vault-collab` section when `config.toml` uses Windows line endings, which left Codex with an invalid config. Disconnecting and the connection status work for such files too.
 - Repository: every branch push now runs the type check and all tests on GitHub.
 
 ## v0.6.8 - 2026-12-24

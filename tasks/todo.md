@@ -312,6 +312,8 @@ backup: one backup each, no errors. Both screens checked in a browser with made-
       command. Written with 12 characters: with all 40, npm rebuilds the package on each start
       (about 10.7 s instead of 4 to 5 s)
 - [x] `.github/workflows/ci.yml` runs the type check and all tests on every branch push
+- [x] Connecting to Codex replaces the old section in a `config.toml` with Windows line endings
+      too. Found by pressing the button in the built app with a throwaway home folder
 
 To move to a newer vault-collab, change the commit in `vault-collab-runtime.service.ts` and in
 `ConnectPanel.tsx`; a test fails if the two differ.
