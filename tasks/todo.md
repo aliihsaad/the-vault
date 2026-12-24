@@ -266,7 +266,8 @@ validation inputs, and the tool list clients see has the same 54 tools and requi
 
 ## Open
 - [ ] The first clean-up after installing moves about 414 idle memories (202 to stale,
-      83 archived, 129 to pending delete); it runs after the first backup
+      83 archived, 129 to pending delete); it runs a minute after the first check for a
+      due backup, and does not wait for that backup
 - [ ] The rest is in electron-builder's own tar, minimatch and semver (build machine only)
 
 # Fixes from the v0.6.8 review (2026-12-24)
@@ -289,3 +290,18 @@ one of its memories stayed queued. Settings and the agent page were tried in a b
 ## Open
 - [ ] The first start of the bundled server after its files are written takes 14-17 s, then 0.5 s.
       Most likely Windows scanning new files; the client limit is 30 s
+
+# Fixes from the PR review comments (2026-12-24)
+
+- [x] Held-back names match in any case, also with accents and umlauts (SQLite's NOCASE only
+      folds A to Z), and a memory's UID counts in any letter case
+- [x] Held-back list is one name per line, so names with commas survive a save
+- [x] Recall by UID prefers the longest UID that exists and ignores dashes after it
+- [x] Only one process can replace an abandoned partial backup (database write lock)
+- [x] The agent page refreshes the executor status every 5 seconds
+- [x] Changelog: unreadable files still matter until the migration is recorded, and the
+      executor waits for the backup check, not for the backup
+
+## Verified
+486 tests, type checks and builds. Three rounds of five processes racing for an abandoned
+backup: one backup each, no errors. Both screens checked in a browser with made-up data.

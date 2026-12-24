@@ -252,6 +252,36 @@ describe('background task runner', () => {
       }).item.itemUid;
     }
 
+    it('are recognised in any case, with accents and umlauts too', async () => {
+      vault.createProject({ name: 'Büro Équipe Straße', projectType: 'work_project', description: 'Private', canonicalRoot: root });
+      const secret = saveNote('Büro Équipe Straße', 'Payroll', 'SECRETMARK numbers.');
+      const held = vault.createTask({ title: 'Held', taskType: 'summarize', project: 'Büro Équipe Straße', prompt: 'SECRETMARK' });
+      const naming = vault.createTask({ title: 'Check', taskType: 'summarize', project: 'Runner', prompt: `Summarize ${secret}.` });
+      const allowed = queueTask();
+      // The second name spells its accents as separate characters, as macOS does.
+      vault.setSetting('background_tasks_held_projects', ['BÜRO ÉQUIPE STRASSE'.normalize('NFD')]);
+      startRecording();
+
+      await vi.waitFor(() => expect(vault.getTask(allowed.taskUid)?.status).toBe('completed'));
+      await wait(60);
+      expect(vault.getTask(held.taskUid)?.status).toBe('pending');
+      expect(vault.getTask(naming.taskUid)?.status).toBe('pending');
+      expect(prompts).not.toContain('SECRETMARK');
+    });
+
+    it('are recognised when a task writes the UID in another case', async () => {
+      const secret = saveNote('Private', 'Payroll', 'SECRETMARK numbers.');
+      vault.setSetting('background_tasks_held_projects', ['Private']);
+      const naming = vault.createTask({ title: 'Check', taskType: 'summarize', project: 'Runner', prompt: `Summarize ${secret.toLowerCase()}.` });
+      const allowed = queueTask();
+      startRecording();
+
+      await vi.waitFor(() => expect(vault.getTask(allowed.taskUid)?.status).toBe('completed'));
+      await wait(60);
+      expect(vault.getTask(naming.taskUid)?.status).toBe('pending');
+      expect(prompts).not.toContain('SECRETMARK');
+    });
+
     it('keeps a summary waiting that mixes in one of their memories', async () => {
       const open = saveNote('Runner', 'Public note', 'Nothing special.');
       const secret = saveNote('Private', 'Payroll', 'SECRETMARK numbers.');

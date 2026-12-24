@@ -56,6 +56,11 @@ describe('desktop shell navigation', () => {
     expect(electronMainSource).not.toContain("setSetting('enrichment_enabled'");
   });
 
+  it('keeps the executor status current without a task event', () => {
+    expect(agentSource).toContain('setInterval(() => void refreshExecutorStatus(), EXECUTOR_STATUS_REFRESH_MS)');
+    expect(agentSource).toContain('clearInterval(timer)');
+  });
+
   it('does not save settings that were never loaded', () => {
     expect(settingsSource).toContain('disabled={loading || saving || !settingsLoaded}');
     expect(agentSource).toContain('disabled={saving || !settings}');

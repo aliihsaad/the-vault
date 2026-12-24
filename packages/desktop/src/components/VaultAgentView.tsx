@@ -4,6 +4,8 @@ import { formatDistanceToNow } from 'date-fns';
 import { getAiProviderDisplayName, resolveAiProviderSettings } from '@the-vault/core/provider-resolution';
 import { DayGroupedList } from './DayGroupedList.js';
 
+const EXECUTOR_STATUS_REFRESH_MS = 5_000;
+
 const VAULT_AGENT_ROUTING_PRESETS: Array<{
   id: 'cost_saver' | 'balanced' | 'high_reasoning';
   label: string;
@@ -129,6 +131,12 @@ export function VaultAgentView() {
     });
 
     return unsubscribe;
+  }, []);
+
+  // No task event tells when a pause ends or another process takes over.
+  useEffect(() => {
+    const timer = setInterval(() => void refreshExecutorStatus(), EXECUTOR_STATUS_REFRESH_MS);
+    return () => clearInterval(timer);
   }, []);
 
   async function loadAgentData() {
@@ -278,6 +286,15 @@ export function VaultAgentView() {
       if (!silent) {
         setTaskLoading(false);
       }
+    }
+  }
+
+  async function refreshExecutorStatus() {
+    try {
+      const response = await window.vaultAPI.getTaskExecutorStatus();
+      if (response.success && response.data) setExecutorStatus(response.data);
+    } catch {
+      // Keeps the last known status until the next refresh.
     }
   }
 

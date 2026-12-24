@@ -30,12 +30,13 @@ export async function backupDatabaseIfDue(
   const partial = `${target}.partial`;
 
   mkdirSync(folder, { recursive: true });
-  if (existsSync(target) || !claimPartialFile(partial)) {
+  const source = getDatabasePath(vaultRoot);
+  if (existsSync(target) || !claimPartialFile(partial, source)) {
     return null;
   }
 
   try {
-    await copyDatabase(getDatabasePath(vaultRoot), partial);
+    await copyDatabase(source, partial);
     verifyBackup(partial);
     renameSync(partial, target);
   } catch (error) {
@@ -68,11 +69,30 @@ export function selectExpiredBackups(names: string[]): string[] {
 }
 
 /** Create the partial file, or return false if another process holds it. */
-function claimPartialFile(partial: string): boolean {
-  if (existsSync(partial) && Date.now() - statSync(partial).mtimeMs > ABANDONED_AFTER_MS) {
-    rmSync(partial, { force: true });
-  }
+function claimPartialFile(partial: string, source: string): boolean {
+  if (createPartialFile(partial)) return true;
+  if (!isAbandoned(partial)) return false;
 
+  // Several processes can get here at once. The database's write lock lets them
+  // through one by one, so that none removes the file another has just created.
+  const connection = openSqlite(source);
+  try {
+    return connection.transaction(() => {
+      if (!isAbandoned(partial)) return false;
+      rmSync(partial, { force: true });
+      return createPartialFile(partial);
+    }).immediate();
+  } finally {
+    connection.close();
+  }
+}
+
+function isAbandoned(partial: string): boolean {
+  const file = statSync(partial, { throwIfNoEntry: false });
+  return file !== undefined && Date.now() - file.mtimeMs > ABANDONED_AFTER_MS;
+}
+
+function createPartialFile(partial: string): boolean {
   try {
     closeSync(openSync(partial, 'wx'));
     return true;

@@ -120,7 +120,18 @@ export function getHeldBackProjects(db: DB): string[] {
 }
 
 export function isProjectHeldBack(db: DB, project: string): boolean {
-  return getHeldBackProjects(db).some((name) => name.toLowerCase() === project.toLowerCase());
+  return heldBackProjectMatcher(db)(project);
+}
+
+/** Like isProjectHeldBack, for checking many projects with one settings read. */
+export function heldBackProjectMatcher(db: DB): (project: string) => boolean {
+  const heldBack = new Set(getHeldBackProjects(db).map(foldProjectName));
+  return (project) => heldBack.has(foldProjectName(project));
+}
+
+/** Upper case first, so that "Straße" and "STRASSE" match. SQLite's NOCASE only knows A to Z. */
+function foldProjectName(name: string): string {
+  return name.trim().normalize('NFC').toUpperCase().toLowerCase();
 }
 
 /**

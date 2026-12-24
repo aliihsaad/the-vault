@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { ConnectPanel } from './ConnectPanel.js';
 import { buildGraphifySettingsViewModel } from '../graphify-view-model.js';
+import { formatProjectNames, parseProjectNames } from '../project-names.js';
 import { resolveAiProviderSettings } from '@the-vault/core/provider-resolution';
 import type {
   GraphifyInstallPlan,
@@ -523,7 +524,7 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
         projectMaintenanceMinItemsForReview: num('agent.project_maintenance.min_items_for_review', DEFAULT_AGENT_DUTIES.projectMaintenanceMinItemsForReview),
         projectMaintenanceMergeCandidateMaxItems: num('agent.project_maintenance.merge_candidate_max_items', DEFAULT_AGENT_DUTIES.projectMaintenanceMergeCandidateMaxItems),
         backgroundTasksEnabled: bool('background_tasks_enabled', DEFAULT_AGENT_DUTIES.backgroundTasksEnabled),
-        heldBackProjects: Array.isArray(raw.background_tasks_held_projects) ? raw.background_tasks_held_projects.join(', ') : '',
+        heldBackProjects: formatProjectNames(raw.background_tasks_held_projects),
         staleArchivalEnabled: bool('agent.stale_archival.enabled', DEFAULT_AGENT_DUTIES.staleArchivalEnabled),
         staleActiveToStaleDays: num('agent.stale_archival.active_to_stale_days', DEFAULT_AGENT_DUTIES.staleActiveToStaleDays),
         staleStaleToArchivedDays: num('agent.stale_archival.stale_to_archived_days', DEFAULT_AGENT_DUTIES.staleStaleToArchivedDays),
@@ -929,7 +930,7 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
         ['agent.project_maintenance.min_items_for_review', Math.max(1, Math.floor(agentDuties.projectMaintenanceMinItemsForReview) || 1)],
         ['agent.project_maintenance.merge_candidate_max_items', Math.max(1, Math.floor(agentDuties.projectMaintenanceMergeCandidateMaxItems) || 1)],
         ['background_tasks_enabled', agentDuties.backgroundTasksEnabled],
-        ['background_tasks_held_projects', agentDuties.heldBackProjects.split(',').map((name) => name.trim()).filter(Boolean)],
+        ['background_tasks_held_projects', parseProjectNames(agentDuties.heldBackProjects)],
         ['agent.stale_archival.enabled', agentDuties.staleArchivalEnabled],
         ['agent.stale_archival.active_to_stale_days', Math.max(1, Math.floor(agentDuties.staleActiveToStaleDays) || 1)],
         ['agent.stale_archival.stale_to_archived_days', Math.max(1, Math.floor(agentDuties.staleStaleToArchivedDays) || 1)],
@@ -1486,14 +1487,14 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
 
               <label className="field-row">
                 <span className="field-label">Projects to hold back</span>
-                <input
-                  className="text-input"
-                  type="text"
-                  placeholder="Project names, separated by commas"
+                <textarea
+                  className="text-area-input"
+                  rows={3}
+                  placeholder="One project name per line"
                   value={agentDuties.heldBackProjects}
                   onChange={(event) => setAgentDuties((d) => ({ ...d, heldBackProjects: event.target.value }))}
                 />
-                <span className="field-help">Background work skips these projects, and tasks that use their memories stay queued. Saving or recalling a memory yourself can still use your AI provider.</span>
+                <span className="field-help">One name per line. Background work skips these projects, and tasks that use their memories stay queued. Saving or recalling a memory yourself can still use your AI provider.</span>
               </label>
 
               <label className="toggle-row">

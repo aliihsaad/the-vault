@@ -1,7 +1,10 @@
 import Database from 'better-sqlite3';
 import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
+import { once } from 'node:events';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { openSqlite } from '../database/connection.js';
@@ -77,6 +80,43 @@ describe('database backups', () => {
 
     expect(await backupDatabaseIfDue(root, TODAY)).toBe(join(folder, TODAY_FILE));
     expect(readdirSync(folder)).toEqual([TODAY_FILE]);
+  });
+
+  it('lets only one process replace a partial backup whose process died', async () => {
+    mkdirSync(folder, { recursive: true });
+    const partial = join(folder, `${TODAY_FILE}.partial`);
+    writeFileSync(partial, 'abandoned');
+    const twoHoursAgo = Date.now() / 1000 - 2 * 60 * 60;
+    utimesSync(partial, twoHoursAgo, twoHoursAgo);
+
+    // Stands in for the other process: it is replacing the file right now.
+    const other = new Worker(`
+      const { workerData, parentPort } = require('node:worker_threads');
+      const { rmSync, writeFileSync } = require('node:fs');
+      const Database = require(workerData.driver);
+      const db = new Database(workerData.database, workerData.options);
+      db.exec('BEGIN IMMEDIATE');
+      parentPort.postMessage('claiming');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+      rmSync(workerData.partial, { force: true });
+      writeFileSync(workerData.partial, 'the other process');
+      db.exec('COMMIT');
+      db.close();
+    `, {
+      eval: true,
+      workerData: {
+        driver: createRequire(import.meta.url).resolve('better-sqlite3'),
+        database: join(root, 'registry', 'vault.db'),
+        options: { nativeBinding: process.env.VAULT_BETTER_SQLITE3_NATIVE_BINDING?.trim() || undefined },
+        partial,
+      },
+    });
+    const finished = once(other, 'exit');
+    await once(other, 'message');
+
+    expect(await backupDatabaseIfDue(root, TODAY)).toBeNull();
+    await finished;
+    expect(readFileSync(partial, 'utf8')).toBe('the other process');
   });
 
   it('finishes while another process keeps writing', async () => {

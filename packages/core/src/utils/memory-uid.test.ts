@@ -21,5 +21,6 @@ describe('extractMemoryUidTokens', () => {
 
   it('still finds early hand-written UIDs that are longer than generated ones', () => {
     expect(extractMemoryUidTokens('vm_xk9m2qTaskAgentPlan')).toContain('vm_xk9m2qTaskAgentPlan');
+    expect(extractMemoryUidTokens('vm_xk9m2qTaskAgentPlan-- the handoff')).toContain('vm_xk9m2qTaskAgentPlan');
   });
 });

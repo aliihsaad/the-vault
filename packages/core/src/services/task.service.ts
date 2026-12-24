@@ -16,7 +16,7 @@ import { evaluateProjectGate, evaluateProjectGateSnapshot } from './project-gate
 import { getProject } from './project.service.js';
 import { OpenLoopServiceError } from './open-loop-errors.js';
 import { resolveModelRoute, mergeRoutingTable, DEFAULT_MODEL_ROUTING } from '../rules/model-routing.js';
-import { getHeldBackProjects, getSetting, getPrimaryProviderId, getRoutingTableKey } from '../config/settings.js';
+import { getSetting, heldBackProjectMatcher, getPrimaryProviderId, getRoutingTableKey } from '../config/settings.js';
 import type { AiProviderId } from './openrouter-client.js';
 import type { VaultTask, CreateTaskInput, FindTaskQuery, SaveMemoryResult, TaskQueueStats, ModelRoutingTable } from '../types/index.js';
 import type { MemoryType, RoutineType, TaskType } from '../rules/controlled-values.js';
@@ -324,14 +324,18 @@ export function claimNextTask(
   if (!raw) throw new Error('Database not initialized');
 
   const claim = raw.transaction(() => {
-    const heldBack = JSON.stringify(getHeldBackProjects(db));
+    const isHeldBack = heldBackProjectMatcher(db);
+    const waitingProjects = raw.prepare(`
+      SELECT DISTINCT project FROM tasks WHERE status = 'pending' AND project IS NOT NULL
+    `).pluck().all() as string[];
+    const heldBack = JSON.stringify(waitingProjects.filter(isHeldBack));
     const skipped: string[] = [];
     while (true) {
       const typeFilter = taskType ? 'AND task_type = ?' : '';
       const candidate = raw.prepare(`
         SELECT * FROM tasks
         WHERE status = 'pending' ${typeFilter}
-          AND COALESCE(project, '') COLLATE NOCASE NOT IN (SELECT value FROM json_each(?))
+          AND COALESCE(project, '') NOT IN (SELECT value FROM json_each(?))
           AND task_uid NOT IN (SELECT value FROM json_each(?))
           AND (retry_count = 0 OR ABS(julianday(?) - julianday(updated_at)) * 1440
             >= MIN(${MAX_RETRY_WAIT_MINUTES}, 1 << (retry_count - 1)))
@@ -349,7 +353,7 @@ export function claimNextTask(
       if (!candidate) return null;
 
       const task = mapRawRow(candidate);
-      if (namesMemoryOf(raw, heldBack, task.title, task.prompt, candidate.context_json as string | null)) {
+      if (namesMemoryOf(raw, isHeldBack, task.title, task.prompt, candidate.context_json as string | null)) {
         skipped.push(task.taskUid);
         continue;
       }
@@ -402,19 +406,22 @@ export function claimNextTask(
   return claim.immediate();
 }
 
-/** Whether any of the texts mentions the UID of a memory in one of these projects. */
+/**
+ * Whether any of the texts mentions the UID of a memory whose project matches.
+ * Ignores the case of the UID, because recall finds the memory that way too.
+ */
 function namesMemoryOf(
   raw: NonNullable<ReturnType<typeof getRawDatabase>>,
-  projectsJson: string,
+  isMatch: (project: string) => boolean,
   ...texts: Array<string | null>
 ): boolean {
-  const itemUids = extractMemoryUidTokens(...texts);
-  return itemUids.length > 0 && projectsJson !== '[]' && Boolean(raw.prepare(`
-    SELECT 1 FROM memory_items
-    WHERE item_uid IN (SELECT value FROM json_each(?))
-      AND project COLLATE NOCASE IN (SELECT value FROM json_each(?))
-    LIMIT 1
-  `).get(JSON.stringify(itemUids), projectsJson));
+  const itemUids = extractMemoryUidTokens(...texts).map((uid) => uid.toLowerCase());
+  if (itemUids.length === 0) return false;
+
+  const projects = raw.prepare(`
+    SELECT DISTINCT project FROM memory_items WHERE lower(item_uid) IN (SELECT value FROM json_each(?))
+  `).pluck().all(JSON.stringify(itemUids)) as string[];
+  return projects.some(isMatch);
 }
 
 // ---------------------------------------------------------------------------

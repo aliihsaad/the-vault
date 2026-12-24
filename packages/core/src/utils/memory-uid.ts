@@ -2,28 +2,35 @@
 const MEMORY_UID_PATTERN = /\bvm_[A-Za-z0-9_-]+/g;
 const GENERATED_UID_LENGTH = 'vm_'.length + 16;
 
+type TextInput = string | string[] | null | undefined;
+
 /**
- * Find the memory UIDs mentioned in the given text. A match longer than a
- * generated UID is returned as written and cut to that length, because text may
- * run on after a UID ("vm_...-based") and a few early UIDs really are longer.
+ * Find the memory UIDs that the given text may mention. A match longer than a
+ * generated UID is also returned without trailing dashes and cut to that
+ * length, because text may run on after a UID ("vm_...-based") and a few early
+ * UIDs really are longer.
  */
-export function extractMemoryUidTokens(...values: Array<string | string[] | null | undefined>): string[] {
-  const tokens: string[] = [];
-  const seen = new Set<string>();
+export function extractMemoryUidTokens(...values: TextInput[]): string[] {
+  return [...new Set(findMentions(values).flatMap(readMention))];
+}
 
-  for (const value of values) {
-    const parts = Array.isArray(value) ? value : [value];
-    for (const part of parts) {
-      if (!part) continue;
-      const matches = part.match(MEMORY_UID_PATTERN) || [];
-      for (const match of matches.flatMap((uid) => [uid, uid.slice(0, GENERATED_UID_LENGTH)])) {
-        const key = match.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        tokens.push(match);
-      }
-    }
-  }
+/**
+ * Pick the UID each mention stands for: the longest of those that exist,
+ * because one UID can begin with another.
+ */
+export function pickMentionedUids(existingUids: string[], ...values: TextInput[]): string[] {
+  const existing = new Map(existingUids.map((uid) => [uid.toLowerCase(), uid]));
+  return [...new Set(findMentions(values).flatMap((mention) =>
+    readMention(mention).flatMap((uid) => existing.get(uid.toLowerCase()) ?? []).slice(0, 1)))];
+}
 
-  return tokens;
+function findMentions(values: TextInput[]): string[] {
+  return values.flat().flatMap((text) => text?.match(MEMORY_UID_PATTERN) ?? []);
+}
+
+/** The UIDs one match can stand for, longest first. */
+function readMention(mention: string): string[] {
+  return mention.length > GENERATED_UID_LENGTH
+    ? [mention, mention.replace(/-+$/, ''), mention.slice(0, GENERATED_UID_LENGTH)]
+    : [mention];
 }
