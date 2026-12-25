@@ -325,7 +325,10 @@ To move to a newer vault-collab, change the commit in `vault-collab-runtime.serv
 - [x] One build at a time across all projects
 - [x] Fingerprint from path, size and date, without reading contents; nothing blocks in between
 - [x] Files over 50 MB are neither fingerprinted nor copied
-- [ ] Try the built app before releasing it as v0.7.0
+- [x] A waiting build that is no longer wanted is skipped and does not count as a failure; a
+      build uses the mode that is set when its turn comes
+- [x] Built app with four test projects changed at once (8,000 files, a 3 GB file): one build at
+      a time, slowest answer 0.07 s
 
 ## Verified
-501 tests and all type checks.
+502 tests and all type checks.
