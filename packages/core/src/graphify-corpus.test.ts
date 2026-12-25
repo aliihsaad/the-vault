@@ -1,10 +1,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Vault } from './index.js';
+import { GRAPHIFY_MAX_FILE_BYTES } from './rules/graphify.js';
 import { getGraphifyProjectPaths } from './services/graphify-paths.service.js';
 
 describe('Graphify corpus export pipeline', () => {
@@ -104,7 +105,7 @@ describe('Graphify corpus export pipeline', () => {
       sourceApp: 'codex',
     });
 
-    const result = vault.exportGraphifyProjectCorpus('The Vault');
+    const result = await vault.exportGraphifyProjectCorpus('The Vault');
     const paths = getGraphifyProjectPaths(vaultRoot, 'The Vault');
     const manifest = JSON.parse(await readFile(paths.sourceManifest, 'utf8'));
     const ndjson = await readFile(paths.memoryExportNdjson, 'utf8');
@@ -201,10 +202,10 @@ describe('Graphify corpus export pipeline', () => {
       relatedFiles: ['packages/core/src/services/graphify-corpus.service.ts'],
     });
 
-    const first = vault.exportGraphifyProjectCorpus('The Vault');
+    const first = await vault.exportGraphifyProjectCorpus('The Vault');
     const firstManifest = JSON.parse(await readFile(first.manifestPath, 'utf8'));
     const firstNdjson = await readFile(first.memoryExportNdjsonPath, 'utf8');
-    const second = vault.exportGraphifyProjectCorpus('The Vault');
+    const second = await vault.exportGraphifyProjectCorpus('The Vault');
     const secondManifest = JSON.parse(await readFile(second.manifestPath, 'utf8'));
     const secondNdjson = await readFile(second.memoryExportNdjsonPath, 'utf8');
 
@@ -214,21 +215,42 @@ describe('Graphify corpus export pipeline', () => {
     expect(secondNdjson).toBe(firstNdjson);
 
     await writeFile(join(sourceRoot, '.env'), 'OPENAI_API_KEY=changed-but-ignored\n');
-    const ignoredChange = vault.exportGraphifyProjectCorpus('The Vault');
+    const ignoredChange = await vault.exportGraphifyProjectCorpus('The Vault');
     const ignoredManifest = JSON.parse(await readFile(ignoredChange.manifestPath, 'utf8'));
     expect(ignoredManifest.inputHashes.source).toBe(firstManifest.inputHashes.source);
     expect(ignoredChange.inputHash).toBe(first.inputHash);
 
     await writeFile(join(sourceRoot, 'src', 'index.ts'), 'export const answer = 43;\n');
-    const sourceChange = vault.exportGraphifyProjectCorpus('The Vault');
+    const sourceChange = await vault.exportGraphifyProjectCorpus('The Vault');
     const sourceChangeManifest = JSON.parse(await readFile(sourceChange.manifestPath, 'utf8'));
     expect(sourceChangeManifest.inputHashes.source).not.toBe(firstManifest.inputHashes.source);
     expect(sourceChange.inputHash).not.toBe(first.inputHash);
   });
 
-  it('refuses to export a corpus before the project has a confirmed source root', () => {
-    expect(() => vault.exportGraphifyProjectCorpus('Unmapped Project'))
-      .toThrow('Choose a source folder before exporting a Graphify corpus.');
+  it('lets the app keep working while it scans the source folder', async () => {
+    await mkdir(join(sourceRoot, 'a-folder'));
+    const before = await vault.exportGraphifyProjectCorpus('The Vault');
+
+    // A scan that blocks is already past this folder when the call returns.
+    const running = vault.exportGraphifyProjectCorpus('The Vault');
+    writeFileSync(join(sourceRoot, 'a-folder', 'late.ts'), 'export {};');
+
+    expect((await running).sourceHash).not.toBe(before.sourceHash);
+  });
+
+  it('leaves out files that are too large to map, such as virtual disks', async () => {
+    const before = await vault.exportGraphifyProjectCorpus('The Vault');
+    await writeFile(join(sourceRoot, 'disk.vhdx'), '');
+    await truncate(join(sourceRoot, 'disk.vhdx'), GRAPHIFY_MAX_FILE_BYTES + 1);
+
+    const after = await vault.exportGraphifyProjectCorpus('The Vault');
+
+    expect(after.sourceHash).toBe(before.sourceHash);
+  });
+
+  it('refuses to export a corpus before the project has a confirmed source root', async () => {
+    await expect(vault.exportGraphifyProjectCorpus('Unmapped Project'))
+      .rejects.toThrow('Choose a source folder before exporting a Graphify corpus.');
   });
 });
 

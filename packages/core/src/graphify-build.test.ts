@@ -1,10 +1,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, readFileSync, utimesSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Vault } from './index.js';
+import { GRAPHIFY_MAX_FILE_BYTES } from './rules/graphify.js';
 import { getGraphifyProjectPaths } from './services/graphify-paths.service.js';
 import type { GraphifyBuildProcessRunner } from './services/graphify-build.service.js';
 
@@ -197,6 +198,21 @@ describe('Graphify manual build pipeline', () => {
     expect(result.status).toBe('fresh');
     expect(result.artifactPaths?.graphHtml).toBe(paths.graphHtml);
     expect(existsSync(paths.graphHtml)).toBe(true);
+  });
+
+  it('copies the source without files that are too large to map', async () => {
+    await writeFile(join(sourceRoot, 'disk.vhdx'), '');
+    await truncate(join(sourceRoot, 'disk.vhdx'), GRAPHIFY_MAX_FILE_BYTES + 1);
+    let staged: string[] = [];
+
+    await vault.buildGraphifyProjectGraph('The Vault', {
+      commandRunner: async (_command, args, options) => {
+        if (args[0] === 'update') staged = await readdir(join(options.cwd, 'source'));
+        return { exitCode: 1, stdout: '', stderr: '' };
+      },
+    });
+
+    expect(staged).toEqual(['src']);
   });
 
   it('rejects a second concurrent build for the same project', async () => {

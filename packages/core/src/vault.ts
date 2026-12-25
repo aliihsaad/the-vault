@@ -866,7 +866,7 @@ export class Vault {
   exportGraphifyProjectCorpus(
     project: string,
     input?: Omit<ExportGraphifyCorpusInput, 'project'>,
-  ): GraphifyCorpusExportResult {
+  ): Promise<GraphifyCorpusExportResult> {
     this.ensureInitialized();
     return exportGraphifyProjectCorpus(
       this.db,

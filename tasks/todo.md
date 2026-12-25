@@ -317,3 +317,18 @@ backup: one backup each, no errors. Both screens checked in a browser with made-
 
 To move to a newer vault-collab, change the commit in `vault-collab-runtime.service.ts` and in
 `ConnectPanel.tsx`; a test fails if the two differ.
+
+# App freezes after a Graphify update (2026-12-25)
+
+- [x] Cause: 31 graph builds started together, and each read its whole source folder in the
+      app's main process. That code is unchanged since v0.6.7
+- [x] One build at a time across all projects
+- [x] Fingerprint from path, size and date, without reading contents; nothing blocks in between
+- [x] Files over 50 MB are neither fingerprinted nor copied
+- [x] A waiting build that is no longer wanted is skipped and does not count as a failure; a
+      build uses the mode that is set when its turn comes
+- [x] Built app with four test projects changed at once (8,000 files, a 3 GB file): one build at
+      a time, slowest answer 0.07 s
+
+## Verified
+502 tests and all type checks.

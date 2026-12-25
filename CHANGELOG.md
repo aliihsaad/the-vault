@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.7.0 - 2026-12-25
+
+Keeps the desktop app responsive while project graphs are built.
+
+- Graphify: before each build, Vault read every file of the project in the process that also draws the window, and a Graphify update started the builds of all projects at once. With many or large projects the window stopped responding for minutes. Vault now compares file names, sizes and dates instead, and queued builds run one project at a time.
+- Graphify: files over 50 MB are left out of the graph. A file over 2 GB made the build fail, and copying such files could have filled the disk.
+- Graphify: a project that is turned off while its build is waiting stays off instead of showing as failed.
+
 ## v0.6.9 - 2026-12-24
 
 Runs one fixed version of Vault Collab, and tests every push on GitHub.

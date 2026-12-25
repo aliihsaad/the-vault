@@ -3,14 +3,17 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs';
+import { lstat, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import matter from 'gray-matter';
-import { createGraphifySourceFilter, isGraphifyExcludedSourcePath } from '../rules/graphify.js';
+import {
+  GRAPHIFY_MAX_FILE_BYTES,
+  createGraphifySourceFilter,
+  isGraphifyExcludedSourcePath,
+} from '../rules/graphify.js';
 import { getGraphifyRuntimeConfig } from './graphify-config.service.js';
 import { getGraphifyProjectStatus } from './graphify-project.service.js';
 import { getGraphifyProjectPaths } from './graphify-paths.service.js';
@@ -47,12 +50,12 @@ const DEFAULT_EXCLUDE_PATTERNS = [
 const DEFAULT_CONTENT_EXCERPT_CHARS = 280;
 const HASH_ALGORITHM = 'sha256';
 
-export function exportGraphifyProjectCorpus(
+export async function exportGraphifyProjectCorpus(
   db: DB,
   vaultRoot: string,
   input: ExportGraphifyCorpusInput,
   workspaceRegistry?: ProjectWorkspaceRegistry | null,
-): GraphifyCorpusExportResult {
+): Promise<GraphifyCorpusExportResult> {
   const status = getGraphifyProjectStatus(db, input.project, workspaceRegistry);
   if (!status.enabled) {
     throw new Error('Graphify is disabled for this project.');
@@ -67,7 +70,7 @@ export function exportGraphifyProjectCorpus(
   const buildMode = input.buildMode ?? status.buildMode;
   const includePatterns = normalizeOrderedValues(input.includePatterns ?? DEFAULT_INCLUDE_PATTERNS);
   const excludePatterns = normalizeOrderedValues(input.excludePatterns ?? DEFAULT_EXCLUDE_PATTERNS);
-  const sourceSnapshot = hashSourceRoot(sourceRoot);
+  const sourceSnapshot = await fingerprintSource(sourceRoot);
   const sourceGit = readSourceGitHead(sourceRoot);
 
   assertManagedPath(paths.corpusRoot, vaultRoot);
@@ -75,12 +78,12 @@ export function exportGraphifyProjectCorpus(
   assertManagedPath(paths.memoryExportItems, vaultRoot);
   mkdirSync(paths.corpusRoot, { recursive: true });
   mkdirSync(paths.memoryExportRoot, { recursive: true });
-  rmSync(paths.memoryExportItems, { recursive: true, force: true });
+  await rm(paths.memoryExportItems, { recursive: true, force: true });
   mkdirSync(paths.memoryExportItems, { recursive: true });
 
   const includeMemories = input.includeMemories ?? true;
   const memoryExport = includeMemories
-    ? writeMemoryExport(db, paths.memoryExportNdjson, paths.memoryExportItems, status.project, input.contentExcerptMaxChars)
+    ? await writeMemoryExport(db, paths.memoryExportNdjson, paths.memoryExportItems, status.project, input.contentExcerptMaxChars)
     : {
         entries: [] as GraphifyMemoryExportEntry[],
         memoryFiles: {} as Record<string, string>,
@@ -155,17 +158,17 @@ export function exportGraphifyProjectCorpus(
   };
 }
 
-function writeMemoryExport(
+async function writeMemoryExport(
   db: DB,
   ndjsonPath: string,
   itemDir: string,
   project: string,
   contentExcerptMaxChars: number | undefined,
-): {
+): Promise<{
   entries: GraphifyMemoryExportEntry[];
   memoryFiles: Record<string, string>;
   hash: string;
-} {
+}> {
   const entries = findMemory(db, { project, limit: 1000 })
     .filter((item) => item.status !== 'archived' && item.status !== 'pending_delete')
     .sort((left, right) => compareCodePoint(left.itemUid, right.itemUid))
@@ -175,11 +178,11 @@ function writeMemoryExport(
 
   for (const entry of entries) {
     const markdownPath = join(itemDir, `${entry.uid}.md`);
-    writeFileSync(markdownPath, formatMemoryMarkdown(entry), 'utf8');
+    await writeFile(markdownPath, formatMemoryMarkdown(entry), 'utf8');
     memoryFiles[entry.uid] = markdownPath;
   }
 
-  writeFileSync(ndjsonPath, ndjson, 'utf8');
+  await writeFile(ndjsonPath, ndjson, 'utf8');
   return {
     entries,
     memoryFiles,
@@ -284,53 +287,40 @@ function excerptMemoryContent(content: string | null, maxChars: number): string 
   return `${candidate.trimEnd()}...`;
 }
 
-function hashSourceRoot(sourceRoot: string): { hash: string; fileCount: number } {
-  const files = listSourceFiles(sourceRoot);
+/**
+ * Fingerprint the source from each file's path, size and modification time. The
+ * contents are left alone: the desktop app builds in its main process, where reading
+ * whole project folders froze the window for minutes.
+ */
+async function fingerprintSource(sourceRoot: string): Promise<{ hash: string; fileCount: number }> {
+  const isExcluded = createGraphifySourceFilter(sourceRoot);
   const hash = createHash(HASH_ALGORITHM);
   hash.update(`root:${sourceRoot.replace(/\\/g, '/')}\n`);
+  let fileCount = 0;
 
-  for (const filePath of files) {
-    const relativePath = relative(sourceRoot, filePath).replace(/\\/g, '/');
-    hash.update(`path:${relativePath}\n`);
-    hash.update(readFileSync(filePath));
-    hash.update('\n');
-  }
+  const visit = async (directory: string): Promise<void> => {
+    const entries = (await readdir(directory, { withFileTypes: true }))
+      .map((entry) => {
+        const path = join(directory, entry.name);
+        return { entry, path, relativePath: relative(sourceRoot, path).replace(/\\/g, '/') };
+      })
+      .filter(({ relativePath }) => !isExcluded(relativePath))
+      .sort((left, right) => compareCodePoint(left.relativePath, right.relativePath));
+    const stats = await Promise.all(entries.map(({ entry, path }) => (entry.isFile() ? lstat(path) : null)));
 
-  return {
-    hash: hash.digest('hex'),
-    fileCount: files.length,
-  };
-}
-
-function listSourceFiles(sourceRoot: string): string[] {
-  const files: string[] = [];
-  const isExcluded = createGraphifySourceFilter(sourceRoot);
-  visit(sourceRoot);
-  return files.sort((left, right) => left.localeCompare(right));
-
-  function visit(directory: string): void {
-    const entries = readdirSync(directory, { withFileTypes: true })
-      .sort((left, right) => left.name.localeCompare(right.name));
-
-    for (const entry of entries) {
-      const fullPath = join(directory, entry.name);
-      const relativePath = relative(sourceRoot, fullPath).replace(/\\/g, '/');
-      if (isExcluded(relativePath)) {
-        continue;
-      }
-
+    for (const [index, { entry, path, relativePath }] of entries.entries()) {
+      const stat = stats[index];
       if (entry.isDirectory()) {
-        visit(fullPath);
-      } else if (entry.isFile()) {
-        files.push(fullPath);
-      } else if (entry.isSymbolicLink()) {
-        const stat = lstatSync(fullPath);
-        if (stat.isFile()) {
-          files.push(fullPath);
-        }
+        await visit(path);
+      } else if (stat && stat.size <= GRAPHIFY_MAX_FILE_BYTES) {
+        hash.update(`${relativePath}\n${stat.size}\n${stat.mtimeMs}\n`);
+        fileCount += 1;
       }
     }
-  }
+  };
+  await visit(sourceRoot);
+
+  return { hash: hash.digest('hex'), fileCount };
 }
 
 /**
