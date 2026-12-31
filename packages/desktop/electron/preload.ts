@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('vaultAPI', {
   status: () => ipcRenderer.invoke('vault:status'),
   getProjectsMomentum: () => ipcRenderer.invoke('vault:getProjectsMomentum'),
   getOpenLoops: (project?: string) => ipcRenderer.invoke('vault:getOpenLoops', project),
+  countOpenLoops: (project?: string) => ipcRenderer.invoke('vault:countOpenLoops', project),
   createProject: (input: unknown) => ipcRenderer.invoke('vault:createProject', input),
   createOpenLoop: (input: unknown) => ipcRenderer.invoke('vault:createOpenLoop', input),
   getDedicatedOpenLoop: (loopUid: string) => ipcRenderer.invoke('vault:getDedicatedOpenLoop', loopUid),

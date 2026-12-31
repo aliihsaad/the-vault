@@ -184,7 +184,7 @@ describe.sequential('Open-Loops v2 Phase A migration and safeguards', () => {
       subject: 'Research',
       summary: 'A durable note.',
       nextSteps: ['Turn this into a task'],
-    })).toThrow(/Brain contexts cannot store non-empty next_steps/);
+    })).toThrow(/is a brain and cannot hold open next steps/);
     expect(vault.findMemory({ project: brain.name })).toEqual([]);
   });
 

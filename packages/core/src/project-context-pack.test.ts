@@ -59,6 +59,8 @@ describe('project context pack service', () => {
         totalCandidates: 1,
         topScore: 42,
         openLoops: [],
+        openLoopTotal: 0,
+        snoozedLoops: 0,
       }),
       getLatest: (): MemoryItem[] => [latest],
       getRecentLogs: (): ActivityLogEntry[] => [{
@@ -125,6 +127,8 @@ describe('project context pack service', () => {
         totalCandidates: 0,
         topScore: 0,
         openLoops: [],
+        openLoopTotal: 0,
+        snoozedLoops: 0,
       }),
       getLatest: () => [],
       getRecentLogs: () => [],

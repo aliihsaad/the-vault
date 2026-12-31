@@ -14,12 +14,14 @@ import {
   OpenLoopServiceError,
   type Vault,
 } from '@the-vault/core';
+import { PROJECT_TYPE_FIELDS } from './project-admission.js';
+import { describeError } from './tool-errors.js';
 
 export function registerOpenLoopsV2McpTools(server: McpServer, vault: Vault): void {
   const trustedActor = () => vault.getOpenLoopInstallationDefaults().actor;
   server.tool(
     'vault_create_project',
-    'Create a new explicitly typed Work Project or Brain / Memory-Context Project. Legacy unclassified is not accepted.',
+    `Create a new project, after the user agreed to it. ${PROJECT_TYPE_FIELDS}`,
     {
       name: z.string().min(1).max(100),
       project_type: z.enum(PROJECT_TYPES).refine((value) => value !== 'unclassified'),
@@ -86,7 +88,7 @@ export function registerOpenLoopsV2McpTools(server: McpServer, vault: Vault): vo
 
   server.tool(
     'vault_create_open_loop',
-    'Strictly admit a dedicated executable commitment for a typed Work Project. Writes one loop row and immutable creation event transactionally.',
+    'Create a dedicated loop: a commitment that needs evidence to close and holds the project gate. Use it when the user asks for one or when the project gate is active; otherwise next_steps on a memory are enough. Work projects only.',
     {
       project_uid: z.string().min(1).max(200),
       title: z.string().min(1).max(200),
@@ -140,14 +142,14 @@ export function registerOpenLoopsV2McpTools(server: McpServer, vault: Vault): vo
 
   server.tool(
     'vault_get_open_loop',
-    'Read one dedicated Open-Loops v2 record from the open_loops table.',
+    'Read one dedicated loop with its evidence, state and version.',
     { loop_uid: z.string().min(1).max(200) },
     async (args) => toolResult(() => ({ source: 'dedicated_open_loops', item: vault.getDedicatedOpenLoop(args.loop_uid) })),
   );
 
   server.tool(
     'vault_list_dedicated_open_loops',
-    'List dedicated Open-Loops v2 records. This reads open_loops; vault_list_open_loops remains the legacy memory_items compatibility read.',
+    'List dedicated loops only, with their full records, by state and also resolved ones. vault_list_open_loops lists both kinds of open loops.',
     {
       project_uid: z.string().max(200).optional(),
       states: z.array(z.enum(LOOP_STATES)).max(20).optional(),
@@ -166,7 +168,7 @@ export function registerOpenLoopsV2McpTools(server: McpServer, vault: Vault): vo
 
   server.tool(
     'vault_count_dedicated_open_loops',
-    'Count dedicated Open-Loops v2 records. This reads open_loops; vault_count_open_loops remains the legacy memory_items compatibility read.',
+    'Count dedicated loops only, by state and also resolved ones. vault_count_open_loops counts both kinds of open loops.',
     {
       project_uid: z.string().max(200).optional(),
       states: z.array(z.enum(LOOP_STATES)).max(20).optional(),
@@ -217,7 +219,7 @@ export function registerOpenLoopsV2McpTools(server: McpServer, vault: Vault): vo
 
   server.tool(
     'vault_evaluate_project_gate',
-    'Evaluate the deterministic per-project gate in shadow mode. The result is audited but does not enforce or block real work in Phases A-D.',
+    'Ask whether the project gate would admit new work, and record the answer. Asking blocks nothing. In a project whose lifecycle state is gate_active, vault_create_task really is refused while dedicated loops are open.',
     {
       project_uid: z.string().min(1).max(200),
       work_intent: z.enum(WORK_INTENTS),
@@ -250,7 +252,7 @@ function registerSnoozeAndResolutionTools(
     {
       loop_uid: z.string().min(1).max(200),
       reason: z.string().min(1).max(2000),
-      snoozed_until: z.string().datetime({ offset: true }).optional(),
+      snoozed_until: z.string().optional().describe('When the snooze ends: a date like 2026-12-31 or a timestamp. Give this or dependency_trigger'),
       dependency_trigger: z.string().min(1).max(2000).optional(),
       expected_version: z.number().int().positive(),
       idempotency_key: z.string().min(1).max(200),
@@ -359,7 +361,7 @@ function registerClassificationAndMigrationTools(
 ): void {
   server.tool(
     'vault_classify_project',
-    'Dry-run or apply governed classification of a legacy-unclassified project. No project type is inferred from its name.',
+    `Give a project from before v0.6.4 its type, so agents can save to it. Ask the user which type it is; never guess it from the name. ${PROJECT_TYPE_FIELDS} vault_list_projects has the version to pass.`,
     {
       project: z.string().min(1).max(200),
       target_type: z.enum(['work_project', 'brain_context']),
@@ -383,7 +385,7 @@ function registerClassificationAndMigrationTools(
 
   server.tool(
     'vault_convert_project_type',
-    'Dry-run or apply governed Work ↔ Brain conversion. Work-to-Brain refuses nonterminal dedicated loops; every conversion remains shadow mode.',
+    'Dry-run or apply governed Work ↔ Brain conversion. Work-to-Brain refuses nonterminal dedicated loops; a converted project starts with its gate off.',
     {
       project: z.string().min(1).max(200),
       target_type: z.enum(['work_project', 'brain_context']),
@@ -409,14 +411,14 @@ function registerClassificationAndMigrationTools(
 
   server.tool(
     'vault_inventory_legacy_loop_candidates',
-    'Read-only Phase C report of legacy next_steps, snoozes, active debugging rows, and resolved rows. It never creates a dedicated loop.',
+    'Read-only report of memories that could become dedicated loops: next steps, snoozes, active debugging work and resolved items. It never creates a dedicated loop.',
     { project: z.string().max(200).optional() },
     async (args) => toolResult(() => vault.inventoryLegacyLoopCandidates(args.project)),
   );
 
   server.tool(
     'vault_get_open_loop_shadow_telemetry',
-    'Compare legacy memory-derived and dedicated open-loop counts in shadow mode. Gate enforcement is always false in Phases A-D.',
+    'Compare the number of open memory loops and dedicated loops. gateEnforced says whether the project gate is on, so that open dedicated loops block new tasks.',
     { project: z.string().max(200).optional() },
     async (args) => toolResult(() => vault.getOpenLoopShadowTelemetry(args.project)),
   );
@@ -445,7 +447,7 @@ async function toolResult<T>(operation: () => T) {
   } catch (error) {
     const payload = error instanceof OpenLoopServiceError
       ? { success: false, error: error.message, reason_code: error.code, details: error.details }
-      : { success: false, error: error instanceof Error ? error.message : String(error) };
+      : { success: false, error: describeError(error) };
     return {
       content: [{ type: 'text' as const, text: JSON.stringify(payload, null, 2) }],
       isError: true,

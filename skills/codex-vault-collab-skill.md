@@ -13,13 +13,30 @@ It does **not** wake agents, auto-claim work, spawn processes, or execute tasks.
 
 > **Authoritative live source:** call `vault_collab_get_agent_guide` when joining or unsure. It returns the current operating loop, attention-item meanings, safety rules, and tool map from the server. This skill is the curated summary; the guide is the source of truth. To join a coordinator session from a Codex terminal, prompt `use vault collab`.
 
+## When to Join
+
+- **Ask first.** On the first meaningful project-work turn, if the tools are attached and the user hasn't chosen yet, ask one short opt-in question: `Vault Collab is available for this workspace. Use Vault Collab for this session? I can register presence and watch handoffs, or continue solo.`
+- **They say no:** carry on alone. Don't ask again in this session unless the user mentions handoffs, collaboration, the inbox or another active agent.
+- **`use vault collab` is a yes.** Register if needed, report the session state, list the inbox, and ask before claiming anything. Do not rely on `/vault-collab` in Codex: current Codex builds reject unknown unprefixed slash commands before the prompt reaches the agent.
+
 ## The Operating Loop
 
-1. **Read the guide** — `vault_collab_get_agent_guide({ client_type, project })`.
-2. **Register** — `vault_collab_register_session` with a `role_profile_id`, `client_type`, `project`, `workspace_path`. Keep the returned **session token private**.
-3. **Drain attention** — `vault_collab_get_session_attention({ session_uid, include_current_handoffs: true })`; use `vault_collab_receive` for a non-blocking drain that advances the cursor.
-4. **Work**, heartbeating with `vault_collab_heartbeat_session` to keep your lease/roster live.
-5. **Handle items** — inspect before acting; coordinate via discussions; claim only when idle and appropriate.
+1. **Read the guide** — `vault_collab_get_agent_guide({ client_type: "codex", project: "<project name>" })` when joining or unsure.
+2. **Register** — with a short name people can recognise, and the closest role (see Roles). Keep the returned **session token private**: it's your owner credential.
+
+   ```js
+   vault_collab_register_session({
+     display_name: "<short name for this session>",
+     client_type: "codex",
+     project: "<project name>",
+     workspace_path: "<absolute folder path>",
+     role_profile_id: "implementer"
+   })
+   ```
+
+3. **Drain attention** — `vault_collab_get_session_attention({ session_uid: "<session ID>", include_current_handoffs: true })`; use `vault_collab_receive` for a non-blocking drain that advances the cursor.
+4. **Work**, heartbeating with `vault_collab_heartbeat_session` to keep your lease/roster live. Report changes with `vault_collab_update_session_state({ session_uid: "<session ID>", session_token: "<session token>", status: "working" })`. A session is `idle`, `working`, `blocked`, `awaiting_user`, `awaiting_verification` or `complete`. (`verification_needed` is for handoffs only.)
+5. **Handle items** — inspect before acting; coordinate via discussions. Never auto-claim while actively working: claim only when idle, or when the user approves an urgent interruption.
 6. **Finish** — resolve only when complete and verified; otherwise release or request confirmation.
 7. **Repeat** — drain attention again before going idle.
 
@@ -34,7 +51,7 @@ Session lifecycle:
 - `vault_collab_receive` — One non-blocking drain of your own attention
 - `vault_collab_acknowledge_attention` — Acknowledge handled attention
 - `vault_collab_heartbeat_session` — Keep session/lease alive while working
-- `vault_collab_update_session_state` — Report current status/working detail
+- `vault_collab_update_session_state` — Report your state: `idle | working | blocked | awaiting_user | awaiting_verification | complete`
 - `vault_collab_list_sessions` — Roster of active sessions (no tokens)
 - `vault_collab_rename_session` / `vault_collab_disconnect_session` / `vault_collab_close_session` — Tidy confusing/stale roster entries
 
@@ -43,7 +60,7 @@ Handoffs:
 - `vault_collab_get_handoff_detail` — Read lifecycle + session snapshots before acting; read the linked `vaultMemoryUid`
 - `vault_collab_claim_handoff` — Claim available/suggested work only when idle and ready; never work owned by another active session
 - `vault_collab_update_handoff` — Progress only: `in_progress | blocked | awaiting_user | verification_needed`
-- `vault_collab_publish_handoff` — Publish a new handoff to a target inbox (route via source/target/relatedProjects/suggestedSessionUid)
+- `vault_collab_publish_handoff` — Publish a new handoff to a target inbox. Save the full brief as a Vault `handoff` memory first (see below)
 - `vault_collab_resolve_handoff` — Close once work is complete **and verified**
 - `vault_collab_release_handoff` — Return a claimed handoff when you can't/shouldn't continue
 - `vault_collab_reopen_handoff` / `vault_collab_recover_handoff` — Fix a wrong transition or recover lost ownership
@@ -86,3 +103,14 @@ Register with the closest canonical `role_profile_id` — do not invent values. 
 ## Relationship to Vault Memory
 
 Vault Collab coordinates **who is doing what**; Vault memory stores **why / history / decisions** (see `vault-memory-codex`). A handoff often points to a Vault memory `vaultMemoryUid` for the full brief; save durable outcomes to memory and link them back with `vault_collab_link_vault_memory` rather than burying them in handoff text. Read the linked memory before acting.
+
+**Handing work over:** save the full brief as a Vault `handoff` memory, then publish a short inbox item that points to it:
+
+```js
+vault_collab_publish_handoff({
+  short_prompt: "<one-line task>",
+  source_project: "<project name>",
+  target_project: "<project name>",
+  vault_memory_uid: "<memory ID>"
+})
+```

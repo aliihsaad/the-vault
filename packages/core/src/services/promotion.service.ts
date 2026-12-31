@@ -7,8 +7,11 @@
 import { eq, inArray, sql } from 'drizzle-orm';
 import { memoryItems } from '../database/schema.js';
 import { now } from '../utils/datetime.js';
+import { refuseNextStepsInBrain } from './brain-guard.js';
 import { logActivity } from './log.service.js';
 import { mapMemoryRow, persistMemoryFile, type MemoryRow } from './memory-record.js';
+import { parseNextSteps } from './open-loop-reader.service.js';
+import { getProject } from './project.service.js';
 import type { MemoryItem, MemoryUpdates } from '../types/index.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type * as schema from '../database/schema.js';
@@ -61,8 +64,11 @@ export function promoteMemory(
   const row = db.select().from(memoryItems).where(eq(memoryItems.itemUid, itemUid)).get();
   if (!row) return null;
 
+  const change = resolvePromotion(row, { promoted: true });
+  if (change.status === 'active') refuseNextStepsInBrain(getProject(db, row.project), parseNextSteps(row.nextStepsJson));
+
   db.update(memoryItems)
-    .set({ ...resolvePromotion(row, { promoted: true }), updatedAt: now() })
+    .set({ ...change, updatedAt: now() })
     .where(eq(memoryItems.itemUid, itemUid))
     .run();
 

@@ -21,7 +21,7 @@ pnpm --filter @the-vault/cli dev -- <cmd> # Run CLI directly (e.g. `-- status`, 
 pnpm --filter @the-vault/mcp-server dev   # Start MCP server over stdio
 ```
 
-Tests go in `packages/*/src/**/*.test.ts` or `tests/**/*.test.ts`. No tests exist yet.
+Tests go in `packages/*/src/**/*.test.ts` or `tests/**/*.test.ts`. `tests/skills-contract.test.ts` compares every tool call in `skills/`, the README and the desktop prompts with the real MCP server: when a tool changes, change the skills with it.
 
 ## Architecture
 
@@ -29,7 +29,7 @@ Tests go in `packages/*/src/**/*.test.ts` or `tests/**/*.test.ts`. No tests exis
 
 - **`packages/core`** (`@the-vault/core`) — The engine. All domain logic lives here. Other packages are thin wrappers.
 - **`packages/cli`** (`@the-vault/cli`) — Commander-based CLI test harness. Single file.
-- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server exposing 9 tools over stdio. Single file.
+- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server over stdio. `index.ts` has the memory, task and project tools, `open-loops-v2-tools.ts` the dedicated loops, `graphify-tools.ts` the project graph. Every tool is registered through `register-tool.ts`, which rejects unknown fields.
 - **`packages/desktop`** (`@the-vault/desktop`) — Electron + React desktop app (Vite build).
 - **`skills/`** — Claude and Codex skill Markdown files (behavioral instructions for how agents should use Vault).
 - **`docs/`** — Planning and status docs. `plan.md` at root is the full master plan.
@@ -49,7 +49,12 @@ services/
   promotion-repair.service.ts — Runs at every start. Restores what v0.7 and older did to promoted memories
   ranking.service.ts  — Deterministic scoring engine for recall. Weighted signals: project match, subject/title match, keyword/tag overlap, promoted boost, recency, type priority, etc.
   file.service.ts     — Write/move/read Markdown memory files with frontmatter
-  project.service.ts  — Project CRUD, auto-create project on first save
+  open-loop-reader.service.ts — The one list of open loops: memories with next steps, open debugging entries and dedicated loops. Recall, lists, counts and the desktop app all read it
+  open-loop.service.ts — Dedicated loops: create, add evidence, resolve, recover
+  dedicated-loop-closure.service.ts — What a dedicated loop still needs before it can be closed
+  brain-guard.ts      — Keeps open loops out of brain projects
+  project.service.ts  — Project CRUD. A project has to exist before anything is saved to it
+  project-lookup.service.ts — Finds a project in any casing, and suggests the closest name for an unknown one
   log.service.ts      — Activity logging to DB + JSON log files
   enrichment.service.ts — Duplicate detection (text similarity)
 rules/

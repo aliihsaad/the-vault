@@ -13,6 +13,8 @@ export type {
   FindMemoryQuery,
   RecallQuery,
   MemoryPack,
+  DedicatedLoopClosure,
+  OpenLoopIdentity,
   MemoryItemDetail,
   RankedCandidate,
   Project,
@@ -63,6 +65,9 @@ export type {
   ModelRoutingTable,
   OpenLoop,
   OpenLoopBucket,
+  OpenLoopKind,
+  OpenLoopReason,
+  MemoryOpenLoopReason,
   ResolveLoopInput,
   ListOpenLoopsInput,
   OpenLoopListItem,
@@ -109,6 +114,10 @@ export {
   isOpenLoopServiceError,
 } from './services/open-loop-errors.js';
 export type { OpenLoopReasonCode } from './services/open-loop-errors.js';
+
+export { closestProjectNames } from './services/project-lookup.service.js';
+export { closestMatches } from './utils/closest-match.js';
+export { InvalidDateError } from './utils/date-input.js';
 
 export {
   assertAuthorized,

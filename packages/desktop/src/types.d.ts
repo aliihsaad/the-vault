@@ -10,12 +10,14 @@ import type {
   CreateOpenLoopResult,
   CreateProjectInput,
   DecideLoopSnoozeInput,
+  CountOpenLoopsResult,
   DedicatedOpenLoop,
   EvaluateProjectGateInput,
   TransitionProjectLifecycleInput,
   ProjectLifecycleTransitionResult,
   WorkIntent,
   ActorContext,
+  OpenLoop,
   GraphifyArtifactDiscoveryResult,
   GraphifyArtifactReportReadResult,
   GraphifyBuildMode,
@@ -138,6 +140,8 @@ declare global {
     projectType?: 'work_project' | 'brain_context' | 'unclassified';
     lifecycleState?: 'unclassified' | 'legacy_cleanup' | 'shadow' | 'gate_ready' | 'gate_active' | 'suspended' | null;
     description: string | null;
+    version?: number;
+    canonicalRoot?: string | null;
     createdAt: string;
     updatedAt: string;
     memoryCount?: number;
@@ -165,24 +169,7 @@ declare global {
     | 'refactor'
     | 'deployment';
 
-  interface VaultOpenLoop {
-    itemUid: string;
-    title: string;
-    project: string;
-    memoryType: VaultMemoryType;
-    subject: string;
-    summary: string;
-    priority: VaultPriorityValue;
-    routineType: VaultRoutineType | null;
-    tags: string[];
-    nextSteps: string[];
-    lastUpdated: string;
-    lastAccessedAt: string | null;
-    daysOpen: number;
-    score: number;
-    bucket: VaultOpenLoopBucket;
-    recentlyReferenced: boolean;
-  }
+  type VaultOpenLoop = OpenLoop;
 
   interface VaultMemory {
     id: number;
@@ -627,6 +614,9 @@ declare global {
     backupPath?: string;
   }
 
+  /** An installed guide against the one this app ships. */
+  type SkillState = 'missing' | 'outdated' | 'current';
+
   interface ConnectionStatus {
     claudeDesktop: { configured: boolean; configPath: string };
     claudeCode: { configured: boolean; configPath: string };
@@ -638,15 +628,15 @@ declare global {
       displayPath: string;
     };
     skill: {
-      claudeInstalled: boolean;
+      claudeState: SkillState;
       claudeMdPath: string;
       claudeSkillPath: string;
-      codexInstalled: boolean;
+      codexState: SkillState;
       codexAgentsPath: string;
       collab: {
-        claudeInstalled: boolean;
+        claudeState: SkillState;
         claudeSkillPath: string;
-        codexInstalled: boolean;
+        codexState: SkillState;
         codexAgentsPath: string;
       };
     };
@@ -674,6 +664,7 @@ declare global {
     status: () => Promise<VaultStatus>;
     getProjectsMomentum: () => Promise<VaultResponse<VaultProjectMomentum[]>>;
     getOpenLoops: (project?: string) => Promise<VaultResponse<VaultOpenLoop[]>>;
+    countOpenLoops: (project?: string) => Promise<VaultResponse<CountOpenLoopsResult>>;
     createProject: (input: CreateProjectInput) => Promise<VaultResponse<VaultProject>>;
     createOpenLoop: (input: CreateOpenLoopInput) => Promise<VaultResponse<CreateOpenLoopResult>>;
     getDedicatedOpenLoop: (loopUid: string) => Promise<VaultResponse<DedicatedOpenLoop | null>>;
@@ -686,7 +677,7 @@ declare global {
     decideLoopSnooze: (input: DecideLoopSnoozeInput) => Promise<VaultResponse<SnoozeDecisionResult>>;
     resolveOpenLoop: (input: ResolveOpenLoopInput) => Promise<VaultResponse<ResolveOpenLoopResult>>;
     recoverOpenLoop: (input: RecoverOpenLoopInput) => Promise<VaultResponse<OpenLoopMutationResult>>;
-    classifyProject: (input: ClassifyProjectInput) => Promise<VaultResponse<ProjectClassificationResult>>;
+    classifyProject: (input: Omit<ClassifyProjectInput, 'actor'>) => Promise<VaultResponse<ProjectClassificationResult>>;
     convertProjectType: (input: ConvertProjectTypeInput) => Promise<VaultResponse<ProjectClassificationResult>>;
     inventoryLegacyLoopCandidates: (project?: string) => Promise<VaultResponse<LegacyLoopCandidateReport>>;
     getOpenLoopShadowTelemetry: (project?: string) => Promise<VaultResponse<OpenLoopShadowTelemetry>>;

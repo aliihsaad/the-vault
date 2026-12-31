@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildLoopControlModel,
   buildOpenLoopFocusList,
+  describeGate,
+  describeLoopSource,
   describeOpenLoopSignals,
   getOpenLoopPressure,
   getOpenLoopNextAction,
@@ -11,6 +13,11 @@ import {
 
 function loop(overrides: Partial<VaultOpenLoop>): VaultOpenLoop {
   return {
+    kind: 'memory',
+    reason: 'next_steps',
+    state: 'active',
+    version: null,
+    snoozedUntil: null,
     itemUid: overrides.itemUid || 'vm_test',
     title: overrides.title || 'Open loop',
     project: overrides.project || 'the-vault',
@@ -27,6 +34,18 @@ function loop(overrides: Partial<VaultOpenLoop>): VaultOpenLoop {
     score: overrides.score ?? 10,
     bucket: overrides.bucket || 'medium',
     recentlyReferenced: overrides.recentlyReferenced || false,
+  };
+}
+
+function dedicatedLoop(overrides: Partial<VaultOpenLoop> = {}): VaultOpenLoop {
+  return {
+    ...loop({ itemUid: 'vl_test', nextSteps: ['Call the bank'], ...overrides }),
+    kind: 'dedicated',
+    reason: 'commitment',
+    state: 'open',
+    version: 4,
+    memoryType: null,
+    routineType: null,
   };
 }
 
@@ -67,6 +86,42 @@ describe('open loop UI helpers', () => {
   it('scores stale high-priority loops as stronger pressure signals', () => {
     expect(getOpenLoopPressure(loop({ bucket: 'low', daysOpen: 0, score: 4 }))).toBeLessThan(35);
     expect(getOpenLoopPressure(loop({ bucket: 'high', daysOpen: 16, score: 42 }))).toBe(100);
+  });
+
+  it('offers no one-click close or snooze for a dedicated loop, and says how it is closed', () => {
+    expect(describeLoopSource(loop({}))).toEqual({ label: 'session', closesInOneClick: true, note: null });
+
+    const dedicated = describeLoopSource(dedicatedLoop());
+    expect(dedicated).toMatchObject({ label: 'dedicated', closesInOneClick: false });
+    expect(dedicated.note).toContain('evidence');
+    expect(dedicated.note).toContain('vl_test');
+  });
+
+  it('says that an open debugging entry may simply be a finished fix', () => {
+    const debugging = { ...loop({ routineType: 'debugging', nextSteps: [] }), reason: 'debugging' as const };
+    expect(describeLoopSource(debugging)).toMatchObject({ closesInOneClick: true });
+    expect(describeLoopSource(debugging).note).toContain('finished');
+  });
+
+  it('shows a dedicated loop next to memories without calling it general work', () => {
+    const model = buildLoopControlModel([loop({}), dedicatedLoop()], {
+      project: 'all', bucket: 'all', routine: 'all', tag: 'all',
+    });
+    expect(model.visible).toHaveLength(2);
+    expect(describeOpenLoopSignals(dedicatedLoop({ score: 10 }))).toBe('dedicated - fresh - score 10');
+  });
+
+  it('says what the gate really does for the projects on screen', () => {
+    const projects = [
+      { name: 'Shop', lifecycleState: 'gate_active' as const },
+      { name: 'Blog', lifecycleState: 'shadow' as const },
+      { name: 'Old', lifecycleState: null },
+    ];
+
+    expect(describeGate(projects, 'Shop')).toBe('The project gate is on in Shop: new tasks there are refused while a dedicated loop holds it.');
+    expect(describeGate(projects, 'Blog')).toBe('The project gate is off in Blog: open loops do not block new tasks there.');
+    expect(describeGate(projects, 'all')).toBe('The project gate is on in Shop: new tasks there are refused while a dedicated loop holds it.');
+    expect(describeGate(projects.slice(1), 'all')).toBe('The project gate is off in every project: open loops do not block new tasks.');
   });
 
   it('builds a filtered control-board model with counts and selected-loop fallback', () => {

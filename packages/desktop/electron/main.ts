@@ -63,6 +63,15 @@ import {
   type GraphifyArtifactName,
   type GraphifyArtifactUrlRequest,
 } from '../src/graphify-artifact-url.js';
+import { similarMemoryCandidates } from './similar-memories.js';
+import { buildVaultCollabCommandContent } from './vault-collab-command.js';
+import {
+  compareSkillReference,
+  installSkillFile,
+  installSkillReference,
+  readSkillFileState,
+  type ConnectStep,
+} from './skill-guides.js';
 import type {
   GraphifyAvailableTools,
   GraphifyArtifactPaths,
@@ -2142,10 +2151,14 @@ app.whenReady().then(() => {
     }
   });
 
+  ipcMain.handle('vault:countOpenLoops', (_, project?: string) => runVaultOperation(
+    () => vault.countOpenLoops({ project: project?.trim() || undefined }),
+  ));
+
   ipcMain.handle('vault:createProject', (_, input) => runVaultOperation(() => vault.createProject(input)));
 
-  // Open-Loops v2 dedicated operations. These remain shadow-only: none of the
-  // task or memory handlers below consult the gate during phases A-D.
+  // Dedicated open loops. In a project whose gate is active, core refuses new
+  // tasks while one of them holds it.
   ipcMain.handle('vault:createOpenLoop', (_, input) => runVaultOperation(() => vault.createOpenLoop(input)));
   ipcMain.handle('vault:getDedicatedOpenLoop', (_, loopUid) => runVaultOperation(() => vault.getDedicatedOpenLoop(loopUid)));
   ipcMain.handle('vault:listDedicatedOpenLoops', (_, input) => runVaultOperation(() => vault.listDedicatedOpenLoops(input)));
@@ -2157,7 +2170,10 @@ app.whenReady().then(() => {
   ipcMain.handle('vault:decideLoopSnooze', (_, input) => runVaultOperation(() => vault.decideLoopSnooze(input)));
   ipcMain.handle('vault:resolveOpenLoop', (_, input) => runVaultOperation(() => vault.resolveOpenLoop(input)));
   ipcMain.handle('vault:recoverOpenLoop', (_, input) => runVaultOperation(() => vault.recoverOpenLoop(input)));
-  ipcMain.handle('vault:classifyProject', (_, input) => runVaultOperation(() => vault.classifyProject(input)));
+  // Whoever uses this app owns the vault, so the app decides as its owner.
+  ipcMain.handle('vault:classifyProject', (_, input) => runVaultOperation(
+    () => vault.classifyProject({ ...input, actor: vault.getOpenLoopInstallationDefaults().actor }),
+  ));
   ipcMain.handle('vault:convertProjectType', (_, input) => runVaultOperation(() => vault.convertProjectType(input)));
   ipcMain.handle('vault:inventoryLegacyLoopCandidates', (_, project) => runVaultOperation(() => vault.inventoryLegacyLoopCandidates(project)));
   ipcMain.handle('vault:getOpenLoopShadowTelemetry', (_, project) => runVaultOperation(() => vault.getOpenLoopShadowTelemetry(project)));
@@ -2280,12 +2296,7 @@ app.whenReady().then(() => {
         return { success: true, data: [] };
       }
 
-      const matches = vault
-        .findMemory({
-          project: project || undefined,
-          limit: candidateLimit,
-        })
-        .filter((item) => item.status !== 'archived');
+      const matches = similarMemoryCandidates(vault, project, candidateLimit);
       const duplicates = await detectDuplicates(
         queryText,
         matches.map((item) => ({
@@ -3619,7 +3630,6 @@ app.whenReady().then(() => {
     }
   }
 
-  type ConnectStep = { id: string; label: string; status: 'success' | 'fail' | 'skipped'; detail?: string };
   type McpLaunchConfig = {
     mode: 'packaged' | 'development';
     command: string;
@@ -3683,26 +3693,6 @@ app.whenReady().then(() => {
 
   function getServerDisplayName(serverName: string): string {
     return serverName === 'vault-collab' ? 'Vault Collab MCP' : 'Vault memory MCP';
-  }
-
-  function buildVaultCollabCommandContent(): string {
-    return [
-      '---',
-      'description: Register this session with Vault Collab, show active inbox state, and ask before claiming handoffs.',
-      '---',
-      '',
-      '# Vault Collab',
-      '',
-      'Use Vault Collab MCP for this session.',
-      '',
-      '1. If `vault_collab_register_session` is unavailable, say that Vault Collab MCP is not connected and tell the user to run Vault Settings -> Client setup -> Connect Vault Collab MCP.',
-      '2. If this session is not registered, call `vault_collab_register_session` with the current client type, project, workspace path, and capabilities.',
-      '3. Report the current registered session state.',
-      '4. Call `vault_collab_list_inbox` for the current project and related project context.',
-      '5. Show available handoffs briefly and ask before calling `vault_collab_claim_handoff`.',
-      '6. Do not claim, resolve, reopen, or execute risky work without user approval.',
-      '',
-    ].join('\n');
   }
 
   async function validateMcpRuntime(steps: ConnectStep[], launchConfig: McpLaunchConfig): Promise<boolean> {
@@ -3966,21 +3956,7 @@ app.whenReady().then(() => {
       const codeConfigured = mcpEntriesMatch(codeResult.data?.mcpServers?.['vault-memory'], launchConfig);
       const vaultCollabCodeConfigured = mcpEntriesMatch(codeResult.data?.mcpServers?.['vault-collab'], vaultCollabLaunchConfig);
 
-      // Check the active Claude Code skill vector only. Legacy CLAUDE.md references
-      // are migration signals, not proof that Claude Code will load the skill.
-      const claudeSkillInstalled = await fileExists(claudeUserSkillPath);
-
-      let codexSkillInstalled = false;
-      let codexCollabSkillInstalled = false;
-      try {
-        const codexAgentsContent = await readFile(codexAgentsPath, 'utf8');
-        codexSkillInstalled = codexAgentsContent.includes('codex-vault-skill') || codexAgentsContent.includes('Vault Memory Skill');
-        codexCollabSkillInstalled = codexAgentsContent.includes('codex-vault-collab-skill') || codexAgentsContent.includes('Vault Collab Skill');
-      } catch {
-        // File doesn't exist — not installed
-      }
-
-      const claudeCollabSkillInstalled = await fileExists(claudeUserCollabSkillPath);
+      const codexAgentsContent = await readTextFileIfExists(codexAgentsPath);
 
       const codexConfigContent = await readTextFileIfExists(codexConfigPath);
 
@@ -4002,15 +3978,15 @@ app.whenReady().then(() => {
             displayPath: launchConfig.displayPath,
           },
           skill: {
-            claudeInstalled: claudeSkillInstalled,
+            claudeState: await readSkillFileState(claudeUserSkillPath, claudeSkillPath),
             claudeMdPath,
             claudeSkillPath: claudeUserSkillPath,
-            codexInstalled: codexSkillInstalled,
+            codexState: compareSkillReference(codexAgentsContent, codexSkillPath),
             codexAgentsPath,
             collab: {
-              claudeInstalled: claudeCollabSkillInstalled,
+              claudeState: await readSkillFileState(claudeUserCollabSkillPath, claudeCollabSkillPath),
               claudeSkillPath: claudeUserCollabSkillPath,
-              codexInstalled: codexCollabSkillInstalled,
+              codexState: compareSkillReference(codexAgentsContent, codexCollabSkillPath),
               codexAgentsPath,
             },
           },
@@ -4080,306 +4056,42 @@ app.whenReady().then(() => {
     }
   });
 
-  // Claude Code: install the actual skill file at ~/.claude/skills/vault-memory/SKILL.md.
-  // The CLI only loads skills from that location — appending a doc reference to CLAUDE.md
-  // (the previous behavior) made the install look successful while leaving the skill inert.
-  async function installClaudeSkill(): Promise<{ success: boolean; steps: ConnectStep[] }> {
-    const steps: ConnectStep[] = [];
+  // Claude Code only loads skills from ~/.claude/skills. A reference in CLAUDE.md, as
+  // older versions wrote, looked installed and did nothing.
+  const installClaudeSkill = () => installSkillFile({
+    shippedPath: claudeSkillPath,
+    installedPath: claudeUserSkillPath,
+  });
 
-    if (!(await fileExists(claudeSkillPath))) {
-      steps.push({ id: 'locate-skill', label: 'Locate bundled skill', status: 'fail', detail: `Not found: ${claudeSkillPath}` });
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'skipped' });
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-    steps.push({ id: 'locate-skill', label: 'Locate bundled skill', status: 'success', detail: claudeSkillPath });
+  const installClaudeCollabSkill = () => installSkillFile({
+    shippedPath: claudeCollabSkillPath,
+    installedPath: claudeUserCollabSkillPath,
+  });
 
-    let skillContent: string;
-    try {
-      skillContent = await readFile(claudeSkillPath, 'utf8');
-    } catch (err: any) {
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'fail', detail: err.message });
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    try {
-      await mkdir(claudeUserSkillDir, { recursive: true });
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'success', detail: claudeUserSkillDir });
-    } catch (err: any) {
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'fail', detail: err.message });
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    // If a SKILL.md is already present, back it up before overwriting so we don't blow away
-    // hand-edited skills the user may have customised.
-    if (await fileExists(claudeUserSkillPath)) {
-      try {
-        const existing = await readFile(claudeUserSkillPath, 'utf8');
-        if (existing.trim() === skillContent.trim()) {
-          steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped', detail: 'Already up-to-date' });
-          steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: claudeUserSkillPath });
-          return { success: true, steps };
-        }
-        await copyFile(claudeUserSkillPath, `${claudeUserSkillPath}.vault-backup-${Date.now()}`);
-      } catch {
-        // Best-effort backup; don't fail the install if the backup write fails.
-      }
-    }
-
-    try {
-      await writeFile(claudeUserSkillPath, skillContent, 'utf8');
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'success', detail: claudeUserSkillPath });
-    } catch (err: any) {
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'fail', detail: err.message });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    try {
-      const written = await readFile(claudeUserSkillPath, 'utf8');
-      if (written.trim() === skillContent.trim()) {
-        steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: 'SKILL.md confirmed on disk' });
-        return { success: true, steps };
-      }
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: 'Content mismatch after write' });
-      return { success: false, steps };
-    } catch (err: any) {
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: err.message });
-      return { success: false, steps };
-    }
-  }
-
-  // Codex: append a reference into ~/.codex/AGENTS.md. Codex actually reads AGENTS.md so this
-  // is the right install vector for Codex (unlike Claude Code, which needs a real SKILL.md).
-  async function installCodexSkillReference(): Promise<{ success: boolean; steps: ConnectStep[] }> {
-    const steps: ConnectStep[] = [];
-    const skillPath = codexSkillPath;
-    const instructionPath = codexAgentsPath;
-    const instructionLabel = 'AGENTS.md';
-    const referenceToken = 'codex-vault-skill';
-    const skillSection = [
-      '',
-      '',
+  // Codex reads ~/.codex/AGENTS.md, so there a reference is enough.
+  const installCodexSkillReference = () => installSkillReference({
+    shippedPath: codexSkillPath,
+    agentsPath: codexAgentsPath,
+    section: [
       '## Vault Memory Skill',
       '',
       `Codex should use the Vault memory skill at \`${codexSkillPath}\` when working in this repository.`,
       'Use Vault MCP when the `vault-memory` server is attached, and use the skill file as the operating guide for recall/save behavior.',
       'Keep the skill path stable so Codex setup prompts and future sessions can reference it directly.',
-      '',
-    ].join('\n');
+    ],
+  });
 
-    if (!(await fileExists(skillPath))) {
-      steps.push({ id: 'locate-skill', label: 'Locate skill file', status: 'fail', detail: `Not found: ${skillPath}` });
-      steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'skipped' });
-      steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'skipped' });
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-    steps.push({ id: 'locate-skill', label: 'Locate skill file', status: 'success', detail: skillPath });
-
-    let instructionContent = '';
-    try {
-      instructionContent = await readFile(instructionPath, 'utf8');
-      steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'success', detail: instructionPath });
-    } catch (err: any) {
-      if (err.code === 'ENOENT') {
-        steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'success', detail: `Will create: ${instructionPath}` });
-      } else {
-        steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'fail', detail: err.message });
-        steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'skipped' });
-        steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'skipped' });
-        steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-        return { success: false, steps };
-      }
-    }
-
-    if (instructionContent.includes(referenceToken) || instructionContent.includes('## Vault Memory Skill')) {
-      steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'success', detail: 'Skill reference already present' });
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'skipped', detail: 'No changes needed' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: `Already installed in ${instructionLabel}` });
-      return { success: true, steps };
-    }
-    steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'success', detail: 'No existing reference found' });
-
-    try {
-      await mkdir(dirname(instructionPath), { recursive: true });
-      await writeFile(instructionPath, instructionContent + skillSection, 'utf8');
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'success', detail: `Appended Vault Memory Skill section to ${instructionLabel}` });
-    } catch (err: any) {
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'fail', detail: err.message });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    try {
-      const verifyContent = await readFile(instructionPath, 'utf8');
-      if (verifyContent.includes(referenceToken) || verifyContent.includes('## Vault Memory Skill')) {
-        steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: `Skill reference confirmed in ${instructionLabel}` });
-        return { success: true, steps };
-      }
-
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: 'Reference not found after write' });
-      return { success: false, steps };
-    } catch (err: any) {
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: err.message });
-      return { success: false, steps };
-    }
-  }
-
-  // Claude Code: install the Vault Collab skill at ~/.claude/skills/vault-collab/SKILL.md.
-  // Mirrors installClaudeSkill but for the separate coordination-layer skill.
-  async function installClaudeCollabSkill(): Promise<{ success: boolean; steps: ConnectStep[] }> {
-    const steps: ConnectStep[] = [];
-
-    if (!(await fileExists(claudeCollabSkillPath))) {
-      steps.push({ id: 'locate-skill', label: 'Locate bundled skill', status: 'fail', detail: `Not found: ${claudeCollabSkillPath}` });
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'skipped' });
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-    steps.push({ id: 'locate-skill', label: 'Locate bundled skill', status: 'success', detail: claudeCollabSkillPath });
-
-    let skillContent: string;
-    try {
-      skillContent = await readFile(claudeCollabSkillPath, 'utf8');
-    } catch (err: any) {
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'fail', detail: err.message });
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    try {
-      await mkdir(claudeUserCollabSkillDir, { recursive: true });
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'success', detail: claudeUserCollabSkillDir });
-    } catch (err: any) {
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'fail', detail: err.message });
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    // Back up an existing SKILL.md before overwriting so we don't blow away a customised skill.
-    if (await fileExists(claudeUserCollabSkillPath)) {
-      try {
-        const existing = await readFile(claudeUserCollabSkillPath, 'utf8');
-        if (existing.trim() === skillContent.trim()) {
-          steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped', detail: 'Already up-to-date' });
-          steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: claudeUserCollabSkillPath });
-          return { success: true, steps };
-        }
-        await copyFile(claudeUserCollabSkillPath, `${claudeUserCollabSkillPath}.vault-backup-${Date.now()}`);
-      } catch {
-        // Best-effort backup; don't fail the install if the backup write fails.
-      }
-    }
-
-    try {
-      await writeFile(claudeUserCollabSkillPath, skillContent, 'utf8');
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'success', detail: claudeUserCollabSkillPath });
-    } catch (err: any) {
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'fail', detail: err.message });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    try {
-      const written = await readFile(claudeUserCollabSkillPath, 'utf8');
-      if (written.trim() === skillContent.trim()) {
-        steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: 'SKILL.md confirmed on disk' });
-        return { success: true, steps };
-      }
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: 'Content mismatch after write' });
-      return { success: false, steps };
-    } catch (err: any) {
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: err.message });
-      return { success: false, steps };
-    }
-  }
-
-  // Codex: append a "## Vault Collab Skill" reference into ~/.codex/AGENTS.md.
-  async function installCodexCollabSkillReference(): Promise<{ success: boolean; steps: ConnectStep[] }> {
-    const steps: ConnectStep[] = [];
-    const skillPath = codexCollabSkillPath;
-    const instructionPath = codexAgentsPath;
-    const instructionLabel = 'AGENTS.md';
-    const referenceToken = 'codex-vault-collab-skill';
-    const skillSection = [
-      '',
-      '',
+  const installCodexCollabSkillReference = () => installSkillReference({
+    shippedPath: codexCollabSkillPath,
+    agentsPath: codexAgentsPath,
+    section: [
       '## Vault Collab Skill',
       '',
       `Codex should use the Vault Collab skill at \`${codexCollabSkillPath}\` when joining the Vault Collab coordination layer.`,
       'Use Vault Collab MCP tools only when the `vault-collab` server is attached, and read vault_collab_get_agent_guide as the authoritative live loop.',
       'Keep the skill path stable so Codex setup prompts and future sessions can reference it directly.',
-      '',
-    ].join('\n');
-
-    if (!(await fileExists(skillPath))) {
-      steps.push({ id: 'locate-skill', label: 'Locate skill file', status: 'fail', detail: `Not found: ${skillPath}` });
-      steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'skipped' });
-      steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'skipped' });
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-    steps.push({ id: 'locate-skill', label: 'Locate skill file', status: 'success', detail: skillPath });
-
-    let instructionContent = '';
-    try {
-      instructionContent = await readFile(instructionPath, 'utf8');
-      steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'success', detail: instructionPath });
-    } catch (err: any) {
-      if (err.code === 'ENOENT') {
-        steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'success', detail: `Will create: ${instructionPath}` });
-      } else {
-        steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'fail', detail: err.message });
-        steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'skipped' });
-        steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'skipped' });
-        steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-        return { success: false, steps };
-      }
-    }
-
-    if (instructionContent.includes(referenceToken) || instructionContent.includes('## Vault Collab Skill')) {
-      steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'success', detail: 'Skill reference already present' });
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'skipped', detail: 'No changes needed' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: `Already installed in ${instructionLabel}` });
-      return { success: true, steps };
-    }
-    steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'success', detail: 'No existing reference found' });
-
-    try {
-      await mkdir(dirname(instructionPath), { recursive: true });
-      await writeFile(instructionPath, instructionContent + skillSection, 'utf8');
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'success', detail: `Appended Vault Collab Skill section to ${instructionLabel}` });
-    } catch (err: any) {
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'fail', detail: err.message });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    try {
-      const verifyContent = await readFile(instructionPath, 'utf8');
-      if (verifyContent.includes(referenceToken) || verifyContent.includes('## Vault Collab Skill')) {
-        steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: `Skill reference confirmed in ${instructionLabel}` });
-        return { success: true, steps };
-      }
-
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: 'Reference not found after write' });
-      return { success: false, steps };
-    } catch (err: any) {
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: err.message });
-      return { success: false, steps };
-    }
-  }
+    ],
+  });
 
   // Remove the Vault Collab skill: delete Claude's SKILL.md or strip the Codex AGENTS.md section.
   async function uninstallCollabSkill(

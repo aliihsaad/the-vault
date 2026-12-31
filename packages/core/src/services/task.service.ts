@@ -15,10 +15,11 @@ import { CreateTaskInputSchema, FindTaskQuerySchema } from '../rules/validation.
 import { evaluateProjectGate, evaluateProjectGateSnapshot } from './project-gate.service.js';
 import { getProject } from './project.service.js';
 import { OpenLoopServiceError } from './open-loop-errors.js';
+import { describeUnknownProject } from './project-lookup.service.js';
 import { resolveModelRoute, mergeRoutingTable, DEFAULT_MODEL_ROUTING } from '../rules/model-routing.js';
 import { getSetting, heldBackProjectMatcher, getPrimaryProviderId, getRoutingTableKey } from '../config/settings.js';
 import type { AiProviderId } from './openrouter-client.js';
-import type { VaultTask, CreateTaskInput, FindTaskQuery, SaveMemoryResult, TaskQueueStats, ModelRoutingTable } from '../types/index.js';
+import type { ProjectGateResult, VaultTask, CreateTaskInput, FindTaskQuery, SaveMemoryResult, TaskQueueStats, ModelRoutingTable } from '../types/index.js';
 import type { MemoryType, RoutineType, TaskType } from '../rules/controlled-values.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type * as schema from '../database/schema.js';
@@ -37,6 +38,14 @@ const MAX_RETRY_WAIT_MINUTES = 60;
  */
 export interface CreateTaskAdmissionOptions {
   allowMemoryMaintenance?: boolean;
+}
+
+/** Names what holds the gate, so the caller can finish it instead of guessing. */
+function describeRefusedTask(project: string, gate: ProjectGateResult): string {
+  const blockers = gate.blockerUids.length > 0
+    ? ` The gate of "${project}" is on, and these dedicated loops are still open: ${gate.blockerUids.join(', ')}.`
+    : '';
+  return `Task admission denied: ${gate.reasonCode}.${blockers}`;
 }
 
 export function createTask(
@@ -65,7 +74,7 @@ export function createTask(
     const transactionalDb = db;
     const project = getProject(transactionalDb, validated.project!);
     if (!project) {
-      throw new OpenLoopServiceError('TASK_PROJECT_NOT_FOUND', `Task project not found: ${validated.project}`);
+      throw new OpenLoopServiceError('TASK_PROJECT_NOT_FOUND', describeUnknownProject(transactionalDb, validated.project!));
     }
     assertMemoryProject(transactionalDb, validated.sourceMemoryUid, project.name, 'source');
     assertMemoryProject(transactionalDb, validated.targetMemoryUid, project.name, 'target');
@@ -112,7 +121,7 @@ export function createTask(
       if (!gate.allowed) {
         throw new OpenLoopServiceError(
           'TASK_ADMISSION_DENIED',
-          `Task admission denied: ${gate.reasonCode}`,
+          describeRefusedTask(project.name, gate),
           { project: project.name, reasonCode: gate.reasonCode, blockerUids: gate.blockerUids },
         );
       }

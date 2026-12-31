@@ -11,20 +11,31 @@ You are Codex, an AI coding agent. You have access to **Vault**, a local memory 
 
 ## Your Memory Tools
 
-Same tools as Claude (via MCP):
+You have these Vault MCP tools:
 - `vault_recall_context` — Check for prior work before starting
 - `vault_save_memory` — Save implementation outcomes
 - `vault_find_memory` — Search for specific items
 - `vault_get_latest` — See recent project activity
 - `vault_get_memory_detail` — Get full content of an item. Opening it counts as using it, so don't open memories you don't need
-- `vault_list_projects` — Check known projects before creating new project names or brain memory
-- `vault_update_memory` — Update existing items, or undo a promotion with `promoted: false`
+- `vault_list_projects` — Check known projects before you use a name for the first time, or set up your brain
+- `vault_create_project` — Create a project the user agreed to, or your missing brain (see Projects)
+- `vault_classify_project` — Give a project from an older Vault the type the user told you
+- `vault_update_memory` — Update existing items, snooze a loop with `snoozed_until`, or undo a promotion with `promoted: false`
 - `vault_promote_memory` — Mark a memory as important long-term, when the user agrees (see Promoting Memories)
 - `vault_archive_memory` — Archive outdated items
-- `vault_resolve_loop` — Atomically close a surfaced open loop with an outcome (`fixed | wont_fix | obsolete | duplicate`) when the user confirms it's done
-- `vault_list_open_loops` — Exhaustive, paginated audit of every active explicit open loop (use instead of recall's ranked `open_loops` for bulk work)
-- `vault_count_open_loops` — Exact count of open loops, optionally grouped by project
-- `vault_resolve_loop_batch` — Close many confirmed open loops in one call (partial success; up to 100)
+- `vault_resolve_loop` — Close a memory loop when the user confirms it's done
+- `vault_list_open_loops` — Every open loop of both kinds, page by page (use it instead of recall's short list for audits)
+- `vault_count_open_loops` — Number of open and snoozed loops, optionally by project
+- `vault_resolve_loop_batch` — Close many confirmed memory loops in one call (up to 100; the reply says which ones failed)
+- `vault_suggest_save_path` — See where a file would be stored
+
+Dedicated loops, for commitments that are closed with evidence (see Dedicated Loops):
+- `vault_create_open_loop` — Open one, when the user asks for it or the work needs proof
+- `vault_get_open_loop` — Read one, with its evidence and current `version`
+- `vault_request_loop_snooze` / `vault_decide_loop_snooze` — Ask for a snooze, then record the user's decision
+- `vault_add_loop_evidence` — Record proof, before closing
+- `vault_resolve_open_loop` — Close one, when the evidence is there and the user confirms
+- `vault_recover_open_loop` — Open a closed one again
 
 You may also have task delegation tools through Vault MCP:
 - `vault_create_task` — Queue delegated work in Vault
@@ -58,48 +69,77 @@ Project graph tools (Graphify) — code structure, dependencies, and impact:
 
 ---
 
-## Codex-Brain Memory
+## Client Brain Memory
 
 Codex has a Vault project named `Codex-brain` for durable assistant operating memory. This is not a permanent agent role and it is not a replacement for project memory. Use it only for cross-project assistant lessons, verified workflows, user preferences, tool-quality findings, stable operating policies, and recurring mistakes to avoid.
 
 At session start when Vault MCP is attached:
 
-1. Call `vault_list_projects`.
-2. If `Codex-brain` is missing, create one bootstrap brain memory with `vault_save_memory`:
-   - `project`: `Codex-brain`
-   - `memory_type`: `reference`
-   - `priority`: `canonical`
-   - `source_app`: `codex`
-   - `subject`: `Codex durable operating memory`
-   - `summary`: Explain that this project stores durable Codex operating lessons, verified workflows, user preferences, tool behavior notes, and cross-project policies.
-3. Recall `Codex-brain` for operating rules and user preferences.
+1. `vault_list_projects()` shows which projects exist.
+2. If `Codex-brain` is missing, create the project first, then save one bootstrap brain memory in it. Saving alone fails, because Vault refuses a project that doesn't exist.
+
+```js
+vault_create_project({
+  name: "Codex-brain",
+  project_type: "brain_context",
+  memory_purpose: "Durable Codex operating lessons, verified workflows, user preferences, tool behavior notes, and cross-project policies."
+})
+
+vault_save_memory({
+  title: "Codex durable operating memory",
+  project: "Codex-brain",
+  memory_type: "reference",
+  subject: "Codex durable operating memory",
+  summary: "This project stores durable Codex operating lessons, verified workflows, user preferences, tool behavior notes, and cross-project policies.",
+  priority: "canonical",
+  source_app: "codex"
+})
+```
+
+3. `vault_get_project_briefing({ project: "Codex-brain" })` loads your operating rules and the user's preferences.
 4. Recall the current project for implementation context.
+
+A brain has no open loops, so Vault refuses `next_steps` there. Save unfinished work to the project it belongs to.
 
 Do not save ordinary project implementation details to Codex-brain. Save feature notes, file paths, handoffs, plans, and debugging outcomes to the relevant project. Grow `Codex-brain` deliberately at natural breakpoints, not as a noisy activity log.
 
 ---
 
+## Projects
+
+Vault saves only to projects that exist. It finds them in any casing, refuses an unknown name and suggests the closest one.
+
+1. `vault_list_projects()` returns each project's name, `project_type`, `version` and `project_uid`. Look here before you use a new name.
+2. **Nothing fits?** Ask the user whether to create the project, and whether it is a work project or a brain. A brain takes `project_type: "brain_context"` and a `memory_purpose` instead of the description and folder.
+
+```js
+vault_create_project({
+  name: "<project name>",
+  project_type: "work_project",
+  description: "<what it is>",
+  canonical_root: "<absolute folder path>"
+})
+```
+
+3. **`project_type` is `unclassified`?** The project is from an older Vault: you can read it, but not save to it. Ask the user which type it is. Don't guess.
+
+```js
+vault_classify_project({
+  project: "<project name>",
+  target_type: "work_project",
+  config: { description: "<what it is>", canonical_root: "<absolute folder path>" },
+  expected_version: "<version>",
+  idempotency_key: "<new unique text>"
+})
+```
+
+`expected_version` is the `version` number you just read, so that you don't overwrite someone else's change. `idempotency_key` is any text you haven't used before: repeating a call with the same key doesn't do it twice.
+
+---
+
 ## Vault Collab MCP
 
-Vault MCP is the durable memory and project context layer. Vault Collab MCP is the optional live session and handoff inbox layer for active Codex, Claude, Claude Desktop, and other MCP client sessions. Use it when the `vault_collab_*` tools are attached; if they are missing, continue with normal Vault memory tools.
-
-Recommended live-session flow:
-
-1. On the first meaningful project-work turn, if Vault Collab MCP tools are attached and the user has not already chosen for this session, ask one short opt-in question: `Vault Collab is available for this workspace. Use Vault Collab for this session? I can register presence and watch handoffs, or continue solo.`
-2. If the user opts in or explicitly asks for collaboration, call `vault_collab_register_session` with client type, current project, workspace path, and capabilities.
-3. If the user opts out, continue with normal Vault memory and do not ask again in the same session unless the user mentions handoffs, collaboration, inbox, or another active agent.
-4. Keep state current with the available session-state tool when you become `working`, `idle`, `blocked`, `awaiting_user`, `verification_needed`, or `complete`.
-5. When idle, call `vault_collab_list_inbox` to inspect available handoffs for the current project or related projects.
-6. Never auto-claim while actively working. Claim only when idle or when the user explicitly approves an urgent interruption.
-7. To receive work, inspect the handoff, read the linked Vault memory with `vault_get_memory_detail`, then call `vault_collab_claim_handoff`.
-8. While working, publish short progress updates through Vault Collab and save durable findings or full execution briefs through `vault_save_memory`.
-9. When handing off, save the full brief as a Vault `handoff` memory first, then publish the short inbox item through Vault Collab with the linked memory UID.
-10. Ask the user before risky or cross-project destructive work. Use an `awaiting_user` or equivalent state when human confirmation is required.
-11. Resolve only after the work is actually complete. Reopen or update the handoff if verification fails.
-
-Operator shortcut: if the user asks `use vault collab`, `vault collab`, or equivalent, treat it as explicit opt-in for this session. Register if needed, report the current session state, list available inbox items, and ask before claiming anything. Do not rely on `/vault-collab` inside Codex CLI because current Codex builds reject unknown unprefixed slash commands before the prompt reaches the agent.
-
-Vault Collab should coordinate sessions, not assign fixed roles. Codex can publish, claim, update, resolve, or hand off work depending on current context.
+Vault Collab is a separate, optional server for live work between sessions. When its `vault_collab_*` tools are attached, follow the `vault-collab-codex` skill. Without that skill, read `vault_collab_get_agent_guide` before you use them. When they aren't attached, carry on with Vault memory alone.
 
 ---
 
@@ -121,6 +161,17 @@ Use **`vault_recall_with_graph_context`** when planning a code change — it ret
 - The task involves debugging or fixing an existing feature
 - You need to understand architecture decisions or conventions
 
+**How to recall:**
+```js
+vault_recall_context({
+  project: "<project name>",
+  keywords: ["relevant", "terms"],
+  query_text: "<what you need, in plain words>"
+})
+```
+
+If the reply has `unknown_project`, no project has that name and nothing in it was searched. Check the closest names it suggests.
+
 **Focus your recall on:**
 - Prior implementation notes for the same feature/module
 - Bug findings related to the area you're working in
@@ -129,28 +180,107 @@ Use **`vault_recall_with_graph_context`** when planning a code change — it ret
 
 ---
 
-## Closing Open Loops on Recall
+## Closing Open Loops
 
-Every recall response includes an `open_loops` field — active items with non-empty next steps or unresolved debugging routines. They represent unfinished work the user implicitly committed to.
+Every recall response includes `open_loops`: unfinished work the user has committed to, most urgent first. There are two kinds, and `close_with` names the tool that closes each:
 
-> **`open_loops` here is ranked and non-exhaustive** — it is capped at the most urgent few (recall also returns an `open_loops_note` saying so). Use it for the per-recall close-the-loop prompt below, but for audits or bulk cleanup use `vault_list_open_loops` / `vault_count_open_loops` (exhaustive) and `vault_resolve_loop_batch`.
+| `kind` | What it is |
+|---|---|
+| `memory` | A memory with next steps, or a debugging entry that isn't closed. A promoted memory can be one too: `promoted` says it matters, not that it is done |
+| `dedicated` | A commitment with its own record that is closed with evidence. See Dedicated Loops |
 
-**When `open_loops` is non-empty, surface them to the user before answering.** Don't bury them in the response — they only close if you bring them back into view.
+> `open_loops` in a recall shows only the most urgent few. `open_loops_total` says how many there are, and `snoozed_loops` how many are hidden until later. For an audit or a cleanup use `vault_list_open_loops({ project: "<project name>", include_snoozed: true })`, `vault_count_open_loops({ by_project: true })`, and `vault_resolve_loop_batch({ items: [{ item_uid: "<loop ID>", outcome: "obsolete" }] })` for up to 100 confirmed memory loops at once.
 
-**Per-loop protocol:**
+**When `open_loops` is non-empty, surface them to the user before answering the actual query.** The loops only close if you bring them back into view.
 
-1. State the loop briefly: title, last-updated age, the first next step.
+**For each loop:**
+
+1. State it briefly: title, last-updated age, the first next step.
 2. Ask: still pending, done, or come back later?
-3. Branch on the answer:
-   - **Done** → `vault_resolve_loop({ item_uid, outcome, resolution_note? })`. Outcome is one of:
-     - `fixed` — completed
+3. Act on the answer. The loop's ID is `uid` in a recall and `item_uid` in the list. For a memory loop:
+   - **Done** → `vault_resolve_loop({ item_uid: "<loop ID>", outcome: "fixed", resolution_note: "<what settled it>" })`. The outcome is one of:
+     - `fixed` — the work was completed
      - `wont_fix` — explicitly decided not to do it
      - `obsolete` — context changed; no longer needed
-     - `duplicate` — covered by another memory (note the other uid in `resolution_note`)
-   - **Later** → `vault_update_memory({ item_uid, snoozedUntil: <ISO date> })` with a sensible future date.
-   - **Still pending** → acknowledge and proceed to the user's actual query. Don't nag.
+     - `duplicate` — covered by another memory (name its ID in `resolution_note`)
+   - **Later** → `vault_update_memory({ item_uid: "<loop ID>", snoozed_until: "<future date>" })`, for example a week from now, written like `2027-01-15`. The loop stays out of the lists until then. `snoozed_until: null` brings it back.
+   - **Still pending** → acknowledge it and go on to the user's query. Don't nag.
 
-**Never close a loop without explicit user confirmation.** Premature closure permanently loses an open thread.
+**Don't close a loop without the user's confirmation.** Inferring "fixed" from context is wrong: closing too early loses an open thread.
+
+**Don't surface loops on every small recall.** If the user didn't ask a session-start question, keep them in your working context.
+
+---
+
+## Dedicated Loops
+
+For most follow-ups, save a memory with `next_steps`. Open a dedicated loop when the user asks for one, or when work must not count as finished without proof. In a project whose gate is on (`gate_active` in `vault_list_projects`), Vault refuses new tasks while a dedicated loop holds the gate, and names that loop.
+
+```js
+vault_create_open_loop({
+  project_uid: "<project_uid>",
+  title: "Switch on card payments",
+  commitment: "Customers can pay by card.",
+  deferred_reason: "Waiting for the payment provider's keys.",
+  owner_kind: "user",
+  owner_reference: "owner",
+  immediate_next_action: "Ask the provider for the live keys.",
+  trigger_kind: "dependency",
+  trigger_value: "The live keys arrive.",
+  current_evidence_summary: "Works with test keys.",
+  closure_criteria: "One real card payment went through.",
+  priority: "high",
+  dedupe_key: "card-payments",
+  source_context: { origin: "conversation" },
+  idempotency_key: "<new unique text>"
+})
+```
+
+Each change raises the loop's `version`, so read it before every call: `vault_get_open_loop({ loop_uid: "<loop ID>" })`.
+
+**Later:** ask for a snooze. The user decides, so ask them, and record exactly what they answered (`approved` or `denied`).
+
+```js
+vault_request_loop_snooze({
+  loop_uid: "<loop ID>",
+  reason: "The provider needs two weeks.",
+  snoozed_until: "<future date>",
+  expected_version: "<version>",
+  idempotency_key: "<new unique text>"
+})
+
+vault_decide_loop_snooze({
+  request_uid: "<request ID>",
+  loop_uid: "<loop ID>",
+  decision: "approved",
+  reason: "The user agreed to wait.",
+  expected_version: "<version>",
+  idempotency_key: "<new unique text>"
+})
+```
+
+**Done:** add the evidence, then close the loop once the user confirms.
+
+```js
+vault_add_loop_evidence({
+  loop_uid: "<loop ID>",
+  evidence: [{ kind: "test", reference: "Order 1042", description: "A real card payment went through." }],
+  current_evidence_summary: "A real card payment went through.",
+  expected_version: "<version>",
+  transition_to_verification: true,
+  idempotency_key: "<new unique text>"
+})
+
+vault_resolve_open_loop({
+  loop_uid: "<loop ID>",
+  outcome: "fixed",
+  resolution_note: "Card payments are live.",
+  expected_version: "<version>",
+  idempotency_key: "<new unique text>"
+})
+```
+
+**Closed by mistake?** `vault_recover_open_loop({ loop_uid: "<loop ID>", reason: "<why it isn't done>", expected_version: "<version>", idempotency_key: "<new unique text>" })` opens it again.
 
 ---
 
@@ -212,40 +342,51 @@ For Codex, the most important fields are:
 
 ---
 
-## Codex-Specific Patterns
+## Saving a Finished Fix
 
-### Pattern: Debug Session Save
-```json
-{
-  "title": "Fixed login redirect loop",
-  "project": "SwiftFlow",
-  "memory_type": "session",
-  "subject": "SwiftFlow login redirect bug",
-  "summary": "The redirect loop was caused by middleware ordering...",
-  "keywords": ["login", "redirect", "middleware", "auth"],
-  "tags": ["bug", "fix", "backend"],
-  "routine_type": "debugging",
-  "source_app": "codex",
-  "related_files": ["src/middleware/auth.ts", "src/routes/login.ts"],
-  "next_steps": ["Add integration test for redirect flow"]
-}
+A debugging entry counts as open work until it is closed. When the fix is finished, save it as `resolved` and without next steps:
+
+```js
+vault_save_memory({
+  title: "Fixed login redirect loop",
+  project: "<project name>",
+  memory_type: "session",
+  subject: "Login redirect bug",
+  summary: "The redirect loop came from the order of the middleware. The session is now read before the auth check.",
+  keywords: ["login", "redirect", "middleware", "auth"],
+  tags: ["bug", "fix", "backend"],
+  routine_type: "debugging",
+  status: "resolved",
+  related_files: ["src/middleware/auth.ts", "src/routes/login.ts"],
+  source_app: "codex",
+  source_session_id: "<session ID>"
+})
 ```
 
+Is something still to do? Leave `status` out and put it in `next_steps`, so it shows up as an open loop.
+
+`source_session_id` links a memory to the conversation it came from. It is the environment variable `CODEX_THREAD_ID`: read it in your shell. When there is none, leave the field out. Never make one up.
+
+---
+
+## Codex-Specific Patterns
+
 ### Pattern: Implementation Handoff
-```json
-{
-  "title": "Onboarding wizard - step 1 complete",
-  "project": "SwiftFlow",
-  "memory_type": "handoff",
-  "subject": "SwiftFlow onboarding wizard implementation",
-  "summary": "Completed step 1 (account setup). React Hook Form with Zod validation...",
-  "keywords": ["onboarding", "wizard", "form", "react"],
-  "tags": ["implementation", "frontend", "incomplete"],
-  "routine_type": "implementation",
-  "source_app": "codex",
-  "related_files": ["src/components/Onboarding/Step1.tsx"],
-  "next_steps": ["Build Step2 (workspace creation)", "Add progress indicator"]
-}
+```js
+vault_save_memory({
+  title: "Onboarding wizard - step 1 complete",
+  project: "<project name>",
+  memory_type: "handoff",
+  subject: "Onboarding wizard implementation",
+  summary: "Completed step 1 (account setup). React Hook Form with Zod validation.",
+  keywords: ["onboarding", "wizard", "form", "react"],
+  tags: ["implementation", "frontend", "incomplete"],
+  routine_type: "implementation",
+  source_app: "codex",
+  source_session_id: "<session ID>",
+  related_files: ["src/components/Onboarding/Step1.tsx"],
+  next_steps: ["Build Step2 (workspace creation)", "Add progress indicator"]
+})
 ```
 
 ---
@@ -255,7 +396,7 @@ For Codex, the most important fields are:
 `promoted` is a label next to the status. It makes a memory rank higher in recall and keeps it from being archived automatically. It doesn't change the status: a promoted memory can still be an open loop, so surface it like any other.
 
 - Promote with `vault_promote_memory` only when the user asks or agrees. Offer it for lasting decisions, conventions and key project knowledge, not for handoffs or work in progress. Say which memory you promoted.
-- Undo with `vault_update_memory({ item_uid, promoted: false })`.
+- Undo with `vault_update_memory({ item_uid: "<memory ID>", promoted: false })`.
 - Vault never promotes by itself. A memory in heavy use becomes a `promotion` proposal: show the user its title and `rationale`, ask, then record the answer with `vault_decide_project_proposal`. A rejected memory isn't suggested again.
 
 ---
@@ -266,7 +407,7 @@ The `project_review` agent duty queues proposals (description / relationship / m
 
 **Proposal review (`vault_list_project_proposals` → `vault_decide_project_proposal`):**
 - Read `payload` + `rationale` + `evidence_item_uids`, show the user the proposal, and record their answer. Never decide on your own
-- `decision: "accept"` triggers the apply path (set description, add relationship, merge, or promote); failure reverts to pending
+- `vault_decide_project_proposal({ proposal_uid: "<proposal ID>", decision: "accept" })` triggers the apply path (set description, add relationship, merge, or promote); failure reverts to pending
 - `decision: "reject"` records the no-op; include `decision_note` to prevent re-proposing
 - Merge proposals are destructive — confirm with the user, prefer running `vault_merge_project` directly so the user sees the diff
 
@@ -283,4 +424,4 @@ The `project_review` agent duty queues proposals (description / relationship / m
 - **Always include `next_steps`** when work is incomplete
 - **Use specific keywords** — include actual file names and function names
 - **Save at natural breakpoints** — end of a task, end of a debugging session, before switching context
-- **Check executor state before depending on queued work** — if no executor is running, a created task will stay pending
+- **Check `idleReason` when a queued task waits** — the queue runs by itself while Vault is open, unless the user turned it off or something blocks it

@@ -21,7 +21,9 @@ import {
   inferProjectNameFromRelatedFiles,
   relatedFilesContainProjectSlug,
 } from './project.service.js';
+import { refuseNextStepsInBrain } from './brain-guard.js';
 import { logActivity } from './log.service.js';
+import { openLoopReason } from './open-loop-reader.service.js';
 import { isEnrichmentAvailable, enrichAfterSave } from './enrichment.service.js';
 import { schedulePostSaveDuties } from './agent-duties.service.js';
 import { updateMemory } from './retrieve.service.js';
@@ -89,9 +91,7 @@ export function saveMemory(
   const normalizedNextSteps = normalizeOrderedValues(validated.nextSteps || []);
   const normalizedRelatedItemIds = normalizeOrderedValues(validated.relatedItemIds || []);
   const owningProject = getProject(db, normalizedProject);
-  if (owningProject?.projectType === 'brain_context' && normalizedNextSteps.length > 0) {
-    throw new Error('Brain contexts cannot store non-empty next_steps; keep recommendations in the memory body or route executable work to a Work Project');
-  }
+  refuseNextStepsInBrain(owningProject, normalizedNextSteps);
 
   // 4. Generate vault path
   const timestamp = now();
@@ -234,6 +234,7 @@ export function saveMemory(
     item,
     vaultPath,
     projectSuggestion,
+    openLoop: openLoopReason(item, owningProject?.projectType),
     message: `Memory saved: "${item.title}" (${itemUid}).${suggestionNote}`,
   };
 }

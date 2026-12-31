@@ -16,6 +16,9 @@ import {
   Zap,
   Trash2,
 } from 'lucide-react';
+import { describeSkillState } from '../skill-guide-ui.js';
+import { SkillGuideCard } from './SkillGuideCard.js';
+import type { SkillGuide } from './SkillGuideCard.js';
 
 const ONE_COMMAND_SETUP = 'pnpm setup:mcp';
 const ONE_COMMAND_DRY_RUN = 'pnpm setup:mcp:dry-run';
@@ -109,6 +112,47 @@ function QuickStartCard({
   );
 }
 
+function listSkillGuides(skill: ConnectionStatus['skill'] | undefined): SkillGuide[] {
+  const agentsPath = skill?.codexAgentsPath || 'AGENTS.md';
+
+  return [
+    {
+      target: 'claude',
+      name: 'Claude skill',
+      state: skill?.claudeState,
+      path: skill?.claudeSkillPath || '~/.claude/skills/vault-memory/SKILL.md',
+      installsBy: 'Writes the Vault memory guide to',
+      installedAt: 'The Vault memory guide is at',
+    },
+    {
+      target: 'codex',
+      name: 'Codex skill',
+      state: skill?.codexState,
+      path: agentsPath,
+      installsBy: 'Adds a reference to the Vault memory guide to',
+      installedAt: 'The reference to the Vault memory guide is in',
+    },
+    {
+      target: 'claude-collab',
+      name: 'Claude Collab skill',
+      state: skill?.collab.claudeState,
+      path: skill?.collab.claudeSkillPath || '~/.claude/skills/vault-collab/SKILL.md',
+      installsBy: 'Writes the Vault Collab guide to',
+      installedAt: 'The Vault Collab guide is at',
+      optional: true,
+    },
+    {
+      target: 'codex-collab',
+      name: 'Codex Collab skill',
+      state: skill?.collab.codexState,
+      path: agentsPath,
+      installsBy: 'Adds a reference to the Vault Collab guide to',
+      installedAt: 'The reference to the Vault Collab guide is in',
+      optional: true,
+    },
+  ];
+}
+
 export function ConnectPanel({ copyText, copiedToken }: ConnectPanelProps) {
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
@@ -116,29 +160,18 @@ export function ConnectPanel({ copyText, copiedToken }: ConnectPanelProps) {
   const [codeResult, setCodeResult] = useState<ConnectResult | null>(null);
   const [codexResult, setCodexResult] = useState<ConnectResult | null>(null);
   const [collabResult, setCollabResult] = useState<ConnectResult | null>(null);
-  const [claudeSkillResult, setClaudeSkillResult] = useState<ConnectResult | null>(null);
-  const [codexSkillResult, setCodexSkillResult] = useState<ConnectResult | null>(null);
-  const [claudeCollabSkillResult, setClaudeCollabSkillResult] = useState<ConnectResult | null>(null);
-  const [codexCollabSkillResult, setCodexCollabSkillResult] = useState<ConnectResult | null>(null);
   const [connectingDesktop, setConnectingDesktop] = useState(false);
   const [connectingCode, setConnectingCode] = useState(false);
   const [connectingCodex, setConnectingCodex] = useState(false);
   const [connectingAll, setConnectingAll] = useState(false);
   const [connectingCollab, setConnectingCollab] = useState(false);
-  const [installingClaudeSkill, setInstallingClaudeSkill] = useState(false);
-  const [installingCodexSkill, setInstallingCodexSkill] = useState(false);
-  const [installingClaudeCollabSkill, setInstallingClaudeCollabSkill] = useState(false);
-  const [installingCodexCollabSkill, setInstallingCodexCollabSkill] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [troubleshootingOpen, setTroubleshootingOpen] = useState(false);
 
   const desktopConnected = connectionStatus?.claudeDesktop.configured ?? false;
   const codeConnected = connectionStatus?.claudeCode.configured ?? false;
   const codexConnected = connectionStatus?.codex.configured ?? false;
-  const claudeSkillInstalled = connectionStatus?.skill.claudeInstalled ?? false;
-  const codexSkillInstalled = connectionStatus?.skill.codexInstalled ?? false;
-  const claudeCollabSkillInstalled = connectionStatus?.skill.collab?.claudeInstalled ?? false;
-  const codexCollabSkillInstalled = connectionStatus?.skill.collab?.codexInstalled ?? false;
+  const skillGuides = listSkillGuides(connectionStatus?.skill);
   const collabDesktopConnected = connectionStatus?.vaultCollab?.claudeDesktop.configured ?? false;
   const collabCodeConnected = connectionStatus?.vaultCollab?.claudeCode.configured ?? false;
   const collabCodexConnected = connectionStatus?.vaultCollab?.codex.configured ?? false;
@@ -165,15 +198,11 @@ export function ConnectPanel({ copyText, copiedToken }: ConnectPanelProps) {
       (desktopResult && !desktopResult.success) ||
       (codeResult && !codeResult.success) ||
       (codexResult && !codexResult.success) ||
-      (collabResult && !collabResult.success) ||
-      (claudeSkillResult && !claudeSkillResult.success) ||
-      (codexSkillResult && !codexSkillResult.success) ||
-      (claudeCollabSkillResult && !claudeCollabSkillResult.success) ||
-      (codexCollabSkillResult && !codexCollabSkillResult.success);
+      (collabResult && !collabResult.success);
     if (anyFailed) {
       setManualOpen(true);
     }
-  }, [desktopResult, codeResult, codexResult, collabResult, claudeSkillResult, codexSkillResult, claudeCollabSkillResult, codexCollabSkillResult]);
+  }, [desktopResult, codeResult, codexResult, collabResult]);
 
   async function refreshStatus() {
     setLoadingStatus(true);
@@ -312,84 +341,9 @@ export function ConnectPanel({ copyText, copiedToken }: ConnectPanelProps) {
     }
   }
 
-  async function handleToggleClaudeSkill() {
-    setInstallingClaudeSkill(true);
-    setClaudeSkillResult(null);
-    try {
-      const response = claudeSkillInstalled
-        ? await window.vaultAPI.uninstallSkillFile('claude')
-        : await window.vaultAPI.installSkillFile('claude');
-      if (response.success && response.data) {
-        setClaudeSkillResult(response.data);
-      } else {
-        setClaudeSkillResult({ success: false, steps: [{ id: 'error', label: 'Operation failed', status: 'fail', detail: response.error }] });
-      }
-      await refreshStatus();
-    } catch (err) {
-      setClaudeSkillResult({ success: false, steps: [{ id: 'error', label: 'Operation failed', status: 'fail', detail: err instanceof Error ? err.message : 'Unknown error' }] });
-    } finally {
-      setInstallingClaudeSkill(false);
-    }
-  }
-
-  async function handleToggleCodexSkill() {
-    setInstallingCodexSkill(true);
-    setCodexSkillResult(null);
-    try {
-      const response = codexSkillInstalled
-        ? await window.vaultAPI.uninstallSkillFile('codex')
-        : await window.vaultAPI.installSkillFile('codex');
-      if (response.success && response.data) {
-        setCodexSkillResult(response.data);
-      } else {
-        setCodexSkillResult({ success: false, steps: [{ id: 'error', label: 'Operation failed', status: 'fail', detail: response.error }] });
-      }
-      await refreshStatus();
-    } catch (err) {
-      setCodexSkillResult({ success: false, steps: [{ id: 'error', label: 'Operation failed', status: 'fail', detail: err instanceof Error ? err.message : 'Unknown error' }] });
-    } finally {
-      setInstallingCodexSkill(false);
-    }
-  }
-
-  async function handleToggleClaudeCollabSkill() {
-    setInstallingClaudeCollabSkill(true);
-    setClaudeCollabSkillResult(null);
-    try {
-      const response = claudeCollabSkillInstalled
-        ? await window.vaultAPI.uninstallSkillFile('claude-collab')
-        : await window.vaultAPI.installSkillFile('claude-collab');
-      if (response.success && response.data) {
-        setClaudeCollabSkillResult(response.data);
-      } else {
-        setClaudeCollabSkillResult({ success: false, steps: [{ id: 'error', label: 'Operation failed', status: 'fail', detail: response.error }] });
-      }
-      await refreshStatus();
-    } catch (err) {
-      setClaudeCollabSkillResult({ success: false, steps: [{ id: 'error', label: 'Operation failed', status: 'fail', detail: err instanceof Error ? err.message : 'Unknown error' }] });
-    } finally {
-      setInstallingClaudeCollabSkill(false);
-    }
-  }
-
-  async function handleToggleCodexCollabSkill() {
-    setInstallingCodexCollabSkill(true);
-    setCodexCollabSkillResult(null);
-    try {
-      const response = codexCollabSkillInstalled
-        ? await window.vaultAPI.uninstallSkillFile('codex-collab')
-        : await window.vaultAPI.installSkillFile('codex-collab');
-      if (response.success && response.data) {
-        setCodexCollabSkillResult(response.data);
-      } else {
-        setCodexCollabSkillResult({ success: false, steps: [{ id: 'error', label: 'Operation failed', status: 'fail', detail: response.error }] });
-      }
-      await refreshStatus();
-    } catch (err) {
-      setCodexCollabSkillResult({ success: false, steps: [{ id: 'error', label: 'Operation failed', status: 'fail', detail: err instanceof Error ? err.message : 'Unknown error' }] });
-    } finally {
-      setInstallingCodexCollabSkill(false);
-    }
+  async function handleSkillGuideFinished(result: ConnectResult) {
+    if (!result.success) setManualOpen(true);
+    await refreshStatus();
   }
 
   function badgeClass(configured: boolean | undefined): string {
@@ -521,22 +475,15 @@ export function ConnectPanel({ copyText, copiedToken }: ConnectPanelProps) {
               <span className="connect-badge-dot" />
               {badgeLabel(connectionStatus?.codex.configured, 'Codex')}
             </span>
-            <span className={badgeClass(connectionStatus?.skill.claudeInstalled)}>
-              <span className="connect-badge-dot" />
-              {badgeLabel(connectionStatus?.skill.claudeInstalled, 'Claude skill')}
-            </span>
-            <span className={badgeClass(connectionStatus?.skill.codexInstalled)}>
-              <span className="connect-badge-dot" />
-              {badgeLabel(connectionStatus?.skill.codexInstalled, 'Codex skill')}
-            </span>
-            <span className={badgeClass(connectionStatus?.skill.collab?.claudeInstalled)}>
-              <span className="connect-badge-dot" />
-              {badgeLabel(connectionStatus?.skill.collab?.claudeInstalled, 'Claude Collab skill')}
-            </span>
-            <span className={badgeClass(connectionStatus?.skill.collab?.codexInstalled)}>
-              <span className="connect-badge-dot" />
-              {badgeLabel(connectionStatus?.skill.collab?.codexInstalled, 'Codex Collab skill')}
-            </span>
+            {skillGuides.map((guide) => {
+              const { badge, tone } = describeSkillState(guide.state);
+              return (
+                <span key={guide.target} className={`connect-badge connect-badge-${tone}`}>
+                  <span className="connect-badge-dot" />
+                  {guide.name}: {badge}
+                </span>
+              );
+            })}
             <span className={badgeClass(connectionStatus ? allCollabClientsConnected : undefined)}>
               <span className="connect-badge-dot" />
               {connectionStatus ? `Vault Collab MCP: ${collabConnectedClientCount}/3 clients` : 'Vault Collab MCP: checking...'}
@@ -873,151 +820,14 @@ export function ConnectPanel({ copyText, copiedToken }: ConnectPanelProps) {
             </div>
           </div>
 
-          {/* Claude Skill Installation */}
-          <div className="snippet-card connect-action-card">
-            <div className="snippet-head">
-              <div>
-                <div className="field-label">{claudeSkillInstalled ? 'Claude skill installed' : 'Install Claude skill'}</div>
-                <div className="field-help">
-                  <span>{claudeSkillInstalled ? 'Vault memory skill is installed at' : 'Writes Vault memory SKILL.md to'}</span>
-                  <code className="connect-config-path">{connectionStatus?.skill.claudeSkillPath || '~/.claude/skills/vault-memory/SKILL.md'}</code>
-                </div>
-              </div>
-              <button
-                type="button"
-                className={claudeSkillInstalled ? 'header-button danger-button' : 'primary-button'}
-                onClick={() => void handleToggleClaudeSkill()}
-                disabled={installingClaudeSkill}
-              >
-                {claudeSkillInstalled ? <Trash2 size={16} /> : <BookCopy size={16} />}
-                <span>
-                  {installingClaudeSkill
-                    ? (claudeSkillInstalled ? 'Removing...' : 'Installing...')
-                    : (claudeSkillInstalled ? 'Remove guide' : 'Install guide')}
-                </span>
-              </button>
-            </div>
-            {claudeSkillResult ? <StepList steps={claudeSkillResult.steps} /> : null}
-            {claudeSkillResult && !claudeSkillResult.success ? (
-              <p className="error-text" style={{ marginTop: 8 }}>Operation failed. See steps above.</p>
-            ) : null}
-            {claudeSkillResult?.success && claudeSkillInstalled ? (
-              <p className="success-text" style={{ marginTop: 8 }}>SKILL.md installed for Claude Code.</p>
-            ) : null}
-            {claudeSkillResult?.success && !claudeSkillInstalled ? (
-              <p className="success-text" style={{ marginTop: 8 }}>Claude Code skill removed.</p>
-            ) : null}
-          </div>
-
-          {/* Codex Skill Installation */}
-          <div className="snippet-card connect-action-card">
-            <div className="snippet-head">
-              <div>
-                <div className="field-label">{codexSkillInstalled ? 'Codex skill installed' : 'Install Codex skill'}</div>
-                <div className="field-help">
-                  <span>{codexSkillInstalled ? 'Vault memory skill reference is in' : 'Appends a Vault memory skill reference to'}</span>
-                  <code className="connect-config-path">{connectionStatus?.skill.codexAgentsPath || 'AGENTS.md'}</code>
-                </div>
-              </div>
-              <button
-                type="button"
-                className={codexSkillInstalled ? 'header-button danger-button' : 'primary-button'}
-                onClick={() => void handleToggleCodexSkill()}
-                disabled={installingCodexSkill}
-              >
-                {codexSkillInstalled ? <Trash2 size={16} /> : <BookCopy size={16} />}
-                <span>
-                  {installingCodexSkill
-                    ? (codexSkillInstalled ? 'Removing...' : 'Installing...')
-                    : (codexSkillInstalled ? 'Remove guide' : 'Install guide')}
-                </span>
-              </button>
-            </div>
-            {codexSkillResult ? <StepList steps={codexSkillResult.steps} /> : null}
-            {codexSkillResult && !codexSkillResult.success ? (
-              <p className="error-text" style={{ marginTop: 8 }}>Operation failed. See steps above.</p>
-            ) : null}
-            {codexSkillResult?.success && codexSkillInstalled ? (
-              <p className="success-text" style={{ marginTop: 8 }}>Skill reference added to AGENTS.md.</p>
-            ) : null}
-            {codexSkillResult?.success && !codexSkillInstalled ? (
-              <p className="success-text" style={{ marginTop: 8 }}>Skill reference removed from AGENTS.md.</p>
-            ) : null}
-          </div>
-
-          {/* Claude Collab Skill Installation — optional, only needed when Vault Collab MCP is attached */}
-          <div className="snippet-card connect-action-card">
-            <div className="snippet-head">
-              <div>
-                <div className="field-label">{claudeCollabSkillInstalled ? 'Claude Collab skill installed' : 'Install Claude Collab skill'}</div>
-                <div className="field-help">
-                  <span>{claudeCollabSkillInstalled ? 'Vault Collab skill is installed at' : 'Writes Vault Collab SKILL.md to'}</span>
-                  <code className="connect-config-path">{connectionStatus?.skill.collab?.claudeSkillPath || '~/.claude/skills/vault-collab/SKILL.md'}</code>
-                </div>
-              </div>
-              <button
-                type="button"
-                className={claudeCollabSkillInstalled ? 'header-button danger-button' : 'primary-button'}
-                onClick={() => void handleToggleClaudeCollabSkill()}
-                disabled={installingClaudeCollabSkill}
-              >
-                {claudeCollabSkillInstalled ? <Trash2 size={16} /> : <BookCopy size={16} />}
-                <span>
-                  {installingClaudeCollabSkill
-                    ? (claudeCollabSkillInstalled ? 'Removing...' : 'Installing...')
-                    : (claudeCollabSkillInstalled ? 'Remove guide' : 'Install guide')}
-                </span>
-              </button>
-            </div>
-            <p className="field-help" style={{ marginTop: 4 }}>Optional — install only when the Vault Collab MCP server is attached.</p>
-            {claudeCollabSkillResult ? <StepList steps={claudeCollabSkillResult.steps} /> : null}
-            {claudeCollabSkillResult && !claudeCollabSkillResult.success ? (
-              <p className="error-text" style={{ marginTop: 8 }}>Operation failed. See steps above.</p>
-            ) : null}
-            {claudeCollabSkillResult?.success && claudeCollabSkillInstalled ? (
-              <p className="success-text" style={{ marginTop: 8 }}>Collab SKILL.md installed for Claude Code.</p>
-            ) : null}
-            {claudeCollabSkillResult?.success && !claudeCollabSkillInstalled ? (
-              <p className="success-text" style={{ marginTop: 8 }}>Claude Code Collab skill removed.</p>
-            ) : null}
-          </div>
-
-          {/* Codex Collab Skill Installation */}
-          <div className="snippet-card connect-action-card">
-            <div className="snippet-head">
-              <div>
-                <div className="field-label">{codexCollabSkillInstalled ? 'Codex Collab skill installed' : 'Install Codex Collab skill'}</div>
-                <div className="field-help">
-                  <span>{codexCollabSkillInstalled ? 'Vault Collab skill reference is in' : 'Appends a Vault Collab skill reference to'}</span>
-                  <code className="connect-config-path">{connectionStatus?.skill.collab?.codexAgentsPath || 'AGENTS.md'}</code>
-                </div>
-              </div>
-              <button
-                type="button"
-                className={codexCollabSkillInstalled ? 'header-button danger-button' : 'primary-button'}
-                onClick={() => void handleToggleCodexCollabSkill()}
-                disabled={installingCodexCollabSkill}
-              >
-                {codexCollabSkillInstalled ? <Trash2 size={16} /> : <BookCopy size={16} />}
-                <span>
-                  {installingCodexCollabSkill
-                    ? (codexCollabSkillInstalled ? 'Removing...' : 'Installing...')
-                    : (codexCollabSkillInstalled ? 'Remove guide' : 'Install guide')}
-                </span>
-              </button>
-            </div>
-            <p className="field-help" style={{ marginTop: 4 }}>Optional — install only when the Vault Collab MCP server is attached.</p>
-            {codexCollabSkillResult ? <StepList steps={codexCollabSkillResult.steps} /> : null}
-            {codexCollabSkillResult && !codexCollabSkillResult.success ? (
-              <p className="error-text" style={{ marginTop: 8 }}>Operation failed. See steps above.</p>
-            ) : null}
-            {codexCollabSkillResult?.success && codexCollabSkillInstalled ? (
-              <p className="success-text" style={{ marginTop: 8 }}>Collab skill reference added to AGENTS.md.</p>
-            ) : null}
-            {codexCollabSkillResult?.success && !codexCollabSkillInstalled ? (
-              <p className="success-text" style={{ marginTop: 8 }}>Collab skill reference removed from AGENTS.md.</p>
-            ) : null}
-          </div>
+          {skillGuides.map((guide) => (
+            <SkillGuideCard
+              key={guide.target}
+              guide={guide}
+              renderSteps={(steps) => <StepList steps={steps} />}
+              onFinished={handleSkillGuideFinished}
+            />
+          ))}
         </div>
       </section>
 

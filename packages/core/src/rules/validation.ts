@@ -4,6 +4,7 @@
 // ============================================================================
 
 import { z } from 'zod';
+import { endOfInput, InvalidDateError, startOfInput } from '../utils/date-input.js';
 import {
   MemoryTypeSchema,
   RoutineTypeSchema,
@@ -28,6 +29,25 @@ import {
 } from './controlled-values.js';
 
 export const MEMORY_CONTENT_MAX_CHARS = 2 * 1024 * 1024;
+
+// ---------------------------------------------------------------------------
+// Dates — typed in any time zone, compared and stored as UTC
+// ---------------------------------------------------------------------------
+const RangeStartSchema = dateSchema(startOfInput);
+const RangeEndSchema = dateSchema(endOfInput);
+const MomentSchema = dateSchema(startOfInput);
+
+function dateSchema(read: (value: string, field: string) => string) {
+  return z.string().transform((value, context) => {
+    try {
+      return read(value, 'date');
+    } catch (error) {
+      if (!(error instanceof InvalidDateError)) throw error;
+      context.addIssue({ code: 'custom', message: error.detail });
+      return z.NEVER;
+    }
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Save Memory Input
@@ -66,8 +86,8 @@ export const FindMemoryQuerySchema = z.object({
   priority: PrioritySchema.optional(),
   promoted: z.boolean().optional(),
   sourceApp: SourceAppSchema.optional(),
-  dateFrom: z.string().optional(),
-  dateTo: z.string().optional(),
+  dateFrom: RangeStartSchema.optional(),
+  dateTo: RangeEndSchema.optional(),
   limit: z.number().int().min(1).max(1000).optional().default(20),
   offset: z.number().int().min(0).optional().default(0),
 });
@@ -127,8 +147,9 @@ export const ListOpenLoopsInputSchema = z.object({
   project: z.string().min(1).max(100).optional(),
   tags: z.array(z.string().min(1).max(50)).max(20).optional().default([]),
   priority: PrioritySchema.optional(),
-  createdFrom: z.string().optional(),
-  createdTo: z.string().optional(),
+  createdFrom: RangeStartSchema.optional(),
+  createdTo: RangeEndSchema.optional(),
+  includeSnoozed: z.boolean().optional().default(false),
   limit: z.number().int().min(1).max(1000).optional().default(50),
   offset: z.number().int().min(0).optional().default(0),
 });
@@ -139,8 +160,9 @@ export const CountOpenLoopsInputSchema = z.object({
   project: z.string().min(1).max(100).optional(),
   tags: z.array(z.string().min(1).max(50)).max(20).optional().default([]),
   priority: PrioritySchema.optional(),
-  createdFrom: z.string().optional(),
-  createdTo: z.string().optional(),
+  createdFrom: RangeStartSchema.optional(),
+  createdTo: RangeEndSchema.optional(),
+  includeSnoozed: z.boolean().optional().default(false),
   byProject: z.boolean().optional().default(false),
 });
 
@@ -160,6 +182,7 @@ export type ValidatedResolveLoopBatchInput = z.infer<typeof ResolveLoopBatchInpu
 // Open-Loops v2 shared inputs
 // ---------------------------------------------------------------------------
 const NonEmptyTrimmedString = z.string().trim().min(1);
+
 const IdempotencyKeySchema = NonEmptyTrimmedString.max(200);
 
 export const ActorContextSchema = z.object({
@@ -188,16 +211,17 @@ function validateProjectTypeFields(
   projectType: 'work_project' | 'brain_context',
   config: z.infer<typeof ProjectTypeConfigSchema>,
   context: z.RefinementCtx,
+  parentPath: string[] = [],
 ): void {
   if (projectType === 'work_project') {
     if (!config.description) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ['description'], message: 'Work projects require a description' });
+      context.addIssue({ code: z.ZodIssueCode.custom, path: [...parentPath, 'description'], message: 'Work projects require a description' });
     }
     if (!config.canonicalRoot) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ['canonicalRoot'], message: 'Work projects require a canonical source or artifact root' });
+      context.addIssue({ code: z.ZodIssueCode.custom, path: [...parentPath, 'canonicalRoot'], message: 'Work projects require a canonical source or artifact root' });
     }
   } else if (!config.memoryPurpose) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ['memoryPurpose'], message: 'Brain contexts require a memory purpose' });
+    context.addIssue({ code: z.ZodIssueCode.custom, path: [...parentPath, 'memoryPurpose'], message: 'Brain contexts require a memory purpose' });
   }
 }
 
@@ -220,7 +244,7 @@ export const ClassifyProjectInputSchema = z.object({
   idempotencyKey: IdempotencyKeySchema,
   authorizationRequestUid: z.string().trim().min(1).max(200).optional(),
   dryRun: z.boolean().optional().default(false),
-}).superRefine((input, context) => validateProjectTypeFields(input.targetType, input.config, context));
+}).superRefine((input, context) => validateProjectTypeFields(input.targetType, input.config, context, ['config']));
 
 export const ConvertProjectTypeInputSchema = ClassifyProjectInputSchema.and(z.object({
   reason: NonEmptyTrimmedString.max(2000),
@@ -350,7 +374,7 @@ export const RecoverOpenLoopInputSchema = z.object({
 export const RequestLoopSnoozeInputSchema = z.object({
   loopUid: NonEmptyTrimmedString.max(200),
   reason: NonEmptyTrimmedString.max(2000),
-  snoozedUntil: z.string().datetime({ offset: true }).optional(),
+  snoozedUntil: MomentSchema.optional(),
   dependencyTrigger: z.string().trim().min(1).max(2000).optional(),
   requester: ActorContextSchema,
   expectedVersion: z.number().int().positive(),

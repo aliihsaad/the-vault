@@ -215,9 +215,9 @@ The Vault is:
 | Promotion | A label for memories that matter long-term. It raises them in recall and keeps them from being archived automatically. Vault suggests memories in heavy use; you decide. |
 | Task records | Queued task metadata, model routing, executor status, task results, retries, and saved summaries. |
 | Project momentum | Per-project week-over-week activity delta (↑/↓/inactive) shown on the Overview to make stagnating projects visible. |
-| Open loops panel | Aggregated unfinished work — items with non-empty `next_steps` plus stale debugging routines — bucketed by derived priority (high/medium/low) with snooze support via `snoozed_until`. |
-| Close-the-loop on recall | `vault_recall_context` returns a capped, pressure-ranked `open_loops` field so agents surface unfinished work back to the user. Dedicated MCP tools support single-loop resolution plus exhaustive loop audits and batch resolution. |
-| Open-loops v2 lifecycle (shadow) | Dedicated loop records with strict admission and dedupe, an explicit state machine, evidence-backed outcome-specific resolution, governed owner/role/quorum/external snooze approvals with exact-state resume, governed recovery, append-only event/approval audit trails, and a deterministic per-project gate — currently in shadow mode with legacy-vs-dedicated telemetry, additive idempotent migration, and pre-migration backups. Enforcement is a later per-project governed cutover. |
+| Open loops panel | Unfinished work of every kind in one list: memories with next steps, open debugging entries, and dedicated loops. Sorted by a derived priority (high/medium/low), with the number of snoozed ones. |
+| Close-the-loop on recall | `vault_recall_context` returns the most urgent open loops of both kinds, says how many there are in all, and names the tool that closes each. Other MCP tools list all of them, close many at once, or snooze one until a date. |
+| Dedicated loops and project gate | Commitments with their own record: strict admission and dedupe, explicit states, closing with evidence, governed snooze approvals (owner, role, quorum or external) and recovery, and append-only audit trails. Each work project has a gate, off by default: while it is on, Vault refuses new tasks until the loops that hold it are settled. |
 | Provider failover observability | Primary/fallback AI provider roles with truthful cockpit labels, per-provider enrichment models, and recorded failover reasons (`primaryProviderError`, `providerAttempts`) in task results and executor events. |
 | Local privacy | SQLite database and memory files stay on the user's machine unless the user explicitly pushes or exports them. |
 
@@ -405,7 +405,9 @@ Client brain projects are provider-specific operating memory, not fixed roles:
 - Claude Code uses `claude-code-brain`.
 - Claude Desktop uses `claude-desktop-brain`.
 
-Each guide tells the client to call `vault_list_projects` first, create one canonical bootstrap memory if its brain project is missing, recall the brain for durable operating lessons, and keep ordinary implementation facts in the relevant project memory.
+Each guide tells the client to call `vault_list_projects` first. If its brain project is missing, the client creates it with `vault_create_project` and then saves one canonical bootstrap memory in it. It loads the brain with `vault_get_project_briefing` and keeps ordinary implementation facts in the relevant project memory.
+
+**Settings -> Client setup** shows "Update available" when an installed guide differs from the one this version ships. Updating backs up the installed one first. A test compares every tool call in the guides with the tools the server really has.
 
 They also include Graphify routing guidance. For code structure, dependency, path, neighbor, and impact questions, agents should call Vault's Graphify MCP tools first instead of jumping straight to broad file search. Vault remains the interface; agents should not call the raw Graphify CLI during normal use.
 
@@ -500,15 +502,24 @@ Promoted and canonical memories are intentionally boosted because they represent
 
 Promoted is a label next to the status, so a promoted memory can still be an open loop. Only an explicit decision promotes a memory. When one was opened or really matched a question 10 times, or 3 others refer to it, Vault suggests it under Reviews, with at most 10 suggestions waiting. Reject one and it isn't suggested again.
 
-Open loops have two MCP surfaces:
+An open loop is unfinished work. There are two kinds, shown together in recall, in the lists and in the desktop app:
+
+- **Memory loop:** a memory with next steps, or a debugging entry that isn't closed. Close it with an outcome, or snooze it until a date.
+- **Dedicated loop:** a commitment with its own record. Closing it takes evidence, and snoozing it takes the user's decision. In a project whose gate is on, it blocks new tasks until it is settled.
+
+The main tools:
 
 | Tool | Purpose |
 | --- | --- |
-| `vault_recall_context` | Returns the most urgent few `open_loops` for close-the-loop prompts during ordinary recall. |
-| `vault_resolve_loop` | Atomically resolves one loop with an outcome: `fixed`, `wont_fix`, `obsolete`, or `duplicate`. |
-| `vault_list_open_loops` | Exhaustively lists active explicit open loops with pagination for audits and cleanup passes. |
-| `vault_count_open_loops` | Counts open loops, optionally grouped by project. |
-| `vault_resolve_loop_batch` | Resolves many confirmed loops at once with partial success reporting. |
+| `vault_recall_context` | Returns the most urgent few `open_loops`, and how many there are in all. |
+| `vault_resolve_loop` | Closes a memory loop with an outcome: `fixed`, `wont_fix`, `obsolete`, or `duplicate`. For a dedicated loop it says what is still needed. |
+| `vault_list_open_loops` | Lists every open loop of both kinds, page by page. `include_snoozed` adds the snoozed ones. |
+| `vault_count_open_loops` | Counts open and snoozed loops, optionally grouped by project. |
+| `vault_resolve_loop_batch` | Closes many confirmed memory loops at once and says which ones failed. |
+| `vault_update_memory` | Snoozes a memory loop with `snoozed_until`, or ends the snooze with `null`. |
+| `vault_create_open_loop` | Opens a dedicated loop. |
+| `vault_add_loop_evidence`, `vault_resolve_open_loop` | Record evidence for a dedicated loop, then close it. |
+| `vault_request_loop_snooze`, `vault_decide_loop_snooze` | Ask to snooze a dedicated loop, and record the user's decision. |
 
 ## Project Hygiene
 

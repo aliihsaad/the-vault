@@ -233,6 +233,11 @@ describe('cockpit metrics', () => {
       logs: [log({ project: 'the-vault' }), log({ project: 'the-vault', actionType: 'save' })],
       openLoops: [
         {
+          kind: 'memory',
+          reason: 'next_steps',
+          state: 'active',
+          version: null,
+          snoozedUntil: null,
           itemUid: 'loop',
           title: 'Loop',
           project: 'the-vault',
@@ -295,7 +300,7 @@ describe('cockpit metrics', () => {
     ]);
   });
 
-  it('separates brain contexts from every non-brain project', () => {
+  it('separates work, brains and projects that have no type yet', () => {
     const baseRow = {
       slug: 'project',
       description: 'Project',
@@ -311,6 +316,8 @@ describe('cockpit metrics', () => {
       workspaceTrusted: false,
       logCount: 0,
       lifecycleState: 'shadow' as const,
+      version: 1,
+      canonicalRoot: null,
     };
     const groups = partitionProjectCockpitRows([
       { ...baseRow, name: 'Delivery app', projectType: 'work_project' },
@@ -319,7 +326,8 @@ describe('cockpit metrics', () => {
     ]);
 
     expect(groups.brains.map((row) => row.name)).toEqual(['Codex-brain']);
-    expect(groups.workProjects.map((row) => row.name)).toEqual(['Delivery app', 'Legacy app']);
+    expect(groups.workProjects.map((row) => row.name)).toEqual(['Delivery app']);
+    expect(groups.unclassified.map((row) => row.name)).toEqual(['Legacy app']);
   });
 
   it('finds promoted memories by their flag, whatever their status', () => {

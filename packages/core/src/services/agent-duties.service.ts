@@ -16,6 +16,8 @@ import {
 import { logActivity } from './log.service.js';
 import { lifetimeUses, mapMemoryRow } from './memory-record.js';
 import { countReferences, MANY_REFERENCES } from './memory-references.js';
+import { openMemoryLoopUids } from './open-loop-reader.service.js';
+import { findProjectRow } from './project-lookup.service.js';
 import { createProjectProposal } from './proposal.service.js';
 import {
   scoreProjectSimilarity,
@@ -38,6 +40,7 @@ import type {
   MemoryItem,
   MemoryPack,
   MergeMemoryItemsResult,
+  BriefingSection,
   ProjectBriefing,
   ProjectProposal,
   ProjectReviewOptions,
@@ -391,7 +394,9 @@ export function executeStaleArchival(
 
   const items = db.select().from(memoryItems).all().map(mapMemoryRow);
   const references = countReferences(db);
+  const openLoopUids = openMemoryLoopUids(db);
   for (const item of items) {
+    if (openLoopUids.has(item.itemUid)) continue;
     if (item.promoted || !isLightlyUsed(item, references)) continue;
     if (NON_ARCHIVABLE_MEMORY_TYPES.has(item.memoryType)) continue;
 
@@ -544,7 +549,7 @@ export function surfaceProactiveContext(
     .from(memoryItems)
     .all()
     .map(mapMemoryRow)
-    .filter((item) => item.project === project && item.status !== 'archived');
+    .filter((item) => item.project === project && !isDiscarded(item));
 
   const unique = new Map<string, MemoryItem>();
 
@@ -613,34 +618,46 @@ export function buildProjectBriefing(
   const items = db
     .select()
     .from(memoryItems)
+    .where(eq(memoryItems.project, project))
     .all()
     .map(mapMemoryRow)
-    .filter((item) => item.project === project && item.status !== 'archived');
+    .filter((item) => !isDiscarded(item))
+    .sort(sortNewestFirst);
+
+  const isKey = (item: MemoryItem) => item.promoted || item.priority === 'canonical';
+  const isBrain = findProjectRow(db, project)?.projectType === 'brain_context';
+  const sections: Record<BriefingSection, MemoryItem[]> = {
+    keyKnowledge: [...items.filter(isKey), ...(isBrain ? items.filter((item) => !isKey(item)) : [])],
+    promotedDecisions: items.filter((item) => item.memoryType === 'decision' && item.promoted),
+    activePlans: items.filter((item) => item.memoryType === 'plan' && item.status === 'active'),
+    recentSummaries: items.filter((item) => item.memoryType === 'summary' || item.memoryType === 'session'),
+    recentHandoffs: items.filter((item) => item.memoryType === 'handoff'),
+    promotedItems: items.filter((item) => item.promoted),
+  };
 
   return {
     project,
-    promotedDecisions: items
-      .filter((item) => item.memoryType === 'decision' && item.promoted)
-      .sort(sortNewestFirst)
-      .slice(0, limit),
-    activePlans: items
-      .filter((item) => item.memoryType === 'plan' && item.status === 'active')
-      .sort(sortNewestFirst)
-      .slice(0, limit),
-    recentSummaries: items
-      .filter((item) => item.memoryType === 'summary' || item.memoryType === 'session')
-      .sort(sortNewestFirst)
-      .slice(0, limit),
-    recentHandoffs: items
-      .filter((item) => item.memoryType === 'handoff')
-      .sort(sortNewestFirst)
-      .slice(0, Math.min(3, limit)),
-    promotedItems: items
-      .filter((item) => item.promoted)
-      .sort(sortNewestFirst)
-      .slice(0, limit),
+    keyKnowledge: sections.keyKnowledge.slice(0, limit),
+    promotedDecisions: sections.promotedDecisions.slice(0, limit),
+    activePlans: sections.activePlans.slice(0, limit),
+    recentSummaries: sections.recentSummaries.slice(0, limit),
+    recentHandoffs: sections.recentHandoffs.slice(0, Math.min(3, limit)),
+    promotedItems: sections.promotedItems.slice(0, limit),
     proactiveContext: surfaceProactiveContext(db, project, sessionKeywords, limit),
+    totals: {
+      keyKnowledge: sections.keyKnowledge.length,
+      promotedDecisions: sections.promotedDecisions.length,
+      activePlans: sections.activePlans.length,
+      recentSummaries: sections.recentSummaries.length,
+      recentHandoffs: sections.recentHandoffs.length,
+      promotedItems: sections.promotedItems.length,
+    },
   };
+}
+
+/** Archived or waiting for deletion: someone already set it aside. */
+function isDiscarded(item: MemoryItem): boolean {
+  return item.status === 'archived' || item.status === 'pending_delete';
 }
 
 export function requestClusterSummary(
@@ -991,11 +1008,7 @@ export async function executeProjectReview(
     return emptyReviewResult(projectName, 'disabled', reviewedAt);
   }
 
-  const projectRow = db
-    .select()
-    .from(projects)
-    .all()
-    .find((row) => slugify(row.name) === slugify(projectName));
+  const projectRow = findProjectRow(db, projectName);
   if (!projectRow) {
     return emptyReviewResult(projectName, 'project_not_found', reviewedAt);
   }

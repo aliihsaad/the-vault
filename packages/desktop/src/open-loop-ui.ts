@@ -73,11 +73,11 @@ export function getOpenLoopStaleness(daysOpen: number): {
 }
 
 export function describeOpenLoopSignals(
-  loop: Pick<VaultOpenLoop, 'routineType' | 'daysOpen' | 'score' | 'recentlyReferenced'>,
+  loop: Pick<VaultOpenLoop, 'kind' | 'routineType' | 'daysOpen' | 'score' | 'recentlyReferenced'>,
 ): string {
   const staleness = getOpenLoopStaleness(loop.daysOpen);
   const signals = [
-    loop.routineType || 'general',
+    loop.kind === 'dedicated' ? 'dedicated' : loop.routineType || 'general',
     staleness.tone === 'fresh' ? 'fresh' : staleness.label.toLowerCase(),
     `score ${loop.score}`,
   ];
@@ -87,6 +87,43 @@ export function describeOpenLoopSignals(
   }
 
   return signals.join(' - ');
+}
+
+/** Where a loop comes from, and whether the app can close or snooze it with one click. */
+export function describeLoopSource(
+  loop: Pick<VaultOpenLoop, 'kind' | 'reason' | 'memoryType' | 'itemUid'>,
+): { label: string; closesInOneClick: boolean; note: string | null } {
+  if (loop.kind === 'dedicated') {
+    return {
+      label: 'dedicated',
+      closesInOneClick: false,
+      note: `This is a dedicated loop. Closing it takes evidence and snoozing it takes approval, so ask your agent to do it. Its ID is ${loop.itemUid}.`,
+    };
+  }
+
+  return {
+    label: loop.memoryType ?? 'memory',
+    closesInOneClick: true,
+    note: loop.reason === 'debugging'
+      ? 'This debugging entry has no next step. If the fix is finished, resolve it.'
+      : null,
+  };
+}
+
+/** What the project gate does right now for the projects on screen. */
+export function describeGate(
+  projects: Array<Pick<VaultProject, 'name' | 'lifecycleState'>>,
+  projectFilter: string,
+): string {
+  const inView = projectFilter === 'all' ? projects : projects.filter((project) => project.name === projectFilter);
+  const gated = inView.filter((project) => project.lifecycleState === 'gate_active').map((project) => project.name);
+
+  if (gated.length > 0) {
+    return `The project gate is on in ${gated.join(', ')}: new tasks there are refused while a dedicated loop holds it.`;
+  }
+  return projectFilter === 'all'
+    ? 'The project gate is off in every project: open loops do not block new tasks.'
+    : `The project gate is off in ${projectFilter}: open loops do not block new tasks there.`;
 }
 
 export function buildOpenLoopFocusList(loops: VaultOpenLoop[], limit = 3): VaultOpenLoop[] {

@@ -122,7 +122,7 @@ const TAB_META: Record<AppTab, { title: string; description: string }> = {
   },
   loops: {
     title: 'Open loops',
-    description: 'Resolve, snooze, or open unfinished work surfaced from active Vault memory.',
+    description: 'Unfinished work across every project: memories with next steps, and dedicated loops.',
   },
   graph: {
     title: 'Graph',
@@ -407,7 +407,7 @@ function App() {
                   onOpenMemory={openMemoryItem}
                 />
               ) : null}
-              {activeTab === 'loops' ? <LoopsOperationsView onOpenMemory={openMemoryItem} /> : null}
+              {activeTab === 'loops' ? <LoopsOperationsView projects={vaultStatus?.projects || []} onOpenMemory={openMemoryItem} /> : null}
               {activeTab === 'graph' ? <GraphOperationsView vaultStatus={vaultStatus} onOpenMemory={openMemoryItem} /> : null}
               {activeTab === 'recall' ? <RecallOperationsView /> : null}
               {activeTab === 'analytics' ? <AnalyticsOperationsView /> : null}

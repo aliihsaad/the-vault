@@ -31,6 +31,7 @@ import { DayGroupedList } from './DayGroupedList.js';
 import { buildPendingDeleteReviewQuery } from '../agent-review-query.js';
 import {
   buildOpenLoopFocusList,
+  describeLoopSource,
   describeOpenLoopSignals,
   getOpenLoopNextAction,
   getOpenLoopStaleness,
@@ -871,6 +872,7 @@ function OpenLoopRow({
 }) {
   const staleness = getOpenLoopStaleness(loop.daysOpen);
   const nextAction = getOpenLoopNextAction(loop);
+  const source = describeLoopSource(loop);
   const [busyAction, setBusyAction] = useState<'resolve' | 'snooze' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -937,38 +939,41 @@ function OpenLoopRow({
           ) : null}
         </div>
       ) : null}
-      <div className="open-loops-row-actions">
-        <button
-          type="button"
-          className="open-loops-row-action open-loops-row-action-resolve"
-          title="Close this loop with outcome: fixed"
-          onClick={() => void handleResolve()}
-          disabled={busyAction !== null}
-        >
-          <CheckCircle2 size={12} />
-          <span>{busyAction === 'resolve' ? 'Resolving' : 'Resolve fixed'}</span>
-        </button>
-        <button
-          type="button"
-          className="open-loops-row-action"
-          onClick={() => void handleSnooze()}
-          disabled={busyAction !== null}
-        >
-          <Clock3 size={12} />
-          <span>{busyAction === 'snooze' ? 'Snoozing' : 'Snooze 1d'}</span>
-        </button>
-        {onOpenMemory ? (
+      {source.note ? <div className="open-loops-row-meta">{source.note}</div> : null}
+      {source.closesInOneClick ? (
+        <div className="open-loops-row-actions">
+          <button
+            type="button"
+            className="open-loops-row-action open-loops-row-action-resolve"
+            title="Close this loop with outcome: fixed"
+            onClick={() => void handleResolve()}
+            disabled={busyAction !== null}
+          >
+            <CheckCircle2 size={12} />
+            <span>{busyAction === 'resolve' ? 'Resolving' : 'Resolve fixed'}</span>
+          </button>
           <button
             type="button"
             className="open-loops-row-action"
-            onClick={() => onOpenMemory(loop.itemUid)}
+            onClick={() => void handleSnooze()}
             disabled={busyAction !== null}
           >
-            <ExternalLink size={12} />
-            <span>Open</span>
+            <Clock3 size={12} />
+            <span>{busyAction === 'snooze' ? 'Snoozing' : 'Snooze 1d'}</span>
           </button>
-        ) : null}
-      </div>
+          {onOpenMemory ? (
+            <button
+              type="button"
+              className="open-loops-row-action"
+              onClick={() => onOpenMemory(loop.itemUid)}
+              disabled={busyAction !== null}
+            >
+              <ExternalLink size={12} />
+              <span>Open</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {error ? <div className="open-loops-row-error">{error}</div> : null}
     </li>
   );

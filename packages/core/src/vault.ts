@@ -31,6 +31,8 @@ import {
   resumeDependencySnooze,
   transitionOpenLoop,
 } from './services/open-loop.service.js';
+import { countOpenLoops, listOpenLoops, rankOpenLoops } from './services/open-loop-reader.service.js';
+import { closestProjectNames, requireProjectRow } from './services/project-lookup.service.js';
 import { decideLoopSnooze, requestLoopSnooze } from './services/loop-snooze.service.js';
 import { evaluateProjectGate } from './services/project-gate.service.js';
 import { transitionProjectLifecycle } from './services/project-lifecycle.service.js';
@@ -65,9 +67,6 @@ import {
   markMemoryStale,
   markMemoryPendingDelete,
   confirmMemoryDelete,
-  getOpenLoops,
-  listOpenLoops,
-  countOpenLoops,
   resolveLoop,
   resolveLoopBatch,
 } from './services/retrieve.service.js';
@@ -108,6 +107,7 @@ import {
   listProjects,
   createProject,
   getProject,
+  requireProject,
   getProjectsMomentum,
   updateProjectDescription,
   listProjectRelationships,
@@ -481,7 +481,7 @@ export class Vault {
    */
   findMemory(query: FindMemoryQuery): MemoryItem[] {
     this.ensureInitialized();
-    return findMemory(this.db, query);
+    return findMemory(this.db, this.inKnownProject(query));
   }
 
   /**
@@ -504,16 +504,17 @@ export class Vault {
   getLatest(project?: string, limit?: number, options?: RetrievalActivityOptions): MemoryItem[] {
     this.ensureInitialized();
     const startTime = Date.now();
-    const results = getLatest(this.db, project, limit);
+    const projectName = this.knownProjectName(project);
+    const results = getLatest(this.db, projectName, limit);
     if (options?.logActivity) {
       logActivity(this.db, this.logsPath, {
         sourceClient: options.sourceClient ?? 'system',
-        project,
+        project: projectName,
         actionType: 'recall',
         status: 'success',
         latencyMs: Date.now() - startTime,
-        message: project
-          ? `Retrieved ${results.length} latest memory item(s) for ${project}`
+        message: projectName
+          ? `Retrieved ${results.length} latest memory item(s) for ${projectName}`
           : `Retrieved ${results.length} latest memory item(s)`,
         metadata: {
           recallKind: 'latest',
@@ -607,32 +608,25 @@ export class Vault {
     return confirmMemoryDelete(this.db, this.vaultRoot, this.logsPath, itemUid);
   }
 
-  /**
-   * Surface unfinished work as an "open loops" list with derived priority
-   * buckets. Pure read; uses the deterministic scoring formula in
-   * retrieve.service.ts (no stored bucket). Excludes snoozed items.
-   */
+  /** Open loops of both kinds, most urgent first. Leaves out snoozed ones. */
   getOpenLoops(project?: string): OpenLoop[] {
     this.ensureInitialized();
-    return getOpenLoops(this.db, project);
+    return rankOpenLoops(this.db, this.knownProjectName(project)).loops;
   }
 
   /**
-   * Exhaustive, paginated list of active memories with explicit non-empty
-   * next steps. Unlike getOpenLoops(), this is not pressure-ranked and does
-   * not include debugging rows without next steps.
+   * Every open loop of both kinds, oldest change first, in pages. Snoozed
+   * ones are counted and left out unless asked for.
    */
   listOpenLoops(input?: ListOpenLoopsInput): ListOpenLoopsResult {
     this.ensureInitialized();
-    return listOpenLoops(this.db, input);
+    return listOpenLoops(this.db, this.inKnownProject(input ?? {}));
   }
 
-  /**
-   * Count active explicit open loops using the same predicate as listOpenLoops.
-   */
+  /** Counts exactly what listOpenLoops lists. */
   countOpenLoops(input?: CountOpenLoopsInput): CountOpenLoopsResult {
     this.ensureInitialized();
-    return countOpenLoops(this.db, input);
+    return countOpenLoops(this.db, this.inKnownProject(input ?? {}));
   }
 
   /**
@@ -676,7 +670,7 @@ export class Vault {
    */
   suggestSavePath(project: string, memoryType: string, title: string): string {
     this.ensureInitialized();
-    return generateVaultPath(this.vaultRoot, project, memoryType, title);
+    return generateVaultPath(this.vaultRoot, requireProjectRow(this.db, project).name, memoryType, title);
   }
 
   // =========================================================================
@@ -1242,6 +1236,18 @@ export class Vault {
     return getProject(this.db, name);
   }
 
+  /** The project a caller asked for. An unknown one is an error with the closest names. */
+  requireProject(name: string): Project {
+    this.ensureInitialized();
+    return requireProject(this.db, name);
+  }
+
+  /** Projects a caller may have meant by a name that doesn't exist. */
+  closestProjectNames(name: string): string[] {
+    this.ensureInitialized();
+    return closestProjectNames(this.db, name);
+  }
+
   /**
    * Update a project's description. Slug-matched.
    */
@@ -1314,7 +1320,7 @@ export class Vault {
    */
   listProjectProposals(query?: FindProjectProposalsQuery): ProjectProposal[] {
     this.ensureInitialized();
-    return listProjectProposals(this.db, query ?? {});
+    return listProjectProposals(this.db, this.inKnownProject(query ?? {}));
   }
 
   /**
@@ -1360,7 +1366,7 @@ export class Vault {
    */
   findTasks(query: FindTaskQuery): VaultTask[] {
     this.ensureInitialized();
-    return findTasksService(this.db, query);
+    return findTasksService(this.db, this.inKnownProject(query));
   }
 
   /**
@@ -1527,9 +1533,11 @@ export class Vault {
   ): ProjectBriefing {
     this.ensureInitialized();
     const startTime = Date.now();
-    const briefing = buildProjectBriefingService(this.db, project, keywords, limit);
+    const { name } = requireProjectRow(this.db, project);
+    const briefing = buildProjectBriefingService(this.db, name, keywords, limit);
     if (options?.logActivity) {
       const itemUids = [
+        ...briefing.keyKnowledge,
         ...briefing.promotedDecisions,
         ...briefing.activePlans,
         ...briefing.recentSummaries,
@@ -1550,6 +1558,7 @@ export class Vault {
           keywords: keywords ?? [],
           requestedLimit: limit ?? 5,
           resultCount: new Set(itemUids).size,
+          keyKnowledgeCount: briefing.keyKnowledge.length,
           promotedDecisionCount: briefing.promotedDecisions.length,
           activePlanCount: briefing.activePlans.length,
           recentSummaryCount: briefing.recentSummaries.length,
@@ -1565,7 +1574,7 @@ export class Vault {
 
   requestClusterSummary(itemUids: string[], queryContext?: string, project?: string): VaultTask | null {
     this.ensureInitialized();
-    return requestClusterSummaryService(this.db, this.logsPath, itemUids, queryContext, project);
+    return requestClusterSummaryService(this.db, this.logsPath, itemUids, queryContext, this.knownProjectName(project));
   }
 
   // =========================================================================
@@ -1655,6 +1664,15 @@ export class Vault {
         'Vault not initialized. Call vault.initialize() first.',
       );
     }
+  }
+
+  /** The stored name of a project a caller asked for. An unknown one is an error. */
+  private knownProjectName(project: string | undefined): string | undefined {
+    return project ? requireProjectRow(this.db, project).name : undefined;
+  }
+
+  private inKnownProject<Query extends { project?: string }>(query: Query): Query {
+    return query.project ? { ...query, project: this.knownProjectName(query.project) } : query;
   }
 
   private markGraphifyStaleAfterMemoryChange(

@@ -288,6 +288,7 @@ function makeFakeVault(): FakeGraphifyMcpVault {
     recordGraphifyToolActivity(input: GraphifyMcpActivityInput): void {
       this.activity.push(input);
     },
+    requireProject: (name: string) => ({ name }),
     getGraphifyRuntimeConfig: () => ({
       runtimeMode: 'managed',
       managedRuntimePath: 'C:/Vault/extensions/graphify/runtime',

@@ -10,9 +10,12 @@ import { z } from 'zod';
 import { Vault, TaskExecutor, createProviderClient, FailoverEnrichmentClient, isProviderConfigUsable, getEnrichmentModelKey, portableDecrypt, slugify, MEMORY_TYPES, ROUTINE_TYPES, STATUS_INPUT_VALUES, PRIORITY_VALUES, SOURCE_APPS, TASK_TYPES, TASK_STATUSES, TASK_PRIORITIES, PROPOSAL_STATUSES, PROPOSAL_TYPES, PROJECT_LINK_TYPES, OUTCOME_VALUES, MEMORY_CONTENT_MAX_CHARS, type AiProviderChain, type AiProviderConfig, type AiProviderId, type EnrichmentClient } from '@the-vault/core';
 import { registerGraphifyMcpTools } from './graphify-tools.js';
 import { registerOpenLoopsV2McpTools } from './open-loops-v2-tools.js';
+import { closingStepsFrom, describeSavedLoop, howToCloseDedicatedLoop, loopIdentity, recallScope } from './loop-replies.js';
 import { requireTypedProjectForAgentWrite } from './project-admission.js';
+import { registerStrictly } from './register-tool.js';
 import { detectSourceApp } from './source-app.js';
-import { logProcessExit, logToStderr, runBeforeEveryTool } from './startup.js';
+import { logProcessExit, logToStderr } from './startup.js';
+import { toolError } from './tool-errors.js';
 
 logProcessExit(process, logToStderr);
 
@@ -155,14 +158,17 @@ const server = new McpServer({
   name: 'vault-memory',
   version: '0.7.0',
 });
-runBeforeEveryTool(server, openVault);
+registerStrictly(server, openVault);
+
+const CREATED_FROM = 'Only include items created from this date (2026-12-31, local time) or timestamp on';
+const CREATED_TO = 'Only include items created up to and including this date (2026-12-31, local time) or timestamp';
 
 // ============================================================================
 // Tool: vault_save_memory
 // ============================================================================
 server.tool(
   'vault_save_memory',
-  'Save a structured memory item to an existing typed Vault project. If the project does not exist, call vault_create_project first and explicitly choose work_project or brain_context.',
+  'Save a structured memory item to an existing, classified Vault project. If the project does not exist, ask the user, then call vault_create_project. The reply says when the memory now counts as an open loop.',
   {
     title: z.string().describe('Human-readable title for the memory item'),
     project: z.string().describe('Project name this memory belongs to (always honoured; project_suggestion flags related files that point elsewhere)'),
@@ -173,17 +179,17 @@ server.tool(
     keywords: z.array(z.string()).optional().describe('3-8 search-friendly terms'),
     tags: z.array(z.string()).optional().describe('Classification labels'),
     routine_type: z.enum(ROUTINE_TYPES).optional().describe('Type of work: debugging, planning, implementation, etc.'),
-    status: z.enum(STATUS_INPUT_VALUES).optional().describe('Lifecycle state (default: active). "promoted" saves an active memory with the promoted flag set; use it only when the user asked for that'),
+    status: z.enum(STATUS_INPUT_VALUES).optional().describe('Lifecycle state (default: active). Save finished debugging work as "resolved", or it counts as an open loop. "promoted" saves an active memory with the promoted flag set; use it only when the user asked for that'),
     priority: z.enum(PRIORITY_VALUES).optional().describe('Importance level (default: normal)'),
     source_app: z.enum(SOURCE_APPS).optional().describe('Which client created this (auto-detected if omitted)'),
-    source_session_id: z.string().optional().describe('Originating session ID'),
-    next_steps: z.array(z.string()).optional().describe('Outstanding follow-up actions'),
+    source_session_id: z.string().optional().describe('ID of the client session this comes from (CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID). Leave it out when there is none; never invent one'),
+    next_steps: z.array(z.string()).optional().describe('Outstanding follow-up actions. They make this memory an open loop until it is closed with vault_resolve_loop'),
     related_item_ids: z.array(z.string()).optional().describe('UIDs of related memory items'),
     related_files: z.array(z.string()).optional().describe('File paths related to this memory'),
   },
   async (args) => {
     try {
-      requireTypedProjectForAgentWrite(vault, args.project);
+      const project = requireTypedProjectForAgentWrite(vault, args.project);
       const clientName = server.server.getClientVersion()?.name;
 
       const result = vault.saveMemory({
@@ -218,15 +224,14 @@ server.tool(
             mcp_client: clientName ?? null,
             vault_path: result.vaultPath,
             message: result.message,
+            open_loop: result.openLoop,
+            ...(result.openLoop ? { open_loop_note: describeSavedLoop(result.openLoop, project) } : {}),
             ...(result.projectSuggestion ? { project_suggestion: result.projectSuggestion } : {}),
           }, null, 2),
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -247,7 +252,10 @@ server.tool(
     priority: z.enum(PRIORITY_VALUES).optional().describe('Filter by priority'),
     promoted: z.boolean().optional().describe('Filter by the promoted flag'),
     source_app: z.enum(SOURCE_APPS).optional().describe('Filter by source app'),
+    created_from: z.string().optional().describe(CREATED_FROM),
+    created_to: z.string().optional().describe(CREATED_TO),
     limit: z.number().optional().describe('Max results (default: 20)'),
+    offset: z.number().int().min(0).optional().describe('How many matches to skip (default: 0)'),
   },
   async (args) => {
     try {
@@ -261,7 +269,10 @@ server.tool(
         priority: args.priority,
         promoted: args.promoted,
         sourceApp: args.source_app,
+        dateFrom: args.created_from,
+        dateTo: args.created_to,
         limit: args.limit,
+        offset: args.offset,
       });
 
       return {
@@ -286,10 +297,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -299,7 +307,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_recall_context',
-  'Smart recall: retrieve the most relevant memory for a given context. Returns a ranked memory pack with summaries, decisions, plans, and other items. When scoped to a project with a query, cross_project_matches lists up to 3 strong matches from other projects. Use this at session start or when you need continuity.',
+  'Smart recall: retrieve the most relevant memory for a given context. Returns a ranked memory pack with summaries, decisions, plans, and other items. When scoped to a project with a query, cross_project_matches lists up to 3 strong matches from other projects. open_loops holds the most urgent open loops of both kinds. Use this at session start or when you need continuity.',
   {
     project: z.string().optional().describe('Project to search within'),
     subject: z.string().optional().describe('Subject to match against'),
@@ -326,7 +334,7 @@ server.tool(
             total_candidates: pack.totalCandidates,
             top_score: pack.topScore,
             context_summary: pack.contextSummary ?? null,
-            open_loops_note: 'Ranked/non-exhaustive: vault_recall_context.open_loops is capped and pressure-ranked. Use vault_list_open_loops or vault_count_open_loops for exhaustive loop audits.',
+            ...recallScope(pack),
             top_matches: pack.topMatches.map((match) => ({
               ...briefItem(match.item),
               score: match.score,
@@ -343,10 +351,11 @@ server.tool(
             decisions: pack.decisions.map(briefItem),
             plans: pack.plans.map(briefItem),
             other: pack.other.map(briefItem),
-            open_loops: (pack.openLoops || []).map((loop) => ({
+            open_loops: pack.openLoops.map((loop) => ({
               uid: loop.itemUid,
               title: loop.title,
               project: loop.project,
+              ...loopIdentity(loop),
               next_steps: loop.nextSteps,
               last_updated: loop.lastUpdated,
               days_open: loop.daysOpen,
@@ -357,10 +366,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -391,10 +397,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -414,12 +417,7 @@ server.tool(
         logActivity: true,
         sourceClient: 'mcp',
       });
-      if (!detail) {
-        return {
-          content: [{ type: 'text' as const, text: `Memory item not found: ${args.item_uid}` }],
-          isError: true,
-        };
-      }
+      if (!detail) return memoryNotFound(args.item_uid);
       return {
         content: [{
           type: 'text' as const,
@@ -427,10 +425,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -440,7 +435,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_update_memory',
-  'Update metadata of an existing memory item.',
+  'Update metadata of an existing memory item, or snooze its open loop. The full text of a memory cannot be changed here.',
   {
     item_uid: z.string().describe('The unique ID of the memory item to update'),
     title: z.string().optional().describe('New title'),
@@ -452,6 +447,7 @@ server.tool(
     tags: z.array(z.string()).optional().describe('New tags'),
     keywords: z.array(z.string()).optional().describe('New keywords'),
     next_steps: z.array(z.string()).optional().describe('New next steps'),
+    snoozed_until: z.string().nullable().optional().describe('Hide this open loop until a date (2026-12-31, local time) or a timestamp in the future. null ends the snooze'),
   },
   async (args) => {
     try {
@@ -465,13 +461,9 @@ server.tool(
         tags: args.tags,
         keywords: args.keywords,
         nextSteps: args.next_steps,
+        snoozedUntil: args.snoozed_until,
       });
-      if (!updated) {
-        return {
-          content: [{ type: 'text' as const, text: `Memory item not found: ${args.item_uid}` }],
-          isError: true,
-        };
-      }
+      if (!updated) return memoryNotFound(args.item_uid);
       return {
         content: [{
           type: 'text' as const,
@@ -480,15 +472,13 @@ server.tool(
             item_uid: updated.itemUid,
             status: updated.status,
             promoted: updated.promoted,
+            snoozed_until: updated.snoozedUntil,
             message: `Updated: ${updated.title}`,
           }, null, 2),
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -505,12 +495,7 @@ server.tool(
   async (args) => {
     try {
       const promoted = vault.promoteMemory(args.item_uid);
-      if (!promoted) {
-        return {
-          content: [{ type: 'text' as const, text: `Memory item not found: ${args.item_uid}` }],
-          isError: true,
-        };
-      }
+      if (!promoted) return memoryNotFound(args.item_uid);
       return {
         content: [{
           type: 'text' as const,
@@ -524,10 +509,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -544,12 +526,7 @@ server.tool(
   async (args) => {
     try {
       const archived = vault.archiveMemory(args.item_uid);
-      if (!archived) {
-        return {
-          content: [{ type: 'text' as const, text: `Memory item not found: ${args.item_uid}` }],
-          isError: true,
-        };
-      }
+      if (!archived) return memoryNotFound(args.item_uid);
       return {
         content: [{
           type: 'text' as const,
@@ -557,10 +534,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -570,13 +544,14 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_list_open_loops',
-  'Legacy compatibility read from memory_items: exhaustively list active memories with explicit non-empty next steps. Use vault_list_dedicated_open_loops for Open-Loops v2 rows.',
+  'List every open loop, of both kinds: memories with next steps or unfinished debugging work, and dedicated loops. Each entry says which tool closes it. Snoozed loops are counted but left out unless include_snoozed is set.',
   {
     project: z.string().optional().describe('Filter by project'),
     tags: z.array(z.string()).optional().describe('Require all listed tags, case-insensitive'),
     priority: z.enum(PRIORITY_VALUES).optional().describe('Filter by priority'),
-    created_from: z.string().optional().describe('Only include items created at or after this ISO timestamp'),
-    created_to: z.string().optional().describe('Only include items created at or before this ISO timestamp'),
+    created_from: z.string().optional().describe(CREATED_FROM),
+    created_to: z.string().optional().describe(CREATED_TO),
+    include_snoozed: z.boolean().optional().describe('Also list snoozed loops (default: false)'),
     limit: z.number().int().min(1).max(1000).optional().describe('Max results (default: 50, max: 1000)'),
     offset: z.number().int().min(0).optional().describe('Pagination offset (default: 0)'),
   },
@@ -588,6 +563,7 @@ server.tool(
         priority: args.priority,
         createdFrom: args.created_from,
         createdTo: args.created_to,
+        includeSnoozed: args.include_snoozed,
         limit: args.limit,
         offset: args.offset,
       });
@@ -598,12 +574,14 @@ server.tool(
           text: JSON.stringify({
             source: result.source,
             total: result.total,
+            snoozed: result.snoozed,
             limit: result.limit,
             offset: result.offset,
             has_more: result.hasMore,
             generated_at: result.generatedAt,
             items: result.items.map((item) => ({
               item_uid: item.itemUid,
+              ...loopIdentity(item),
               title: item.title,
               project: item.project,
               memory_type: item.memoryType,
@@ -619,10 +597,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -632,13 +607,14 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_count_open_loops',
-  'Legacy compatibility count from memory_items using the same predicate as vault_list_open_loops. Use vault_count_dedicated_open_loops for Open-Loops v2 rows.',
+  'Count every open loop, of both kinds, exactly as vault_list_open_loops lists them. Also says how many are snoozed.',
   {
     project: z.string().optional().describe('Filter by project'),
     tags: z.array(z.string()).optional().describe('Require all listed tags, case-insensitive'),
     priority: z.enum(PRIORITY_VALUES).optional().describe('Filter by priority'),
-    created_from: z.string().optional().describe('Only include items created at or after this ISO timestamp'),
-    created_to: z.string().optional().describe('Only include items created at or before this ISO timestamp'),
+    created_from: z.string().optional().describe(CREATED_FROM),
+    created_to: z.string().optional().describe(CREATED_TO),
+    include_snoozed: z.boolean().optional().describe('Also count snoozed loops in the totals (default: false)'),
     by_project: z.boolean().optional().describe('Include counts grouped by project'),
   },
   async (args) => {
@@ -649,6 +625,7 @@ server.tool(
         priority: args.priority,
         createdFrom: args.created_from,
         createdTo: args.created_to,
+        includeSnoozed: args.include_snoozed,
         byProject: args.by_project,
       });
 
@@ -658,16 +635,15 @@ server.tool(
           text: JSON.stringify({
             source: result.source,
             total: result.total,
+            snoozed: result.snoozed,
+            by_kind: result.byKind,
             by_project: result.byProject,
             generated_at: result.generatedAt,
           }, null, 2),
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -677,7 +653,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_resolve_loop_batch',
-  'Legacy compatibility batch write on memory_items-derived loops. Partial success is allowed; it never mutates dedicated Open-Loops v2 rows.',
+  'Close several memory loops at once, after the user confirmed them. Those that cannot be closed are listed with the reason. Dedicated loops are refused with the steps that close them.',
   {
     items: z.array(z.object({
       item_uid: z.string().min(1).max(200).describe('Memory item UID to resolve'),
@@ -706,16 +682,14 @@ server.tool(
               item_uid: failure.itemUid,
               reason: failure.reason,
               message: failure.message,
+              ...(failure.closure ? howToCloseDedicatedLoop(failure.closure) : {}),
             })),
             generated_at: result.generatedAt,
           }, null, 2),
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -728,7 +702,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_resolve_loop',
-  'Legacy compatibility write on a memory_items-derived loop. Sets the memory status/outcome; it never creates or mutates a dedicated Open-Loops v2 row. Use vault_resolve_open_loop for dedicated loops.',
+  'Close a memory loop after the user confirmed it is done: sets the status to resolved and records the outcome. A dedicated loop (vl_...) is refused with the steps that close it.',
   {
     item_uid: z.string().describe('The unique ID of the memory item to resolve'),
     outcome: z.enum(OUTCOME_VALUES).describe('Resolution outcome: fixed, wont_fix, obsolete, or duplicate'),
@@ -741,12 +715,7 @@ server.tool(
         outcome: args.outcome,
         resolutionNote: args.resolution_note,
       });
-      if (!resolved) {
-        return {
-          content: [{ type: 'text' as const, text: `Memory item not found: ${args.item_uid}` }],
-          isError: true,
-        };
-      }
+      if (!resolved) return memoryNotFound(args.item_uid);
       return {
         content: [{
           type: 'text' as const,
@@ -761,10 +730,8 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      const steps = closingStepsFrom(error);
+      return toolError(steps ?? error);
     }
   },
 );
@@ -790,10 +757,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -803,7 +767,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_list_projects',
-  'List all known Vault projects with slug, description, and memory count. Call this BEFORE creating a memory under a new project name to verify the canonical name and avoid casing/slug drift (e.g. "Whisphry" vs "whisphry").',
+  'List all known Vault projects with slug, description, type, version, ID, gate state and memory count. Call this BEFORE creating a memory under a new project name to verify the canonical name and avoid casing/slug drift (e.g. "Whisphry" vs "whisphry").',
   {},
   async () => {
     try {
@@ -817,6 +781,11 @@ server.tool(
               name: p.name,
               slug: slugify(p.name),
               description: p.description,
+              project_uid: p.projectUid,
+              project_type: p.projectType,
+              lifecycle_state: p.lifecycleState,
+              gate_active: p.lifecycleState === 'gate_active',
+              version: p.version,
               memory_count: p.memoryCount ?? 0,
               relationships: (p.relationships ?? []).map((r) => ({
                 id: r.id,
@@ -835,10 +804,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -891,10 +857,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -932,10 +895,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -987,10 +947,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1020,10 +977,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1052,10 +1006,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1079,10 +1030,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1106,10 +1054,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1133,10 +1078,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1146,7 +1088,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_get_project_briefing',
-  'Get a curated briefing for a project: promoted decisions, active plans, recent summaries, and proactive context. Ideal for session start.',
+  'Get a curated briefing for a project: key knowledge (promoted and canonical memories, and for a brain its other memories too), promoted decisions, active plans, recent summaries and handoffs, and proactive context. totals says how many each section holds in all. Ideal for session start.',
   {
     project: z.string().describe('Project name'),
     keywords: z.array(z.string()).optional().describe('Session keywords for proactive context surfacing'),
@@ -1164,20 +1106,26 @@ server.tool(
           type: 'text' as const,
           text: JSON.stringify({
             project: briefing.project,
+            key_knowledge: briefing.keyKnowledge.map(briefItem),
             promoted_decisions: briefing.promotedDecisions.map(briefItem),
             active_plans: briefing.activePlans.map(briefItem),
             recent_summaries: briefing.recentSummaries.map(briefItem),
             recent_handoffs: briefing.recentHandoffs.map(briefItem),
             promoted_items: briefing.promotedItems.map(briefItem),
             proactive_context: briefing.proactiveContext.map(briefItem),
+            totals: {
+              key_knowledge: briefing.totals.keyKnowledge,
+              promoted_decisions: briefing.totals.promotedDecisions,
+              active_plans: briefing.totals.activePlans,
+              recent_summaries: briefing.totals.recentSummaries,
+              recent_handoffs: briefing.totals.recentHandoffs,
+              promoted_items: briefing.totals.promotedItems,
+            },
           }, null, 2),
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1214,10 +1162,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1252,10 +1197,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1292,10 +1234,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1339,10 +1278,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1390,10 +1326,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1425,10 +1358,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1458,10 +1388,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      return {
-        content: [{ type: 'text' as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
+      return toolError(error);
     }
   },
 );
@@ -1472,6 +1399,12 @@ registerGraphifyMcpTools(server, vault);
 // ============================================================================
 // Helpers
 // ============================================================================
+function memoryNotFound(itemUid: string) {
+  return toolError(vault.getDedicatedOpenLoop(itemUid)
+    ? `${itemUid} is a dedicated loop, not a memory. Read it with vault_get_open_loop, snooze it with vault_request_loop_snooze, and close it with vault_resolve_open_loop.`
+    : `Memory item not found: ${itemUid}`);
+}
+
 function briefItem(item: { itemUid: string; title: string; project: string; memoryType: string; subject: string; summary: string; status: string; priority: string; promoted: boolean; tags: string[]; createdAt: string }) {
   return {
     item_uid: item.itemUid,

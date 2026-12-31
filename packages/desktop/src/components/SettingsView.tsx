@@ -22,6 +22,8 @@ import {
 import { ConnectPanel } from './ConnectPanel.js';
 import { buildGraphifySettingsViewModel } from '../graphify-view-model.js';
 import { formatProjectNames, parseProjectNames } from '../project-names.js';
+import { PROMPT_SNIPPETS, SKILL_ENTRIES } from '../setup-prompts.js';
+import type { SkillEntry } from '../setup-prompts.js';
 import { resolveAiProviderSettings } from '@the-vault/core/provider-resolution';
 import type {
   GraphifyInstallPlan,
@@ -75,15 +77,6 @@ const DEFAULT_AGENT_DUTIES: AgentDutiesState = {
   staleActiveToStaleDays: 30,
   staleStaleToArchivedDays: 30,
   staleArchivedToPendingDeleteDays: 60,
-};
-
-type SkillEntry = {
-  id: string;
-  title: string;
-  path: string;
-  summary: string;
-  snippet: string;
-  assistantPrompt: string;
 };
 
 type RoutingPresetId = 'cost_saver' | 'balanced' | 'high_reasoning';
@@ -227,147 +220,6 @@ const SETTINGS_TABS: Array<{
   { id: 'skills', label: 'Install guides', description: 'Copy or download the full client guidance files', group: 'Reference', icon: BookCopy },
   { id: 'prompts', label: 'Prompt library', description: 'Reusable recall, save, and setup prompts', group: 'Reference', icon: ScrollText },
 ];
-
-const SKILL_ENTRIES: SkillEntry[] = [
-  {
-    id: 'codex-skill',
-    title: 'Codex skill',
-    path: 'skills/codex-vault-skill.md',
-    summary: 'Install this when Codex should recall prior work, bootstrap Codex-brain if needed, and save structured handoffs consistently.',
-    snippet: [
-      'Best practice:',
-      '- Install the full Markdown file, not just the short notes.',
-      '- Keep it close to Codex project instructions or workspace guidance.',
-      '- Use it with Vault MCP tools so Codex can recall and save directly.',
-      '- Let Codex verify Codex-brain with vault_list_projects before it saves durable assistant lessons.',
-      '- Use Vault Collab MCP tools only when the optional live inbox server is attached.',
-    ].join('\n'),
-    assistantPrompt: [
-      'Use the file skills/codex-vault-skill.md as the operating guide for Codex.',
-      'Tell me where Codex project instructions should store it, how to reference it, how to bootstrap Codex-brain if missing, and how to verify Vault recall/save plus Vault Collab MCP behavior after installation.',
-    ].join('\n'),
-  },
-  {
-    id: 'claude-skill',
-    title: 'Claude skill',
-    path: 'skills/claude-vault-skill.md',
-    summary: 'Install this when Claude should recall continuity, bootstrap claude-code-brain or claude-desktop-brain, and save higher-signal decisions.',
-    snippet: [
-      'Best practice:',
-      '- Install the full Markdown file into Claude instructions or project guidance.',
-      '- Keep the file path stable so later setup prompts can reference it directly.',
-      '- Use it alongside the Vault MCP server config, not instead of it.',
-      '- Let Claude verify claude-code-brain or claude-desktop-brain with vault_list_projects before it saves durable operating lessons.',
-      '- Use Vault Collab MCP tools only when the optional live inbox server is attached.',
-    ].join('\n'),
-    assistantPrompt: [
-      'Use the file skills/claude-vault-skill.md as the operating guide for Claude.',
-      'Tell me where Claude instructions should store it, how to connect Vault MCP beside it, how to bootstrap claude-code-brain or claude-desktop-brain if missing, and how to verify recall/save plus Vault Collab MCP flows afterwards.',
-    ].join('\n'),
-  },
-  {
-    id: 'codex-collab-skill',
-    title: 'Codex Collab skill',
-    path: 'skills/codex-vault-collab-skill.md',
-    summary: 'Install this when Codex joins the Vault Collab coordination layer — registering sessions, draining attention, and claiming/updating/resolving handoffs. Separate from the memory skill.',
-    snippet: [
-      'Best practice:',
-      '- Install alongside the Codex memory skill, not instead of it.',
-      '- Only needed when the optional Vault Collab MCP server is attached.',
-      '- Have Codex read vault_collab_get_agent_guide as the authoritative live loop.',
-      '- Keep session tokens private; never claim work owned by another active session.',
-    ].join('\n'),
-    assistantPrompt: [
-      'Use the file skills/codex-vault-collab-skill.md as the Vault Collab operating guide for Codex.',
-      'Tell me how Codex should register a session, drain attention, claim and update handoffs, and resolve only after verification.',
-    ].join('\n'),
-  },
-  {
-    id: 'claude-collab-skill',
-    title: 'Claude Collab skill',
-    path: 'skills/claude-vault-collab-skill.md',
-    summary: 'Install this when Claude joins the Vault Collab coordination layer — registering sessions, draining attention, and claiming/updating/resolving handoffs. Separate from the memory skill.',
-    snippet: [
-      'Best practice:',
-      '- Install alongside the Claude memory skill, not instead of it.',
-      '- Only needed when the optional Vault Collab MCP server is attached.',
-      '- Have Claude read vault_collab_get_agent_guide as the authoritative live loop.',
-      '- Keep session tokens private; never claim work owned by another active session.',
-    ].join('\n'),
-    assistantPrompt: [
-      'Use the file skills/claude-vault-collab-skill.md as the Vault Collab operating guide for Claude.',
-      'Tell me how Claude should register a session, drain attention, claim and update handoffs, and resolve only after verification.',
-    ].join('\n'),
-  },
-];
-
-const PROMPT_SNIPPETS = [
-  {
-    id: 'recall-prompt',
-    title: 'Session-start recall',
-    description: 'Use this before continuing prior project work or debugging an existing feature.',
-    snippet: JSON.stringify(
-      {
-        tool: 'vault_recall_context',
-        args: {
-          project: 'the-vault',
-          keywords: ['desktop', 'electron', 'settings'],
-          query_text: 'Recall prior desktop settings work, MCP integration notes, and recent UI fixes.',
-        },
-      },
-      null,
-      2,
-    ),
-  },
-  {
-    id: 'save-prompt',
-    title: 'Implementation save',
-    description: 'Use this after a substantial fix, decision, or handoff worth preserving.',
-    snippet: JSON.stringify(
-      {
-        tool: 'vault_save_memory',
-        args: {
-          title: 'Desktop settings UI update',
-          project: 'the-vault',
-          memory_type: 'session',
-          subject: 'Desktop MCP and prompt settings UI',
-          summary: 'Added MCP connection snippets, skill references, and reusable prompt templates to the desktop settings screen.',
-          keywords: ['desktop', 'settings', 'mcp', 'skills', 'prompts'],
-          tags: ['ui', 'desktop', 'implementation'],
-          routine_type: 'implementation',
-          source_app: 'codex',
-          related_files: ['packages/desktop/src/components/SettingsView.tsx', 'packages/desktop/src/app.css'],
-          next_steps: ['Validate the renderer on Windows and confirm copy-to-clipboard behavior.'],
-        },
-      },
-      null,
-      2,
-    ),
-  },
-  {
-    id: 'protocol-rules',
-    title: 'Protocol reminder',
-    description: 'Short rules pulled from the protocol and skill guidance.',
-    snippet: [
-      'Recall before continuing prior project work.',
-      'Save only significant outcomes, decisions, handoffs, or reusable summaries.',
-      'Keep the subject specific and the next_steps explicit.',
-      'Use real file names, function names, and module names in keywords.',
-    ].join('\n'),
-  },
-  {
-    id: 'brain-collab-prompt',
-    title: 'Brain + Collab setup',
-    description: 'Use this after MCP is connected so the client creates its brain and registers with the live inbox.',
-    snippet: [
-      'Use the installed Vault guide as your operating protocol.',
-      'First run vault_list_projects. If your client brain is missing, create one bootstrap brain memory: Codex-brain for Codex, claude-code-brain for Claude Code, or claude-desktop-brain for Claude Desktop.',
-      'Recall your brain for durable operating lessons, then recall the current project for task context.',
-      'If Vault Collab MCP tools are attached, ask once whether to use it for this session. Shortcut: /vault-collab means opt in, register with vault_collab_register_session, show current state, and list available work with vault_collab_list_inbox.',
-      'Call vault_collab_claim_handoff only after user approval or when the session is clearly idle.',
-    ].join('\n'),
-  },
-] as const;
 
 function WorkflowCard({
   title,

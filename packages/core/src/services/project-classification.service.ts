@@ -15,7 +15,9 @@ import {
 } from '../rules/validation.js';
 import { generateProjectEventUid, generateProjectUid } from '../utils/uid.js';
 import { now } from '../utils/datetime.js';
-import { getProject } from './project.service.js';
+import { findProjectRow } from './project-lookup.service.js';
+import { countUnclosedNextSteps } from './open-loop-reader.service.js';
+import { requireProject } from './project.service.js';
 import {
   getAuthorizationPolicy,
   getEvidencePolicy,
@@ -260,7 +262,7 @@ function buildClassificationReport(
   if (!conversion && project.projectType !== 'unclassified') reasonCodes.push('PROJECT_ALREADY_CLASSIFIED');
   if (conversion && project.projectType === 'unclassified') reasonCodes.push('PROJECT_NOT_CLASSIFIED');
   if (conversion && project.projectType === input.targetType) reasonCodes.push('PROJECT_TYPE_UNCHANGED');
-  if (input.targetType === 'brain_context' && countLegacyNextSteps(db, project.name) > 0) {
+  if (input.targetType === 'brain_context' && countUnclosedNextSteps(db, project.name) > 0) {
     reasonCodes.push('BRAIN_CONTEXT_NEXT_STEPS_FORBIDDEN');
   }
   if (conversion && input.targetType === 'brain_context' && report.dedicatedLoopCount > 0) {
@@ -327,14 +329,6 @@ function projectTypeValues(
   };
 }
 
-function requireProject(db: DB, identifier: string): Project {
-  const row = db.select().from(projects)
-    .where(or(eq(projects.name, identifier), eq(projects.projectUid, identifier)))
-    .get();
-  if (!row) throw new OpenLoopServiceError('PROJECT_NOT_FOUND', `Project not found: ${identifier}`);
-  return getProject(db, row.name)!;
-}
-
 function countLegacyCandidates(db: DB, projectName: string): number {
   const row = db.select({ count: sql<number>`count(*)` }).from(memoryItems).where(and(
     eq(memoryItems.project, projectName),
@@ -348,23 +342,15 @@ function countLegacyCandidates(db: DB, projectName: string): number {
   return Number(row?.count || 0);
 }
 
-function countLegacyNextSteps(db: DB, projectName: string): number {
-  const row = db.select({ count: sql<number>`count(*)` }).from(memoryItems).where(and(
-    eq(memoryItems.project, projectName),
-    ne(memoryItems.nextStepsJson, '[]'),
-  )).get();
-  return Number(row?.count || 0);
-}
-
 function assertBrainNextStepsInvariant(
   db: DB,
   targetType: 'work_project' | 'brain_context',
   projectName: string,
 ): void {
-  if (targetType !== 'brain_context' || countLegacyNextSteps(db, projectName) === 0) return;
+  if (targetType !== 'brain_context' || countUnclosedNextSteps(db, projectName) === 0) return;
   throw new OpenLoopServiceError(
     'BRAIN_CONTEXT_NEXT_STEPS_FORBIDDEN',
-    'Brain contexts cannot retain legacy next_steps commitments',
+    'A brain cannot hold open next steps. Close them first.',
   );
 }
 
@@ -440,7 +426,7 @@ function getProjectEventReplay(
     .where(eq(projectEvents.idempotencyKey, input.idempotencyKey)).get();
   if (!row) return null;
   const result = JSON.parse(row.resultJson) as ProjectClassificationResult;
-  const projectMatches = input.project === result.project.projectUid || input.project === result.project.name;
+  const projectMatches = findProjectRow(db, input.project)?.projectUid === result.project.projectUid;
   if (row.eventType !== expectedEventType || !projectMatches || result.requestedType !== input.targetType) {
     throw new OpenLoopServiceError(
       'IDEMPOTENCY_CONFLICT',

@@ -6,6 +6,7 @@
 import Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import * as schema from './schema.js';
+import { CLOSED_STATUS_VALUES } from '../rules/controlled-values.js';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -638,7 +639,12 @@ function migrateDuplicateActiveDuties(raw: Database.Database): void {
 function createOpenLoopsTriggers(raw: Database.Database): void {
   // Deduplicate legacy active duties before the unique index below is created.
   migrateDuplicateActiveDuties(raw);
+  const closedStatuses = CLOSED_STATUS_VALUES.map((status) => `'${status}'`).join(', ');
   raw.exec(`
+    -- Up to v0.7 these also refused next steps that were already closed.
+    DROP TRIGGER IF EXISTS trg_memory_items_brain_next_steps_update;
+    DROP TRIGGER IF EXISTS trg_projects_brain_zero_next_steps;
+
     CREATE TRIGGER IF NOT EXISTS trg_open_loops_work_project_insert
     BEFORE INSERT ON open_loops
     WHEN COALESCE((SELECT project_type FROM projects WHERE project_uid = NEW.project_uid), 'invalid') <> 'work_project'
@@ -681,9 +687,9 @@ function createOpenLoopsTriggers(raw: Database.Database): void {
       SELECT RAISE(ABORT, 'BRAIN_CONTEXT_NEXT_STEPS_FORBIDDEN');
     END;
 
-    CREATE TRIGGER IF NOT EXISTS trg_memory_items_brain_next_steps_update
-    BEFORE UPDATE OF project, next_steps_json ON memory_items
-    WHEN EXISTS (
+    CREATE TRIGGER IF NOT EXISTS trg_memory_items_brain_open_next_steps_update
+    BEFORE UPDATE OF project, next_steps_json, status ON memory_items
+    WHEN NEW.status NOT IN (${closedStatuses}) AND EXISTS (
       SELECT 1 FROM projects WHERE name = NEW.project AND project_type = 'brain_context'
     ) AND trim(COALESCE(NEW.next_steps_json, '[]')) NOT IN ('', '[]', 'null')
     BEGIN
@@ -710,12 +716,13 @@ function createOpenLoopsTriggers(raw: Database.Database): void {
       SELECT RAISE(ABORT, 'BRAIN_CONTEXT_EXECUTABLE_TASK_FORBIDDEN');
     END;
 
-    CREATE TRIGGER IF NOT EXISTS trg_projects_brain_zero_next_steps
+    CREATE TRIGGER IF NOT EXISTS trg_projects_brain_zero_open_next_steps
     BEFORE UPDATE OF project_type ON projects
     WHEN NEW.project_type = 'brain_context'
       AND EXISTS (
         SELECT 1 FROM memory_items
         WHERE project = NEW.name
+          AND status NOT IN (${closedStatuses})
           AND trim(COALESCE(next_steps_json, '[]')) NOT IN ('', '[]', 'null')
       )
     BEGIN

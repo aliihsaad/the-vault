@@ -53,6 +53,13 @@ export const STATUS_VALUES = [
 
 export type StatusValue = (typeof STATUS_VALUES)[number];
 
+/** Next steps on a memory with one of these are history, not open work. */
+export const CLOSED_STATUS_VALUES: readonly StatusValue[] = ['resolved', 'archived', 'pending_delete'];
+
+export function isClosedStatus(status: StatusValue): boolean {
+  return CLOSED_STATUS_VALUES.includes(status);
+}
+
 /** What callers may pass as a status. `promoted` sets the flag and is never stored. */
 export const STATUS_INPUT_VALUES = [...STATUS_VALUES, 'promoted'] as const;
 

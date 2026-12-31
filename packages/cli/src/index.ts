@@ -11,6 +11,11 @@ import { Vault, MEMORY_TYPES, STATUS_VALUES, PRIORITY_VALUES, SOURCE_APPS } from
 const program = new Command();
 const vault = new Vault();
 
+function fail(what: string, error: unknown): never {
+  console.error(chalk.red(what), error instanceof Error ? error.message : error);
+  process.exit(1);
+}
+
 program
   .name('vault')
   .description('Vault CLI — test harness for the AI memory operating system')
@@ -36,8 +41,7 @@ program
 
       vault.close();
     } catch (error) {
-      console.error(chalk.red('✗ Failed to initialize Vault:'), error);
-      process.exit(1);
+      fail('✗ Failed to initialize Vault:', error);
     }
   });
 
@@ -83,8 +87,7 @@ program
 
       vault.close();
     } catch (error) {
-      console.error(chalk.red('✗ Save failed:'), error);
-      process.exit(1);
+      fail('✗ Save failed:', error);
     }
   });
 
@@ -131,8 +134,7 @@ program
 
       vault.close();
     } catch (error) {
-      console.error(chalk.red('✗ Find failed:'), error);
-      process.exit(1);
+      fail('✗ Find failed:', error);
     }
   });
 
@@ -159,6 +161,11 @@ program
         limit: parseInt(opts.limit),
       });
 
+      if (pack.unknownProject) {
+        const { name, closest } = pack.unknownProject;
+        const suggestion = closest.length > 0 ? ` Did you mean ${closest.join(' or ')}?` : '';
+        console.log(chalk.yellow(`There is no project named "${name}".${suggestion}`));
+      }
       console.log(chalk.green(`Recall complete (${pack.totalCandidates} candidates, top score: ${pack.topScore}):\n`));
 
       if (pack.contextSummary) {
@@ -202,8 +209,7 @@ program
 
       vault.close();
     } catch (error) {
-      console.error(chalk.red('✗ Recall failed:'), error);
-      process.exit(1);
+      fail('✗ Recall failed:', error);
     }
   });
 
@@ -247,8 +253,7 @@ program
 
       vault.close();
     } catch (error) {
-      console.error(chalk.red('✗ Status check failed:'), error);
-      process.exit(1);
+      fail('✗ Status check failed:', error);
     }
   });
 

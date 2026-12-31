@@ -158,7 +158,7 @@ describe('open loop tools', () => {
     ]);
   });
 
-  it('uses status active plus parsed non-empty next_steps_json as the explicit open-loop predicate', () => {
+  it('treats active work with next steps, or active debugging, as open', () => {
     const active = saveMemory({
       title: 'Active explicit loop',
       project: 'PredicateProject',
@@ -208,7 +208,7 @@ describe('open loop tools', () => {
       nextSteps: ['Will be blanked'],
     });
     setRawNextSteps(blank.item.itemUid, '   ');
-    saveMemory({
+    const debugging = saveMemory({
       title: 'Debugging without explicit next steps',
       project: 'PredicateProject',
       routineType: 'debugging',
@@ -217,10 +217,11 @@ describe('open loop tools', () => {
 
     const result = vault.listOpenLoops({ project: 'PredicateProject', limit: 20 });
 
-    expect(result.total).toBe(2);
+    expect(result.total).toBe(3);
     expect(result.items.map((item) => item.itemUid)).toEqual([
       active.item.itemUid,
       legacy.item.itemUid,
+      debugging.item.itemUid,
     ]);
     expect(result.items[1].nextSteps).toEqual(['legacy plain text step']);
   });
@@ -414,7 +415,7 @@ describe('open loop tools', () => {
       {
         itemUid: noSteps.item.itemUid,
         reason: 'not_open_loop',
-        message: 'Memory item is not an active explicit open loop.',
+        message: 'This memory is not an open loop. Nothing was changed.',
       },
     ]);
     expect(vault.getMemoryDetail(noSteps.item.itemUid)?.status).toBe('active');
@@ -481,11 +482,10 @@ describe('open loop tools', () => {
 describe('open loop MCP tools registration', () => {
   const source = readFileSync(join(__dirname, '../../mcp-server/src/index.ts'), 'utf8');
 
-  it('registers the exhaustive open-loop tools and recall warning note', () => {
+  it('registers the exhaustive open-loop tools', () => {
     expect(source).toContain("'vault_list_open_loops'");
     expect(source).toContain("'vault_count_open_loops'");
     expect(source).toContain("'vault_resolve_loop_batch'");
-    expect(source).toContain('open_loops_note');
   });
 
   it('uses snake_case MCP inputs and maps them to camelCase core calls', () => {

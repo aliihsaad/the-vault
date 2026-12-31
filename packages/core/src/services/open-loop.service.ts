@@ -36,6 +36,9 @@ import type {
   CreateOpenLoopInput,
   CreateOpenLoopResult,
   DedicatedOpenLoop,
+  EvidenceGap,
+  EvidencePolicy,
+  EvidencePolicyRequirements,
   ListDedicatedOpenLoopsInput,
   ListDedicatedOpenLoopsResult,
   LoopEvidenceReference,
@@ -364,6 +367,7 @@ export function addLoopEvidence(
       evidenceJson: JSON.stringify([...loop.evidence, ...additions]),
       currentEvidenceSummary: validated.currentEvidenceSummary,
       state: nextState,
+      ...(nextState === 'snoozed' ? {} : { resumeState: null, snoozedUntil: null, dependencyTrigger: null }),
       version: loop.version + 1,
       updatedAt: timestamp,
     }).where(and(eq(openLoops.loopUid, loop.loopUid), eq(openLoops.version, loop.version))).run();
@@ -553,11 +557,9 @@ export function recoverOpenLoop(
 
 export function expireDueSnoozes(db: DB, referenceTime = now()): number {
   const automaticActor = getOpenLoopInstallationDefaults(db).actor;
-  const due = db.select().from(openLoops).where(and(
-    eq(openLoops.state, 'snoozed'),
-    sql`${openLoops.snoozedUntil} IS NOT NULL`,
-    sql`${openLoops.snoozedUntil} <= ${referenceTime}`,
-  )).all();
+  // Compared as moments: earlier versions stored the caller's time zone.
+  const due = db.select().from(openLoops).where(eq(openLoops.state, 'snoozed')).all()
+    .filter((row) => row.snoozedUntil !== null && Date.parse(row.snoozedUntil) <= Date.parse(referenceTime));
   let expired = 0;
   for (const row of due) {
     const idempotencyKey = `snooze-expiry:${row.loopUid}:${row.snoozedUntil}`;
@@ -729,12 +731,7 @@ function assertLegalTransition(previousState: LoopState, nextState: LoopState): 
   }
 }
 
-function assertResolutionEvidence(
-  db: DB,
-  loop: DedicatedOpenLoop,
-  outcome: ResolveOpenLoopInput['outcome'],
-  duplicateOfLoopUid?: string,
-): NonNullable<ReturnType<typeof getEvidencePolicy>> {
+function requireEvidencePolicy(db: DB, loop: DedicatedOpenLoop): EvidencePolicy {
   const project = requireProjectByUid(db, loop.projectUid);
   if (!project.evidencePolicyId) {
     throw new OpenLoopServiceError('EVIDENCE_POLICY_NOT_FOUND', 'Project has no evidence policy');
@@ -743,33 +740,64 @@ function assertResolutionEvidence(
   if (!policy || !policy.enabled) {
     throw new OpenLoopServiceError('EVIDENCE_POLICY_NOT_FOUND', `Evidence policy ${project.evidencePolicyId} is unavailable`);
   }
-  if (loop.evidence.length < policy.requirements.minimumReferences) {
-    throw new OpenLoopServiceError('INSUFFICIENT_EVIDENCE', 'Resolution has fewer evidence references than the policy requires');
-  }
-  if (outcome === 'fixed' && !loop.evidence.some((evidence) => policy.requirements.fixedKinds.includes(evidence.kind))) {
-    throw new OpenLoopServiceError('INSUFFICIENT_EVIDENCE', 'Fixed resolution lacks a permitted verification evidence kind');
+  return policy;
+}
+
+function assertResolutionEvidence(
+  db: DB,
+  loop: DedicatedOpenLoop,
+  outcome: ResolveOpenLoopInput['outcome'],
+  duplicateOfLoopUid?: string,
+): EvidencePolicy {
+  const policy = requireEvidencePolicy(db, loop);
+  const gap = evidenceGap(db, policy.requirements, loop, outcome, duplicateOfLoopUid);
+  if (gap) throw new OpenLoopServiceError('INSUFFICIENT_EVIDENCE', gap.problem, { acceptedKinds: gap.acceptedKinds });
+  return policy;
+}
+
+/** What is still missing to close a loop with this outcome, or null when nothing is. */
+export function findEvidenceGap(
+  db: DB,
+  loop: DedicatedOpenLoop,
+  outcome: ResolveOpenLoopInput['outcome'],
+): EvidenceGap | null {
+  const { requirements } = requireEvidencePolicy(db, loop);
+  // The canonical loop of a duplicate is named by its evidence.
+  const canonical = loop.evidence.find((evidence) => requirements.duplicateKinds.includes(evidence.kind));
+  return evidenceGap(db, requirements, loop, outcome, canonical?.reference);
+}
+
+function evidenceGap(
+  db: DB,
+  requirements: EvidencePolicyRequirements,
+  loop: DedicatedOpenLoop,
+  outcome: ResolveOpenLoopInput['outcome'],
+  duplicateOfLoopUid?: string,
+): EvidenceGap | null {
+  const { fixedKinds, duplicateKinds, retirementKinds, minimumReferences } = requirements;
+  const acceptedKinds = { fixed: fixedKinds, duplicate: duplicateKinds, obsolete: retirementKinds, wont_fix: retirementKinds }[outcome];
+  const accepted = loop.evidence.filter((evidence) => acceptedKinds.includes(evidence.kind));
+  const gap = (problem: string): EvidenceGap => ({ problem, acceptedKinds });
+
+  if (loop.evidence.length < minimumReferences) {
+    return gap('Resolution has fewer evidence references than the policy requires');
   }
   if (outcome === 'duplicate') {
     const canonicalLoop = duplicateOfLoopUid
       ? db.select({ loopUid: openLoops.loopUid }).from(openLoops)
           .where(eq(openLoops.loopUid, duplicateOfLoopUid)).get()
       : null;
-    if (!duplicateOfLoopUid || duplicateOfLoopUid === loop.loopUid || !canonicalLoop) {
-      throw new OpenLoopServiceError('INSUFFICIENT_EVIDENCE', 'Duplicate resolution requires an existing distinct canonical loop');
+    if (!canonicalLoop || duplicateOfLoopUid === loop.loopUid) {
+      return gap('Duplicate resolution requires an existing distinct canonical loop');
     }
-    const canonicalEvidence = loop.evidence.some((evidence) => (
-      policy.requirements.duplicateKinds.includes(evidence.kind)
-      && evidence.reference === duplicateOfLoopUid
-    ));
-    if (!canonicalEvidence) {
-      throw new OpenLoopServiceError('INSUFFICIENT_EVIDENCE', 'Duplicate resolution lacks canonical-loop evidence');
-    }
+    return accepted.some((evidence) => evidence.reference === duplicateOfLoopUid)
+      ? null
+      : gap('Duplicate resolution lacks canonical-loop evidence');
   }
-  if ((outcome === 'obsolete' || outcome === 'wont_fix')
-    && !loop.evidence.some((evidence) => policy.requirements.retirementKinds.includes(evidence.kind))) {
-    throw new OpenLoopServiceError('INSUFFICIENT_EVIDENCE', 'Retirement resolution requires a durable decision or approval');
-  }
-  return policy;
+  if (accepted.length > 0) return null;
+  return gap(outcome === 'fixed'
+    ? 'Fixed resolution lacks a permitted verification evidence kind'
+    : 'Retirement resolution requires a durable decision or approval');
 }
 
 function assertEvidenceReferenceSafe(reference: string): void {

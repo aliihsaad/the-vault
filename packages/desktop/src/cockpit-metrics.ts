@@ -89,7 +89,7 @@ export type ProjectCockpitRow = {
   slug: string;
   projectType: 'work_project' | 'brain_context' | 'unclassified';
   lifecycleState: 'unclassified' | 'legacy_cleanup' | 'shadow' | 'gate_ready' | 'gate_active' | 'suspended' | null;
-  description: string;
+  description: string | null;
   createdAt: string;
   memoryCount: number;
   last7dCount: number;
@@ -101,6 +101,8 @@ export type ProjectCockpitRow = {
   workspacePath: string | null;
   workspaceTrusted: boolean;
   logCount: number;
+  version: number;
+  canonicalRoot: string | null;
 };
 
 export type RelationshipGraphNode = {
@@ -442,7 +444,7 @@ export function buildProjectCockpitRows({
       slug: project.slug,
       projectType: project.projectType || 'unclassified',
       lifecycleState: project.lifecycleState || null,
-      description: project.description || 'No description stored for this project.',
+      description: project.description || null,
       createdAt: project.createdAt,
       memoryCount,
       last7dCount,
@@ -454,6 +456,8 @@ export function buildProjectCockpitRows({
       workspacePath: workspace?.workspacePath || null,
       workspaceTrusted: Boolean(workspace?.trusted),
       logCount,
+      version: project.version ?? 0,
+      canonicalRoot: project.canonicalRoot ?? null,
     };
   }).sort((left, right) => {
     const activityDelta = right.last7dCount - left.last7dCount;
@@ -464,6 +468,9 @@ export function buildProjectCockpitRows({
     return right.memoryCount - left.memoryCount || left.name.localeCompare(right.name);
   });
 }
+
+/** Shown in place of a description. It is never the description itself. */
+export const NO_PROJECT_DESCRIPTION = 'No description stored for this project.';
 
 export function filterProjectCockpitRows(rows: ProjectCockpitRow[], search: string): ProjectCockpitRow[] {
   const query = search.trim().toLowerCase();
@@ -476,26 +483,22 @@ export function filterProjectCockpitRows(rows: ProjectCockpitRow[], search: stri
     row.slug,
     row.projectType,
     row.lifecycleState || '',
-    row.description,
+    row.description || '',
   ].join(' ').toLowerCase().includes(query));
 }
 
 export function partitionProjectCockpitRows(rows: ProjectCockpitRow[]): {
   workProjects: ProjectCockpitRow[];
   brains: ProjectCockpitRow[];
+  unclassified: ProjectCockpitRow[];
 } {
-  return rows.reduce<{
-    workProjects: ProjectCockpitRow[];
-    brains: ProjectCockpitRow[];
-  }>((groups, row) => {
-    if (row.projectType === 'brain_context') {
-      groups.brains.push(row);
-    } else {
-      groups.workProjects.push(row);
-    }
+  const ofType = (type: ProjectCockpitRow['projectType']) => rows.filter((row) => row.projectType === type);
 
-    return groups;
-  }, { workProjects: [], brains: [] });
+  return {
+    workProjects: ofType('work_project'),
+    brains: ofType('brain_context'),
+    unclassified: ofType('unclassified'),
+  };
 }
 
 export function buildRelationshipGraphPreview(

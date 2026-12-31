@@ -7,7 +7,9 @@ describe('desktop shell navigation', () => {
   const agentSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/VaultAgentView.tsx'), 'utf8');
   const overviewSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/OverviewCockpitView.tsx'), 'utf8');
   const operationsSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/CockpitOperationsViews.tsx'), 'utf8');
-  const settingsSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/SettingsView.tsx'), 'utf8');
+  const settingsSource = ['components/SettingsView.tsx', 'setup-prompts.ts']
+    .map((file) => readFileSync(join(process.cwd(), 'packages/desktop/src', file), 'utf8'))
+    .join('\n');
   const collabSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/VaultCollabView.tsx'), 'utf8');
   const collabConversationSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/vault-collab/ConversationStream.tsx'), 'utf8');
   const collabHandoffDetailSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/vault-collab/HandoffDetail.tsx'), 'utf8');
@@ -34,6 +36,8 @@ describe('desktop shell navigation', () => {
   const desktopTypesSource = readFileSync(join(process.cwd(), 'packages/desktop/src/types.d.ts'), 'utf8');
   const codexSkillSource = readFileSync(join(process.cwd(), 'skills/codex-vault-skill.md'), 'utf8');
   const claudeSkillSource = readFileSync(join(process.cwd(), 'skills/claude-vault-skill.md'), 'utf8');
+  const codexCollabSkillSource = readFileSync(join(process.cwd(), 'skills/codex-vault-collab-skill.md'), 'utf8');
+  const claudeCollabSkillSource = readFileSync(join(process.cwd(), 'skills/claude-vault-collab-skill.md'), 'utf8');
 
   it('backs up the vault database while the app runs', () => {
     expect(electronMainSource).toContain('vault.startAutomaticBackups(');
@@ -430,23 +434,24 @@ describe('desktop shell navigation', () => {
     expect(claudeSkillSource).toContain('Do not save ordinary project implementation details to a brain project');
   });
 
-  it('documents Vault Collab MCP as the live session handoff layer in skills and setup UI', () => {
-    for (const source of [codexSkillSource, claudeSkillSource, connectPanelSource, settingsSource]) {
-      expect(source).toContain('Vault Collab MCP');
+  it('documents Vault Collab MCP as the live session handoff layer in its own skills and setup UI', () => {
+    for (const source of [codexCollabSkillSource, claudeCollabSkillSource, connectPanelSource, settingsSource]) {
       expect(source).toContain('vault_collab_register_session');
       expect(source).toContain('vault_collab_list_inbox');
       expect(source).toContain('vault_collab_claim_handoff');
     }
+    for (const source of [codexSkillSource, claudeSkillSource, connectPanelSource, settingsSource]) {
+      expect(source).toContain('Vault Collab MCP');
+    }
 
-    expect(codexSkillSource).toContain('Never auto-claim while actively working');
-    expect(claudeSkillSource).toContain('Never auto-claim while actively working');
-    expect(codexSkillSource).toContain('ask one short opt-in question');
-    expect(claudeSkillSource).toContain('ask one short opt-in question');
-    expect(codexSkillSource).toContain('Use Vault Collab for this session?');
-    expect(claudeSkillSource).toContain('Use Vault Collab for this session?');
-    expect(codexSkillSource).toContain('use vault collab');
-    expect(codexSkillSource).toContain('current Codex builds reject unknown unprefixed slash commands');
-    expect(claudeSkillSource).toContain('/vault-collab');
+    for (const source of [codexCollabSkillSource, claudeCollabSkillSource]) {
+      expect(source).toContain('Never auto-claim while actively working');
+      expect(source).toContain('ask one short opt-in question');
+      expect(source).toContain('Use Vault Collab for this session?');
+    }
+    expect(codexCollabSkillSource).toContain('use vault collab');
+    expect(codexCollabSkillSource).toContain('current Codex builds reject unknown unprefixed slash commands');
+    expect(claudeCollabSkillSource).toContain('/vault-collab');
     expect(settingsSource).toContain('/vault-collab');
     expect(connectPanelSource).toContain('Connect Vault Collab MCP');
     expect(connectPanelSource).toContain('Codex uses prompt shortcut');

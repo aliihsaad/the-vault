@@ -27,6 +27,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  NO_PROJECT_DESCRIPTION,
   buildActivitySeries,
   buildMemoryTypeMetrics,
   buildProjectCockpitRows,
@@ -294,7 +295,7 @@ export function OverviewCockpitView({
           <PanelTitle
             icon={<ListChecks size={18} />}
             title="Open loop control"
-            subtitle="Next actions surfaced from active memory items"
+            subtitle="Next actions from memories and dedicated loops"
             actionLabel="Open Loops"
             onAction={() => onNavigate?.('loops')}
           />
@@ -307,7 +308,7 @@ export function OverviewCockpitView({
                   key={loop.itemUid}
                   type="button"
                   className={`cockpit-loop-row cockpit-loop-${loop.bucket}`}
-                  onClick={() => onOpenMemory?.(loop.itemUid)}
+                  onClick={() => (loop.kind === 'memory' ? onOpenMemory?.(loop.itemUid) : onNavigate?.('loops'))}
                 >
                   <span className="cockpit-loop-pressure">{loop.bucket}</span>
                   <span className="cockpit-loop-copy">
@@ -524,7 +525,7 @@ function ProjectRadar({ rows }: { rows: ProjectCockpitRow[] }) {
             <div className="cockpit-project-signal-head">
               <div>
                 <strong>{row.name}</strong>
-                <span>{row.description}</span>
+                <span>{row.description ?? NO_PROJECT_DESCRIPTION}</span>
               </div>
               <em className={`ops-momentum ops-momentum-${row.direction}`}>{deltaLabel}</em>
             </div>

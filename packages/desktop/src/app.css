@@ -5674,6 +5674,10 @@ select.text-input optgroup {
   flex: 1 1 auto;
 }
 
+.connect-action-card .snippet-head > .inline-actions {
+  flex: 0 0 auto;
+}
+
 .connect-action-card .field-label {
   font-size: 0.98rem;
 }
@@ -5824,6 +5828,11 @@ select.text-input optgroup {
   border-color: rgba(255, 95, 95, 0.3);
 }
 
+.connect-badge-update {
+  color: #ffe2b0;
+  border-color: rgba(245, 165, 36, 0.4);
+}
+
 .connect-badge-unknown {
   color: var(--text-muted);
   border-color: var(--border-subtle);
@@ -5844,6 +5853,10 @@ select.text-input optgroup {
 .connect-badge-fail .connect-badge-dot {
   background: var(--alert-error);
   box-shadow: 0 0 10px rgba(255, 95, 95, 0.5);
+}
+
+.connect-badge-update .connect-badge-dot {
+  background: var(--accent-warning);
 }
 
 .connect-badge-unknown .connect-badge-dot {
@@ -8691,6 +8704,11 @@ select.text-input optgroup {
   box-shadow: inset 3px 0 0 rgba(139, 124, 255, 0.58);
 }
 
+.ops-project-group-unclassified {
+  border-color: rgba(245, 165, 36, 0.26);
+  box-shadow: inset 3px 0 0 rgba(245, 165, 36, 0.55);
+}
+
 .ops-project-group-header {
   display: flex;
   align-items: center;
@@ -8734,6 +8752,11 @@ select.text-input optgroup {
 .ops-project-group-brain .ops-project-group-icon,
 .ops-project-group-brain .ops-project-group-count {
   color: #a99eff;
+}
+
+.ops-project-group-unclassified .ops-project-group-icon,
+.ops-project-group-unclassified .ops-project-group-count {
+  color: var(--accent-warning);
 }
 
 .ops-project-group-identity h3 {
@@ -8878,6 +8901,23 @@ select.text-input optgroup {
   background: rgba(139, 124, 255, 0.1);
 }
 
+.ops-project-name-cell .ops-project-kind-badge-unclassified {
+  color: var(--accent-warning);
+  background: rgba(245, 165, 36, 0.1);
+}
+
+.ops-project-classify-button {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-warning);
+  font-family: inherit;
+  font-size: 0.74rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .ops-project-description-cell {
   min-width: 0;
   overflow: hidden;
@@ -9005,6 +9045,40 @@ select.text-input optgroup {
   background: rgba(255, 80, 80, 0.08);
   color: var(--alert-error);
   overflow-wrap: anywhere;
+}
+
+.ops-project-classify-modal {
+  border-color: rgba(141, 174, 214, 0.24);
+}
+
+.ops-project-classify-types {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ops-project-classify-types legend {
+  margin-bottom: 8px;
+}
+
+.ops-project-classify-types label {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  cursor: pointer;
+}
+
+.ops-project-classify-types input {
+  flex: 0 0 auto;
+  margin-top: 4px;
+}
+
+.ops-project-classify-types strong {
+  display: block;
+  color: var(--text-primary);
 }
 
 .ops-project-delete-modal-actions {

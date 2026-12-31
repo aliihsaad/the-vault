@@ -7,7 +7,9 @@ import { memoryItems, projectEvents, projects } from '../database/schema.js';
 import { TransitionProjectLifecycleInputSchema } from '../rules/validation.js';
 import { generateProjectEventUid } from '../utils/uid.js';
 import { now } from '../utils/datetime.js';
-import { getProject } from './project.service.js';
+import { findProjectRow } from './project-lookup.service.js';
+import { countOpenNextSteps } from './open-loop-reader.service.js';
+import { requireProject } from './project.service.js';
 import { assertAuthorized, authorizeProjectAction } from './authorization.service.js';
 import { recordInlineAuthorizationGrant } from './approval.service.js';
 import { getEvidencePolicy } from './open-loop-policy.service.js';
@@ -79,7 +81,7 @@ export function transitionProjectLifecycle(
       );
     }
     if ((validated.nextState === 'gate_ready' || validated.nextState === 'gate_active')
-      && countActiveLegacyNextSteps(transactionalDb, current.name) > 0) {
+      && countOpenNextSteps(transactionalDb, current.name) > 0) {
       throw new OpenLoopServiceError(
         'LEGACY_CANDIDATES_PREVENT_GATE_ACTIVATION',
         `Project ${current.name} still has active legacy next_steps`,
@@ -165,7 +167,7 @@ function getReplay(
   if (!row) return null;
   const result = JSON.parse(row.resultJson) as ProjectLifecycleTransitionResult;
   const payload = JSON.parse(row.payloadJson) as { evidence?: unknown[] };
-  const sameProject = input.project === result.project.projectUid || input.project === result.project.name;
+  const sameProject = findProjectRow(db, input.project)?.projectUid === result.project.projectUid;
   const sameMutation = row.eventType === 'lifecycle_transitioned'
     && sameProject
     && result.nextState === input.nextState
@@ -179,22 +181,6 @@ function getReplay(
     );
   }
   return result;
-}
-
-function requireProject(db: DB, identifier: string): Project {
-  const row = db.select().from(projects)
-    .where(or(eq(projects.projectUid, identifier), eq(projects.name, identifier))).get();
-  if (!row) throw new OpenLoopServiceError('PROJECT_NOT_FOUND', `Project not found: ${identifier}`);
-  return getProject(db, row.name)!;
-}
-
-function countActiveLegacyNextSteps(db: DB, projectName: string): number {
-  const row = db.select({ count: sql<number>`count(*)` }).from(memoryItems).where(and(
-    eq(memoryItems.project, projectName),
-    eq(memoryItems.status, 'active'),
-    ne(memoryItems.nextStepsJson, '[]'),
-  )).get();
-  return Number(row?.count || 0);
 }
 
 function assertActivationEvidence(

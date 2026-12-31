@@ -1,0 +1,2994 @@
+{
+ "package": "https://github.com/aliihsaad/vault-collab#55abcd6f9ad4",
+ "tools": [
+  {
+   "name": "vault_collab_get_agent_guide",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "clientType": {
+      "type": "string",
+      "enum": [
+       "codex",
+       "claude-code",
+       "claude-desktop",
+       "octogent",
+       "gemini",
+       "opencode",
+       "other"
+      ],
+      "description": "Optional provider/client identifier for tailoring examples."
+     },
+     "client_type": {
+      "type": "string",
+      "enum": [
+       "codex",
+       "claude-code",
+       "claude-desktop",
+       "octogent",
+       "gemini",
+       "opencode",
+       "other"
+      ],
+      "description": "Snake_case alias for clientType."
+     },
+     "project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional project name for guide context."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_register_session",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "displayName": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if display_name is omitted. Human-readable session name."
+     },
+     "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for displayName."
+     },
+     "clientType": {
+      "type": "string",
+      "enum": [
+       "codex",
+       "claude-code",
+       "claude-desktop",
+       "octogent",
+       "gemini",
+       "opencode",
+       "other"
+      ],
+      "description": "Required if client_type is omitted. Provider/client identifier."
+     },
+     "client_type": {
+      "type": "string",
+      "enum": [
+       "codex",
+       "claude-code",
+       "claude-desktop",
+       "octogent",
+       "gemini",
+       "opencode",
+       "other"
+      ],
+      "description": "Snake_case alias for clientType."
+     },
+     "project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Project name this session is working in."
+     },
+     "workspacePath": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if workspace_path is omitted. Local workspace path."
+     },
+     "workspace_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for workspacePath."
+     },
+     "role": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional session role label; defaults to implementer."
+     },
+     "roleProfileId": {
+      "type": "string",
+      "enum": [
+       "coordinator",
+       "explorer",
+       "planner",
+       "architect",
+       "implementer",
+       "reviewer",
+       "qa-evaluator",
+       "security-reviewer",
+       "documentation-agent",
+       "runtime-loop-operator",
+       "release-agent",
+       "pattern-mining-agent",
+       "loop-resolver"
+      ],
+      "description": "Must be one of the canonical role profile IDs. Agents MUST choose the closest matching office - do not invent new values."
+     },
+     "role_profile_id": {
+      "type": "string",
+      "enum": [
+       "coordinator",
+       "explorer",
+       "planner",
+       "architect",
+       "implementer",
+       "reviewer",
+       "qa-evaluator",
+       "security-reviewer",
+       "documentation-agent",
+       "runtime-loop-operator",
+       "release-agent",
+       "pattern-mining-agent",
+       "loop-resolver"
+      ],
+      "description": "Must be one of the canonical role profile IDs. Agents MUST choose the closest matching office - do not invent new values."
+     },
+     "agentUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional durable agent profile identifier."
+     },
+     "agent_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for agentUid."
+     },
+     "deliveryMode": {
+      "type": "string",
+      "enum": [
+       "manual_poll",
+       "local_watch",
+       "mcp_notification",
+       "managed_process"
+      ],
+      "description": "Optional attention delivery mode."
+     },
+     "delivery_mode": {
+      "type": "string",
+      "enum": [
+       "manual_poll",
+       "local_watch",
+       "mcp_notification",
+       "managed_process"
+      ],
+      "description": "Snake_case alias for deliveryMode."
+     },
+     "deliveryWakeable": {
+      "type": "boolean",
+      "description": "Whether this session has a verified wake/delivery path."
+     },
+     "delivery_wakeable": {
+      "type": "boolean",
+      "description": "Snake_case alias for deliveryWakeable."
+     },
+     "capabilities": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {},
+      "description": "Optional provider-neutral capability flags."
+     }
+    },
+    "required": [
+     "project"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_heartbeat_session",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_acknowledge_attention",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "latestEventId": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Required if latest_event_id is omitted. Latest attention event id observed by the receiver."
+     },
+     "latest_event_id": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Snake_case alias for latestEventId."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_update_session_state",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "idle",
+       "working",
+       "blocked",
+       "awaiting_user",
+       "awaiting_verification",
+       "complete",
+       "disconnected"
+      ],
+      "description": "New session status."
+     },
+     "detail": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional status detail."
+     },
+     "statusDetail": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Alias for detail."
+     },
+     "status_detail": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for statusDetail."
+     }
+    },
+    "required": [
+     "status"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_ping_session",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "targetSessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if target_session_uid is omitted. Target session identifier."
+     },
+     "target_session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for targetSessionUid."
+     },
+     "actorSessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional session identifier for the actor sending the ping."
+     },
+     "actor_session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for actorSessionUid."
+     },
+     "message": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional ping message."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_request_session_permission",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "question": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Permission question or approval prompt."
+     },
+     "requestedCapability": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional requested capability label."
+     },
+     "requested_capability": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for requestedCapability."
+     },
+     "commandPreview": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional command or action preview."
+     },
+     "command_preview": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for commandPreview."
+     },
+     "source": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional client/source label."
+     }
+    },
+    "required": [
+     "question"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_list_sessions",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional project filter."
+     },
+     "clientType": {
+      "type": "string",
+      "enum": [
+       "codex",
+       "claude-code",
+       "claude-desktop",
+       "octogent",
+       "gemini",
+       "opencode",
+       "other"
+      ],
+      "description": "Optional client type filter."
+     },
+     "client_type": {
+      "type": "string",
+      "enum": [
+       "codex",
+       "claude-code",
+       "claude-desktop",
+       "octogent",
+       "gemini",
+       "opencode",
+       "other"
+      ],
+      "description": "Snake_case alias for clientType."
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "idle",
+       "working",
+       "blocked",
+       "awaiting_user",
+       "awaiting_verification",
+       "complete",
+       "disconnected"
+      ],
+      "description": "Optional session status filter."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_get_session_attention",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sinceEventId": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Only include event-backed attention after this event id."
+     },
+     "since_event_id": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Snake_case alias for sinceEventId."
+     },
+     "includeCurrentHandoffs": {
+      "type": "boolean",
+      "description": "Include current claimed/suggested/available handoffs."
+     },
+     "include_current_handoffs": {
+      "type": "boolean",
+      "description": "Snake_case alias for includeCurrentHandoffs."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_receive",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "includeCurrentHandoffs": {
+      "type": "boolean",
+      "description": "Include current claimed/suggested/available handoffs."
+     },
+     "include_current_handoffs": {
+      "type": "boolean",
+      "description": "Snake_case alias for includeCurrentHandoffs."
+     },
+     "advanceCursor": {
+      "type": "boolean",
+      "description": "Advance the session attention cursor after draining items."
+     },
+     "advance_cursor": {
+      "type": "boolean",
+      "description": "Snake_case alias for advanceCursor."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_list_attention_delivery_attempts",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional session identifier filter."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "delivered",
+       "failed"
+      ],
+      "description": "Optional delivery attempt status filter."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_rename_session",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "displayName": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if display_name is omitted. Replacement session display name."
+     },
+     "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for displayName."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_close_session",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "targetSessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if target_session_uid is omitted. Session to mark disconnected."
+     },
+     "target_session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for targetSessionUid."
+     },
+     "actorSessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if actor_session_uid is omitted. Acting session identifier."
+     },
+     "actor_session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for actorSessionUid."
+     },
+     "actorSessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if actor_session_token is omitted. Acting session owner token."
+     },
+     "actor_session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for actorSessionToken."
+     },
+     "reason": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional roster close reason."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_cleanup_sessions",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "actorSessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if actor_session_uid is omitted. Acting session identifier."
+     },
+     "actor_session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for actorSessionUid."
+     },
+     "actorSessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if actor_session_token is omitted. Acting session owner token."
+     },
+     "actor_session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for actorSessionToken."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_disconnect_session",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_create_launch_request",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "provider": {
+      "type": "string",
+      "enum": [
+       "codex",
+       "claude-code",
+       "claude-desktop",
+       "octogent",
+       "gemini",
+       "opencode",
+       "other"
+      ],
+      "description": "Provider/client type to launch."
+     },
+     "model": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Model identifier to request."
+     },
+     "effortLevel": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional effort level."
+     },
+     "effort_level": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for effortLevel."
+     },
+     "project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Project the launched agent should join."
+     },
+     "workspacePath": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if workspace_path is omitted. Workspace path to open."
+     },
+     "workspace_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for workspacePath."
+     },
+     "role": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional requested agent role."
+     },
+     "roleProfileId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional canonical requested role profile id or alias."
+     },
+     "role_profile_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for roleProfileId."
+     },
+     "initialInstructions": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if initial_instructions is omitted. Initial instructions."
+     },
+     "initial_instructions": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for initialInstructions."
+     },
+     "permissionMode": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if permission_mode is omitted. Requested permission mode."
+     },
+     "permission_mode": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for permissionMode."
+     },
+     "commandPreview": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional non-executing command/action preview."
+     },
+     "command_preview": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for commandPreview."
+     },
+     "requestedCapabilities": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Optional requested capability labels."
+     },
+     "requested_capabilities": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Snake_case alias for requestedCapabilities."
+     },
+     "approvalPolicyVersion": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional approval policy version."
+     },
+     "approval_policy_version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for approvalPolicyVersion."
+     },
+     "metadata": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {},
+      "description": "Optional structured launch metadata."
+     }
+    },
+    "required": [
+     "provider",
+     "model",
+     "project"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_list_launch_requests",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional project filter."
+     },
+     "provider": {
+      "type": "string",
+      "enum": [
+       "codex",
+       "claude-code",
+       "claude-desktop",
+       "octogent",
+       "gemini",
+       "opencode",
+       "other"
+      ],
+      "description": "Optional provider/client filter."
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "requested",
+       "approved",
+       "rejected",
+       "cancelled",
+       "launching",
+       "running",
+       "stopped",
+       "failed"
+      ],
+      "description": "Optional launch request status filter."
+     },
+     "requestedBySessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional requester session filter."
+     },
+     "requested_by_session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for requestedBySessionUid."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_get_launch_request",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "launchRequestUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if launch_request_uid is omitted. Launch request identifier."
+     },
+     "launch_request_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for launchRequestUid."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_get_launch_request_detail",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "launchRequestUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if launch_request_uid is omitted. Launch request identifier."
+     },
+     "launch_request_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for launchRequestUid."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_get_launch_request_actions",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "launchRequestUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if launch_request_uid is omitted. Launch request identifier."
+     },
+     "launch_request_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for launchRequestUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Acting session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Acting session owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_approve_launch_request",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "launchRequestUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if launch_request_uid is omitted. Launch request identifier."
+     },
+     "launch_request_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for launchRequestUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Acting session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Acting session owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "detail": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional approval detail."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_reject_launch_request",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "launchRequestUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if launch_request_uid is omitted. Launch request identifier."
+     },
+     "launch_request_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for launchRequestUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Acting session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Acting session owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "reason": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Rejection reason."
+     }
+    },
+    "required": [
+     "reason"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_cancel_launch_request",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "launchRequestUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if launch_request_uid is omitted. Launch request identifier."
+     },
+     "launch_request_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for launchRequestUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Acting session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Acting session owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "reason": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Cancellation reason."
+     }
+    },
+    "required": [
+     "reason"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_mark_launch_request_launching",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "launchRequestUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if launch_request_uid is omitted. Launch request identifier."
+     },
+     "launch_request_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for launchRequestUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Acting session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Acting session owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "detail": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional broker transition detail."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_mark_launch_request_running",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "launchRequestUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if launch_request_uid is omitted. Launch request identifier."
+     },
+     "launch_request_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for launchRequestUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Acting session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Acting session owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "launchedSessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if launched_session_uid is omitted. Registered launched session identifier."
+     },
+     "launched_session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for launchedSessionUid."
+     },
+     "detail": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional running transition detail."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_mark_launch_request_stopped",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "launchRequestUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if launch_request_uid is omitted. Launch request identifier."
+     },
+     "launch_request_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for launchRequestUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Acting session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Acting session owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "detail": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional stopped transition detail."
+     },
+     "exitCode": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Optional worker process exit code."
+     },
+     "exit_code": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Snake_case alias for exitCode."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_fail_launch_request",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "launchRequestUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if launch_request_uid is omitted. Launch request identifier."
+     },
+     "launch_request_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for launchRequestUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Acting session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Acting session owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "reason": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Failure reason."
+     }
+    },
+    "required": [
+     "reason"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_list_agent_roles",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "includeCustom": {
+      "type": "boolean",
+      "description": "Reserved for future custom role discovery."
+     },
+     "include_custom": {
+      "type": "boolean",
+      "description": "Snake_case alias for includeCustom."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_upsert_agent_profile",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "stableName": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if stable_name is omitted. Durable agent stable name."
+     },
+     "stable_name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for stableName."
+     },
+     "displayName": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if display_name is omitted. Durable agent display name."
+     },
+     "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for displayName."
+     },
+     "role": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Agent role label. Built-in roles and custom strings are accepted."
+     },
+     "roleProfileId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional canonical role profile id or alias."
+     },
+     "role_profile_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for roleProfileId."
+     },
+     "clientType": {
+      "type": "string",
+      "enum": [
+       "codex",
+       "claude-code",
+       "claude-desktop",
+       "octogent",
+       "gemini",
+       "opencode",
+       "other"
+      ],
+      "description": "Optional preferred provider/client identifier."
+     },
+     "client_type": {
+      "type": "string",
+      "enum": [
+       "codex",
+       "claude-code",
+       "claude-desktop",
+       "octogent",
+       "gemini",
+       "opencode",
+       "other"
+      ],
+      "description": "Snake_case alias for clientType."
+     },
+     "project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional home project."
+     },
+     "description": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional profile description."
+     },
+     "capabilities": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {},
+      "description": "Optional provider-neutral capability flags."
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "active",
+       "archived"
+      ],
+      "description": "Optional profile lifecycle status."
+     },
+     "createdBySessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional creating session identifier."
+     },
+     "created_by_session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for createdBySessionUid."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_list_agent_profiles",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional home project filter."
+     },
+     "role": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional role filter."
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "active",
+       "archived"
+      ],
+      "description": "Optional profile status filter."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_publish_handoff",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "shortPrompt": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if short_prompt is omitted. Short handoff prompt."
+     },
+     "short_prompt": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for shortPrompt."
+     },
+     "sourceProject": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if source_project is omitted. Source project name."
+     },
+     "source_project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sourceProject."
+     },
+     "targetProject": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if target_project is omitted. Target project inbox."
+     },
+     "target_project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for targetProject."
+     },
+     "relatedProjects": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Optional related project names."
+     },
+     "related_projects": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Snake_case alias for relatedProjects."
+     },
+     "relatedFiles": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Optional related file paths."
+     },
+     "related_files": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Snake_case alias for relatedFiles."
+     },
+     "sourceSessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional source session identifier."
+     },
+     "source_session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sourceSessionUid."
+     },
+     "suggestedSessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional suggested target session identifier."
+     },
+     "suggested_session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for suggestedSessionUid."
+     },
+     "suggestedClientType": {
+      "type": "string",
+      "enum": [
+       "codex",
+       "claude-code",
+       "claude-desktop",
+       "octogent",
+       "gemini",
+       "opencode",
+       "other"
+      ],
+      "description": "Optional suggested target client type."
+     },
+     "suggested_client_type": {
+      "type": "string",
+      "enum": [
+       "codex",
+       "claude-code",
+       "claude-desktop",
+       "octogent",
+       "gemini",
+       "opencode",
+       "other"
+      ],
+      "description": "Snake_case alias for suggestedClientType."
+     },
+     "suggestedRoleProfileId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional advisory suggested role profile id or alias."
+     },
+     "suggested_role_profile_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for suggestedRoleProfileId."
+     },
+     "vaultMemoryUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional existing Vault memory item UID for a full brief."
+     },
+     "vault_memory_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for vaultMemoryUid."
+     },
+     "queueKey": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional handoff queue key."
+     },
+     "queue_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for queueKey."
+     },
+     "labels": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Optional handoff labels."
+     },
+     "queuePosition": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Optional handoff queue position."
+     },
+     "queue_position": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Snake_case alias for queuePosition."
+     },
+     "dependsOnHandoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional preceding handoff dependency."
+     },
+     "depends_on_handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for dependsOnHandoffUid."
+     },
+     "priority": {
+      "type": "string",
+      "enum": [
+       "low",
+       "normal",
+       "high",
+       "urgent"
+      ],
+      "description": "Optional priority. Defaults to normal."
+     },
+     "urgent": {
+      "type": "boolean",
+      "description": "Optional urgent flag."
+     },
+     "typedPayload": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {},
+      "description": "Optional typed handoff payload."
+     },
+     "typed_payload": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {},
+      "description": "Snake_case alias for typedPayload."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_link_vault_memory",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff identifier."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Owning session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "vaultMemoryUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if vault_memory_uid is omitted. Existing Vault memory item UID."
+     },
+     "vault_memory_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for vaultMemoryUid."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_list_inbox",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sourceProject": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional source project filter."
+     },
+     "source_project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sourceProject."
+     },
+     "targetProject": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional target project filter."
+     },
+     "target_project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for targetProject."
+     },
+     "queueKey": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional queue key filter."
+     },
+     "queue_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for queueKey."
+     },
+     "label": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional label filter."
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "available",
+       "claimed",
+       "in_progress",
+       "blocked",
+       "awaiting_user",
+       "verification_needed",
+       "resolved",
+       "abandoned",
+       "stale"
+      ],
+      "description": "Optional handoff status filter."
+     },
+     "includeResolved": {
+      "type": "boolean",
+      "description": "Include resolved handoffs when listing."
+     },
+     "include_resolved": {
+      "type": "boolean",
+      "description": "Snake_case alias for includeResolved."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_get_handoff",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff identifier."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_get_handoff_detail",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff identifier."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_get_handoff_actions",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff identifier."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Owning session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_update_handoff_metadata",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff identifier."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Owning session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "queueKey": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional replacement queue key."
+     },
+     "queue_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for queueKey."
+     },
+     "labels": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Optional replacement labels."
+     },
+     "queuePosition": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Optional replacement queue position."
+     },
+     "queue_position": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Snake_case alias for queuePosition."
+     },
+     "dependsOnHandoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional replacement dependency handoff UID."
+     },
+     "depends_on_handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for dependsOnHandoffUid."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_create_discussion_thread",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Project the discussion belongs to."
+     },
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional linked handoff identifier. For handoff discussions, prefer vault_collab_create_handoff_discussion_thread so get_handoff_detail includes the thread."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "title": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Discussion title."
+     }
+    },
+    "required": [
+     "project",
+     "title"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_create_handoff_discussion_thread",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff to link the discussion to."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "title": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Discussion title."
+     }
+    },
+    "required": [
+     "title"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_add_discussion_message",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "threadUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if thread_uid is omitted. Discussion thread identifier."
+     },
+     "thread_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for threadUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Authoring session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Authoring session owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "messageType": {
+      "type": "string",
+      "enum": [
+       "note",
+       "question",
+       "proposal",
+       "concern",
+       "decision",
+       "system"
+      ],
+      "description": "Message type."
+     },
+     "message_type": {
+      "type": "string",
+      "enum": [
+       "note",
+       "question",
+       "proposal",
+       "concern",
+       "decision",
+       "system"
+      ],
+      "description": "Snake_case alias for messageType."
+     },
+     "body": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Message body."
+     },
+     "metadata": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {},
+      "description": "Optional structured message metadata."
+     }
+    },
+    "required": [
+     "body"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_list_discussion_threads",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional project filter."
+     },
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional handoff filter."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "open",
+       "resolved"
+      ],
+      "description": "Optional thread status filter."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_get_discussion_thread",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "threadUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if thread_uid is omitted. Discussion thread identifier."
+     },
+     "thread_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for threadUid."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_list_events",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional handoff event filter."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional session event filter."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "eventType": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional event type filter."
+     },
+     "event_type": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for eventType."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_list_event_types",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "namespace": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional event namespace filter."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_list_policy_packs",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "includeInactive": {
+      "type": "boolean",
+      "description": "Include inactive policy packs."
+     },
+     "include_inactive": {
+      "type": "boolean",
+      "description": "Snake_case alias for includeInactive."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_get_policy_pack",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if name is omitted. Policy pack UID."
+     },
+     "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if uid is omitted. Policy pack name."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_activate_policy_pack",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if name is omitted. Policy pack UID."
+     },
+     "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if uid is omitted. Policy pack name."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_deactivate_policy_pack",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if name is omitted. Policy pack UID."
+     },
+     "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if uid is omitted. Policy pack name."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_evaluate_policy",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "actionType": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if action_type is omitted. Action type to evaluate."
+     },
+     "action_type": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for actionType."
+     },
+     "eventType": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional event type to evaluate."
+     },
+     "event_type": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for eventType."
+     },
+     "payload": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {},
+      "description": "Token-safe hypothetical payload for dry-run evaluation."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_report_runtime_metrics",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "contextUsedTokens": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Context tokens consumed by this session."
+     },
+     "context_used_tokens": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Snake_case alias for contextUsedTokens."
+     },
+     "contextLimitTokens": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Context window limit for this session."
+     },
+     "context_limit_tokens": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Snake_case alias for contextLimitTokens."
+     },
+     "contextThresholdRatio": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Warn when used / limit reaches this ratio."
+     },
+     "context_threshold_ratio": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Snake_case alias for contextThresholdRatio."
+     },
+     "costUsd": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Current estimated cost in USD."
+     },
+     "cost_usd": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Snake_case alias for costUsd."
+     },
+     "costThresholdUsd": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Warn when current estimated cost reaches this USD threshold."
+     },
+     "cost_threshold_usd": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Snake_case alias for costThresholdUsd."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_report_session",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Owner token. Exactly one of sessionToken or adapterToken is required."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "adapterToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Report-only HMAC adapter token. Exactly one of sessionToken or adapterToken is required."
+     },
+     "adapter_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for adapterToken."
+     },
+     "snapshot": {
+      "type": "object",
+      "propertyNames": {
+       "type": "string"
+      },
+      "additionalProperties": {},
+      "description": "vault_collab.session.v1 snapshot to validate and store."
+     }
+    },
+    "required": [
+     "snapshot"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_detect_stalled_handoffs",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "thresholdMs": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Progress inactivity threshold in milliseconds."
+     },
+     "threshold_ms": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "description": "Snake_case alias for thresholdMs."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_sweep_expired_handoffs",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "vault_collab_claim_handoff",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff identifier."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Owning session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     }
+    }
+   }
+  },
+  {
+   "name": "vault_collab_update_handoff",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff identifier."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Owning session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "in_progress",
+       "blocked",
+       "awaiting_user",
+       "verification_needed"
+      ],
+      "description": "New progress status. Use claim_handoff, release_handoff, resolve_handoff, recover_handoff, or reopen_handoff for lifecycle transitions."
+     },
+     "progressNote": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if progress_note is omitted. Progress note."
+     },
+     "progress_note": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for progressNote."
+     }
+    },
+    "required": [
+     "status"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_request_user_confirmation",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff identifier."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Owning session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "question": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Question that needs user confirmation."
+     }
+    },
+    "required": [
+     "question"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_request_handoff_permission",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff identifier."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Owning session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "question": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Permission question or approval prompt."
+     },
+     "requestedCapability": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional requested capability label."
+     },
+     "requested_capability": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for requestedCapability."
+     },
+     "commandPreview": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional command or action preview."
+     },
+     "command_preview": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for commandPreview."
+     },
+     "source": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional client/source label."
+     }
+    },
+    "required": [
+     "question"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_resolve_handoff",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff identifier."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Owning session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     },
+     "summary": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Resolution summary."
+     }
+    },
+    "required": [
+     "summary"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_recover_handoff",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff identifier."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "actorSessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if actor_session_uid is omitted. Recovery actor session identifier."
+     },
+     "actor_session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for actorSessionUid."
+     },
+     "actorSessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if actor_session_token is omitted. Recovery actor session token."
+     },
+     "actor_session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for actorSessionToken."
+     },
+     "reason": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Recovery reason."
+     },
+     "summary": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if resolution_summary is omitted. Recovery resolution summary."
+     },
+     "resolutionSummary": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Alias for summary."
+     },
+     "resolution_summary": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for resolutionSummary."
+     },
+     "evidenceVaultMemoryUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if evidence_vault_memory_uid is omitted. Vault memory evidence UID."
+     },
+     "evidence_vault_memory_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for evidenceVaultMemoryUid."
+     }
+    },
+    "required": [
+     "reason"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_reopen_handoff",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff identifier."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "reason": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Reason for reopening the handoff."
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "available",
+       "claimed",
+       "in_progress",
+       "blocked",
+       "awaiting_user",
+       "verification_needed",
+       "resolved",
+       "abandoned",
+       "stale"
+      ],
+      "description": "Status to reopen as. Defaults to available."
+     }
+    },
+    "required": [
+     "reason"
+    ]
+   }
+  },
+  {
+   "name": "vault_collab_release_handoff",
+   "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+     "handoffUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if handoff_uid is omitted. Handoff identifier."
+     },
+     "handoff_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for handoffUid."
+     },
+     "sessionUid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_uid is omitted. Owning session identifier."
+     },
+     "session_uid": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionUid."
+     },
+     "sessionToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required if session_token is omitted. Private owner token."
+     },
+     "session_token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Snake_case alias for sessionToken."
+     }
+    }
+   }
+  }
+ ]
+}

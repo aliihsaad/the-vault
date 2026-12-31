@@ -3,10 +3,10 @@
 // ============================================================================
 
 import { and, eq, ne, or, sql } from 'drizzle-orm';
-import { memoryItems, openLoops, projects } from '../database/schema.js';
+import { memoryItems, openLoops } from '../database/schema.js';
 import { now } from '../utils/datetime.js';
-import { getProject } from './project.service.js';
-import { countOpenLoops } from './retrieve.service.js';
+import { countOpenNextSteps } from './open-loop-reader.service.js';
+import { requireProject } from './project.service.js';
 import type {
   LegacyLoopCandidate,
   LegacyLoopCandidateReport,
@@ -27,7 +27,7 @@ export function inventoryLegacyLoopCandidates(
     and(eq(memoryItems.status, 'active'), eq(memoryItems.routineType, 'debugging')),
     eq(memoryItems.status, 'resolved'),
   )];
-  if (project) conditions.push(eq(memoryItems.project, project));
+  if (project) conditions.push(eq(memoryItems.project, requireProject(db, project).name));
   const rows = db.select().from(memoryItems)
     .where(and(...conditions))
     .orderBy(memoryItems.id)
@@ -69,17 +69,8 @@ export function getOpenLoopShadowTelemetry(
   db: DB,
   projectIdentifier?: string,
 ): OpenLoopShadowTelemetry {
-  const projectRow = projectIdentifier
-    ? db.select().from(projects).where(or(
-        eq(projects.projectUid, projectIdentifier),
-        eq(projects.name, projectIdentifier),
-      )).get()
-    : null;
-  if (projectIdentifier && !projectRow) {
-    throw new Error(`Project not found: ${projectIdentifier}`);
-  }
-  const project = projectRow ? getProject(db, projectRow.name) : null;
-  const legacyCount = countOpenLoops(db, { project: project?.name }).total;
+  const project = projectIdentifier ? requireProject(db, projectIdentifier) : null;
+  const legacyCount = countOpenNextSteps(db, project?.name);
   const dedicatedConditions = [ne(openLoops.state, 'resolved')];
   if (project?.projectUid) dedicatedConditions.push(eq(openLoops.projectUid, project.projectUid));
   const dedicatedCount = project && !project.projectUid
@@ -99,7 +90,7 @@ export function getOpenLoopShadowTelemetry(
     dedicatedCount,
     divergence: dedicatedCount - legacyCount,
     brainInvariantSatisfied: project?.projectType !== 'brain_context' || dedicatedCount === 0,
-    gateEnforced: false,
+    gateEnforced: project?.lifecycleState === 'gate_active',
   };
 }
 

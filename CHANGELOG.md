@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Makes promotion honest: only you promote, and promoting never hides open work.
+Makes promotion honest: only you promote, and promoting never hides open work. Makes the tools and skills say what Vault really does, and shows all open loops in one list.
 
 - Promotion: promoted is now a label next to the status. Before, it replaced the status, so a promoted memory's open loop disappeared from every list and could not be closed in a batch. Merging into a promoted memory did the same.
 - Promotion: Vault no longer promotes memories by itself, neither for being recalled often nor on the AI's advice when saving. Being in the same project was enough to count as used, so a handful of recalls that found nothing could promote a whole project. Memories in heavy use are now suggested in Agent Review and through `vault_list_project_proposals`, at most 10 at a time, and only promoted when you accept.
@@ -12,6 +12,19 @@ Makes promotion honest: only you promote, and promoting never hides open work.
 - Open loops: reopening a closed loop clears its old outcome.
 - MCP: `vault_update_memory` can set and clear the promoted flag, and `vault_promote_memory` reports the status. `status: "promoted"` still works for saving, finding and updating.
 - Desktop: Restore in Agent Review brings a closed loop back as closed.
+- Open loops: memory loops and dedicated loops now show up together in recall, lists, counts, briefings and the desktop app. Each says its kind and which tool closes it. Before, dedicated loops were missing from recall and from the desktop list, so you may see more open loops after the upgrade. Nothing is converted.
+- Open loops: `vault_update_memory` can snooze a loop with `snoozed_until` and end the snooze with `null`. Replies say how many loops are snoozed. Before, the skills used a field that the tool ignored while it reported success. Closing a loop ends its snooze.
+- Open loops: closing a dedicated loop like a memory is refused, with the calls that do close it. Saving a debugging entry says that it stays open until it is closed.
+- MCP: all tools refuse fields they don't have, instead of ignoring them. Scripts that send such fields now get an error that names them.
+- MCP: project names work in any casing. An unknown project is an error with the closest names, instead of an empty result. Recall still answers, with a note.
+- MCP: date filters take a day or a timestamp and refuse anything else. `vault_find_memory` can filter by creation date and page through results.
+- Projects: `vault_list_projects` shows the type, version, ID and gate of each project. Projects from before v0.6.4 can be given their type in the desktop app under Projects, and the refusal on saving says how.
+- Project gate: tools and screens no longer say that the gate is never enforced. When it refuses a task, it names the loops that hold it.
+- Brains: the briefing shows a brain's canonical and reference memories, and says what was left out. Brains refuse unfinished work, but keep closed entries.
+- Clean-up: the lifecycle no longer archives memories with open or snoozed work.
+- Skills: corrected for both clients. They create a project before saving to it, cover both kinds of loops, save a finished fix as `resolved`, and link memories to their session. Vault Collab is explained only in its own skills. Install them again under Settings -> Client setup, which now shows when an installed guide is out of date and backs it up before replacing it.
+- Tests: every tool call in the skills, the README and the desktop prompts is compared with the real server.
+- CLI: errors are shown as one message, and recall says when a project doesn't exist.
 
 ## v0.7.0 - 2026-12-25
 

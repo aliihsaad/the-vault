@@ -41,7 +41,10 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { describeProjectType } from '../project-classification.js';
+import { ProjectClassifyModal } from './ProjectClassifyModal.js';
 import {
+  NO_PROJECT_DESCRIPTION,
   buildActivitySeries,
   buildMemoryTypeMetrics,
   buildMemoryWorkspaceSummary,
@@ -67,6 +70,8 @@ import {
 } from '../cockpit-metrics.js';
 import {
   buildLoopControlModel,
+  describeGate,
+  describeLoopSource,
   type LoopControlRow,
   type LoopControlRoutineFilter,
 } from '../open-loop-ui.js';
@@ -101,6 +106,7 @@ export function ProjectsOperationsView({
   const [deleteCandidate, setDeleteCandidate] = useState<ProjectCockpitRow | null>(null);
   const [deletingProjectSlug, setDeletingProjectSlug] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [classifyCandidate, setClassifyCandidate] = useState<ProjectCockpitRow | null>(null);
 
   useEffect(() => {
     void hydrate();
@@ -182,7 +188,7 @@ export function ProjectsOperationsView({
         label="Projects"
         title="Project radar"
         text="Work projects and brain contexts are intentionally separated so delivery activity never looks like durable agent memory."
-        chips={[`${visibleRows.length}/${rows.length} visible`, `${groupedRows.workProjects.length} work projects`, `${groupedRows.brains.length} brains`, `${activeWorkspaces} linked workspaces`]}
+        chips={[`${visibleRows.length}/${rows.length} visible`, `${groupedRows.workProjects.length} work projects`, `${groupedRows.brains.length} brains`, ...(groupedRows.unclassified.length > 0 ? [`${groupedRows.unclassified.length} unclassified`] : []), `${activeWorkspaces} linked workspaces`]}
         onRefresh={() => void refreshAll()}
         loading={loading}
       />
@@ -211,6 +217,21 @@ export function ProjectsOperationsView({
             <div className="empty-state">No projects match the current search.</div>
           ) : (
             <div className="ops-project-groups">
+              {visibleGroups.unclassified.length > 0 ? (
+                <ProjectDirectoryGroup
+                  kind="unclassified"
+                  icon={<Tags size={17} />}
+                  title="Unclassified"
+                  description="From an older Vault. Agents can only save here once you choose a type."
+                  rows={visibleGroups.unclassified}
+                  deletingProjectSlug={deletingProjectSlug}
+                  onClassify={setClassifyCandidate}
+                  onDelete={(row) => {
+                    setDeleteError(null);
+                    setDeleteCandidate(row);
+                  }}
+                />
+              ) : null}
               <ProjectDirectoryGroup
                 kind="work"
                 icon={<FolderOpen size={17} />}
@@ -252,6 +273,17 @@ export function ProjectsOperationsView({
             }
           }}
           onConfirm={() => void confirmDeleteProject()}
+        />
+      ) : null}
+
+      {classifyCandidate ? (
+        <ProjectClassifyModal
+          project={classifyCandidate}
+          onClose={() => setClassifyCandidate(null)}
+          onClassified={async () => {
+            setClassifyCandidate(null);
+            await refreshAll();
+          }}
         />
       ) : null}
     </div>
@@ -464,9 +496,16 @@ export function FilteredMemoryWorkspaceView({
   );
 }
 
-export function LoopsOperationsView({ onOpenMemory }: { onOpenMemory?: (itemUid: string) => void }) {
+export function LoopsOperationsView({
+  projects,
+  onOpenMemory,
+}: {
+  projects: VaultProject[];
+  onOpenMemory?: (itemUid: string) => void;
+}) {
   const [loops, setLoops] = useState<VaultOpenLoop[]>([]);
-  const [shadowTelemetry, setShadowTelemetry] = useState<VaultOpenLoopShadowTelemetry | null>(null);
+  const [snoozedCount, setSnoozedCount] = useState(0);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [projectFilter, setProjectFilter] = useState('all');
   const [bucketFilter, setBucketFilter] = useState<'all' | VaultOpenLoopBucket>('all');
   const [routineFilter, setRoutineFilter] = useState<LoopControlRoutineFilter>('all');
@@ -481,12 +520,12 @@ export function LoopsOperationsView({ onOpenMemory }: { onOpenMemory?: (itemUid:
   async function hydrate() {
     setLoading(true);
     try {
-      const [response, telemetryResponse] = await Promise.all([
+      const [response, countResponse] = await Promise.all([
         window.vaultAPI.getOpenLoops(),
-        window.vaultAPI.getOpenLoopShadowTelemetry(),
+        window.vaultAPI.countOpenLoops(),
       ]);
       if (response.success) setLoops(response.data || []);
-      if (telemetryResponse.success) setShadowTelemetry(telemetryResponse.data || null);
+      if (countResponse.success) setSnoozedCount(countResponse.data?.snoozed ?? 0);
     } finally {
       setLoading(false);
     }
@@ -496,14 +535,19 @@ export function LoopsOperationsView({ onOpenMemory }: { onOpenMemory?: (itemUid:
     const response = await window.vaultAPI.resolveLoop({
       itemUid: loop.itemUid,
       outcome: 'fixed',
-      resolutionNote: 'Resolved from the legacy memory-derived Loops control surface.',
+      resolutionNote: 'Resolved from the Loops screen.',
     });
-    if (response.success) void hydrate();
+    finishAction(response, 'Failed to resolve the loop');
   }
 
   async function snooze(loop: VaultOpenLoop) {
     const snoozedUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const response = await window.vaultAPI.updateMemory(loop.itemUid, { snoozedUntil });
+    finishAction(response, 'Failed to snooze the loop');
+  }
+
+  function finishAction(response: { success: boolean; error?: string }, fallback: string) {
+    setActionError(response.success ? null : response.error || fallback);
     if (response.success) void hydrate();
   }
 
@@ -530,19 +574,15 @@ export function LoopsOperationsView({ onOpenMemory }: { onOpenMemory?: (itemUid:
       <OpsIntro
         label="Loops"
         title="Open-loop control"
-        text="Loop pressure comes from active memories with next steps and stagnant debugging threads. Actions update the underlying memory item."
-        chips={[`${model.metrics.total} open`, `${model.metrics.high} high-priority`, `${model.metrics.stale} stale`]}
+        text="Every open loop in this vault: memories with next steps, open debugging entries, and dedicated loops."
+        chips={[`${model.metrics.total} open`, `${snoozedCount} snoozed`, `${model.metrics.high} high-priority`, `${model.metrics.stale} stale`]}
         onRefresh={() => void hydrate()}
         loading={loading}
       />
 
-      {shadowTelemetry ? (
-        <div className="note-card" role="status">
-          <p>
-            Shadow mode: legacy memory-derived loops {shadowTelemetry.legacyCount}, dedicated v2 loops {shadowTelemetry.dedicatedCount}, divergence {shadowTelemetry.divergence}. Gate enforcement is off.
-          </p>
-        </div>
-      ) : null}
+      <div className="note-card" role="status">
+        <p>{describeGate(projects, projectFilter)}</p>
+      </div>
 
       <section className="ops-loop-kpi-grid" aria-label="Loop pressure metrics">
         <LoopKpiCard icon={<Gauge size={18} />} label="Visible queue" value={model.metrics.visible} detail={`${model.metrics.total} active loops loaded`} tone="cyan" />
@@ -612,6 +652,7 @@ export function LoopsOperationsView({ onOpenMemory }: { onOpenMemory?: (itemUid:
 
         <LoopInspector
           row={model.selected}
+          error={actionError}
           onOpenMemory={onOpenMemory}
           onSnooze={snooze}
           onResolve={resolve}
@@ -678,8 +719,8 @@ function LoopTicket({
           {nextAction}
         </span>
         <span className="ops-loop-ticket-meta">
-          <span><RoutineGlyph routineType={loop.routineType} />{loop.routineType || 'general'}</span>
-          <span>{loop.memoryType}</span>
+          {loop.kind === 'memory' ? <span><RoutineGlyph routineType={loop.routineType} />{loop.routineType || 'general'}</span> : null}
+          <span>{describeLoopSource(loop).label}</span>
           <span>score {Math.round(loop.score)}</span>
           {loop.recentlyReferenced ? <span>recent</span> : null}
           {loop.tags.slice(0, 2).map((tag) => <span key={tag}>#{tag}</span>)}
@@ -691,11 +732,13 @@ function LoopTicket({
 
 function LoopInspector({
   row,
+  error,
   onOpenMemory,
   onSnooze,
   onResolve,
 }: {
   row: LoopControlRow | null;
+  error: string | null;
   onOpenMemory?: (itemUid: string) => void;
   onSnooze: (loop: VaultOpenLoop) => Promise<void>;
   onResolve: (loop: VaultOpenLoop) => Promise<void>;
@@ -710,6 +753,7 @@ function LoopInspector({
   }
 
   const { loop, staleness, nextAction, signals, pressure } = row;
+  const source = describeLoopSource(loop);
 
   return (
     <aside className={`panel ops-loop-inspector ops-loop-inspector-${loop.bucket}`}>
@@ -732,25 +776,31 @@ function LoopInspector({
         </div>
       </div>
 
-      <div className="ops-loop-inspector-actions">
-        <button type="button" className="header-button" onClick={() => onOpenMemory?.(loop.itemUid)}>
-          <Eye size={15} />
-          <span>Open</span>
-        </button>
-        <button type="button" className="header-button" onClick={() => void onSnooze(loop)}>
-          <Clock3 size={15} />
-          <span>Snooze 1d</span>
-        </button>
-        <button type="button" className="primary-button" onClick={() => void onResolve(loop)}>
-          <CheckCircle2 size={15} />
-          <span>Resolve fixed</span>
-        </button>
-      </div>
+      {source.closesInOneClick ? (
+        <div className="ops-loop-inspector-actions">
+          <button type="button" className="header-button" onClick={() => onOpenMemory?.(loop.itemUid)}>
+            <Eye size={15} />
+            <span>Open</span>
+          </button>
+          <button type="button" className="header-button" onClick={() => void onSnooze(loop)}>
+            <Clock3 size={15} />
+            <span>Snooze 1d</span>
+          </button>
+          <button type="button" className="primary-button" onClick={() => void onResolve(loop)}>
+            <CheckCircle2 size={15} />
+            <span>Resolve fixed</span>
+          </button>
+        </div>
+      ) : null}
+      {source.note ? <div className="note-card"><p>{source.note}</p></div> : null}
+      {error ? <p className="error-text" role="alert">{error}</p> : null}
 
       <div className="ops-loop-inspector-grid">
         <LoopInspectorMetric label="Project" value={loop.project} />
-        <LoopInspectorMetric label="Memory" value={loop.memoryType} />
-        <LoopInspectorMetric label="Routine" value={loop.routineType || 'general'} />
+        <LoopInspectorMetric label="Kind" value={source.label} />
+        {loop.kind === 'dedicated'
+          ? <LoopInspectorMetric label="State" value={loop.state.replace(/_/g, ' ')} />
+          : <LoopInspectorMetric label="Routine" value={loop.routineType || 'general'} />}
         <LoopInspectorMetric label="Score" value={String(Math.round(loop.score))} />
       </div>
 
@@ -1486,14 +1536,16 @@ function ProjectDirectoryGroup({
   description,
   rows,
   deletingProjectSlug,
+  onClassify,
   onDelete,
 }: {
-  kind: 'work' | 'brain';
+  kind: 'work' | 'brain' | 'unclassified';
   icon: ReactNode;
   title: string;
   description: string;
   rows: ProjectCockpitRow[];
   deletingProjectSlug: string | null;
+  onClassify?: (row: ProjectCockpitRow) => void;
   onDelete: (row: ProjectCockpitRow) => void;
 }) {
   return (
@@ -1523,7 +1575,9 @@ function ProjectDirectoryGroup({
             <ProjectOpsRow
               key={row.name}
               row={row}
+              kind={kind}
               deleting={deletingProjectSlug === row.slug}
+              onClassify={onClassify ? () => onClassify(row) : undefined}
               onDelete={() => onDelete(row)}
             />
           ))}
@@ -1535,29 +1589,35 @@ function ProjectDirectoryGroup({
 
 function ProjectOpsRow({
   row,
+  kind,
   deleting,
+  onClassify,
   onDelete,
 }: {
   row: ProjectCockpitRow;
+  kind: 'work' | 'brain' | 'unclassified';
   deleting: boolean;
+  onClassify?: () => void;
   onDelete: () => void;
 }) {
   const isFallbackTarget = row.slug === DELETE_PROJECT_TARGET_SLUG;
-  const isBrain = row.projectType === 'brain_context';
 
   return (
-    <div className={`ops-project-table-row ops-project-table-row-${isBrain ? 'brain' : 'work'}`} role="row">
+    <div className={`ops-project-table-row ops-project-table-row-${kind}`} role="row">
       <div className="ops-project-name-cell" role="cell">
         <strong title={row.name}>{row.name}</strong>
         <div className="ops-project-name-meta">
           <span>{row.slug}</span>
-          <span className={`ops-project-kind-badge ops-project-kind-badge-${isBrain ? 'brain' : 'work'}`}>
-            {isBrain ? 'Brain' : 'Work'}
+          <span className={`ops-project-kind-badge ops-project-kind-badge-${kind}`}>
+            {describeProjectType(row.projectType)}
           </span>
+          {onClassify ? (
+            <button type="button" className="ops-project-classify-button" onClick={onClassify}>Choose a type</button>
+          ) : null}
         </div>
       </div>
       <span className="ops-project-memory-cell" role="cell">{formatCompactNumber(row.memoryCount)}</span>
-      <span className="ops-project-description-cell" role="cell" title={row.description}>{row.description}</span>
+      <span className="ops-project-description-cell" role="cell" title={row.description ?? undefined}>{row.description ?? NO_PROJECT_DESCRIPTION}</span>
       <span className="ops-project-created-cell" role="cell" title={row.createdAt || 'not recorded'}>{formatShortDate(row.createdAt)}</span>
       <span className="ops-project-action-cell" role="cell">
         <button

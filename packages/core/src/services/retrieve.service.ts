@@ -3,13 +3,12 @@
 // Find, filter, recall, and get memory items.
 // ============================================================================
 
-import { eq, ne, and, like, desc, asc, gte, lte, sql, or, inArray, notInArray } from 'drizzle-orm';
+import { eq, ne, and, like, desc, gte, lte, sql, or, inArray, notInArray } from 'drizzle-orm';
 import { existsSync, unlinkSync } from 'node:fs';
 import { memoryItems } from '../database/schema.js';
+import { isClosedStatus } from '../rules/controlled-values.js';
 import {
-  CountOpenLoopsInputSchema,
   FindMemoryQuerySchema,
-  ListOpenLoopsInputSchema,
   RecallQuerySchema,
   ResolveLoopBatchInputSchema,
   ResolveLoopInputSchema,
@@ -31,12 +30,19 @@ import {
 import { mapMemoryRow, persistMemoryFile } from './memory-record.js';
 import { recordUse, resolvePromotion } from './promotion.service.js';
 import { logActivity } from './log.service.js';
+import { refuseNextStepsInBrain } from './brain-guard.js';
+import { isDedicatedLoop, refuseClosingWithoutEvidence } from './dedicated-loop-closure.service.js';
+import { isOpenLoopServiceError } from './open-loop-errors.js';
+import { openLoopReasonForRow, parseNextSteps, rankOpenLoops } from './open-loop-reader.service.js';
+import { closestProjectNames, findProjectRow } from './project-lookup.service.js';
 import { getProject, resolveCanonicalProjectName } from './project.service.js';
 import { isEnrichmentAvailable, reRankWithLLM, generateContextSummary } from './enrichment.service.js';
 import { expandRecallWithRelated, surfaceProactiveContext } from './agent-duties.service.js';
+import { futureMoment } from '../utils/date-input.js';
 import { now } from '../utils/datetime.js';
 import { extractMemoryUidTokens, pickMentionedUids } from '../utils/memory-uid.js';
 import type {
+  DedicatedLoopClosure,
   MemoryItem,
   MemoryItemDetail,
   MemoryUpdates,
@@ -44,25 +50,10 @@ import type {
   MemoryPack,
   FindMemoryQuery,
   RecallQuery,
-  OpenLoop,
-  OpenLoopBucket,
   ResolveLoopInput,
-  ListOpenLoopsInput,
-  ListOpenLoopsResult,
-  OpenLoopListItem,
-  CountOpenLoopsInput,
-  CountOpenLoopsResult,
   ResolveLoopBatchResult,
   ResolveLoopBatchInput,
 } from '../types/index.js';
-import {
-  OPEN_LOOP_PRIORITY_WEIGHT,
-  OPEN_LOOP_ROUTINE_WEIGHT,
-  OPEN_LOOP_RECENT_REFERENCE_BOOST,
-  OPEN_LOOP_RECENT_REFERENCE_DAYS,
-  OPEN_LOOP_BUCKET_HIGH_THRESHOLD,
-  OPEN_LOOP_BUCKET_MEDIUM_THRESHOLD,
-} from '../rules/controlled-values.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type * as schema from '../database/schema.js';
 
@@ -238,10 +229,10 @@ export async function recallContext(
 
   // Step 1: Get broad candidate set. Resolve the project through the registry
   // so slug/casing variants ("vault-collab", "VAULT COLLAB") reach the
-  // canonical stored name instead of silently matching nothing.
-  const projectName = validated.project
-    ? resolveCanonicalProjectName(db, validated.project)
-    : undefined;
+  // canonical stored name instead of silently matching nothing. A project that
+  // doesn't exist yet is how a new one starts, so recall answers and says so.
+  const knownProject = validated.project ? findProjectRow(db, validated.project) : null;
+  const projectName = knownProject?.name ?? validated.project;
   const conditions = [];
   if (projectName) {
     conditions.push(requestedItemUids.length > 0
@@ -307,6 +298,11 @@ export async function recallContext(
     totalCandidates: candidates.length,
     topScore: topMatches.length > 0 ? topMatches[0].score : 0,
     openLoops: [],
+    openLoopTotal: 0,
+    snoozedLoops: 0,
+    ...(projectName && !knownProject
+      ? { unknownProject: { name: projectName, closest: closestProjectNames(db, projectName) } }
+      : {}),
   };
 
   const expandedPack = expandRecallWithRelated(db, pack, topMatches);
@@ -356,7 +352,10 @@ export async function recallContext(
   // urgent few. expandRecallWithRelated may have widened the result set
   // beyond the original limit, so the cap is independent.
   const OPEN_LOOPS_RECALL_CAP = 5;
-  expandedPack.openLoops = getOpenLoops(db, projectName).slice(0, OPEN_LOOPS_RECALL_CAP);
+  const openLoops = rankOpenLoops(db, projectName);
+  expandedPack.openLoops = openLoops.loops.slice(0, OPEN_LOOPS_RECALL_CAP);
+  expandedPack.openLoopTotal = openLoops.loops.length;
+  expandedPack.snoozedLoops = openLoops.snoozed;
 
   for (const match of expandedPack.topMatches) {
     const { item } = match;
@@ -511,12 +510,11 @@ export function updateMemory(
 
   if (!row) return null;
 
-  if (updates.nextSteps !== undefined) {
-    const normalizedNextSteps = normalizeOrderedValues(updates.nextSteps);
-    const project = getProject(db, row.project);
-    if (project?.projectType === 'brain_context' && normalizedNextSteps.length > 0) {
-      throw new Error('Brain contexts cannot store non-empty next_steps; route executable work to a Work Project');
-    }
+  const promotion = resolvePromotion(row, updates);
+  const reopens = promotion.status !== undefined && !isClosedStatus(promotion.status);
+  if (updates.nextSteps !== undefined || reopens) {
+    const nextSteps = updates.nextSteps ? normalizeOrderedValues(updates.nextSteps) : parseNextSteps(row.nextStepsJson);
+    refuseNextStepsInBrain(getProject(db, row.project), nextSteps);
   }
 
   const setValues: Record<string, unknown> = {
@@ -529,7 +527,7 @@ export function updateMemory(
   if (updates.subject !== undefined) setValues.subject = updates.subject.trim();
   if (updates.summary !== undefined) setValues.summary = updates.summary.trim();
   if (updates.content !== undefined) setValues.content = updates.content?.trim() || null;
-  Object.assign(setValues, resolvePromotion(row, updates));
+  Object.assign(setValues, promotion);
   if (updates.priority !== undefined) setValues.priority = updates.priority;
   if (updates.routineType !== undefined)
     setValues.routineType = updates.routineType?.trim() || null;
@@ -544,7 +542,7 @@ export function updateMemory(
   if (updates.relatedFiles !== undefined)
     setValues.relatedFilesJson = JSON.stringify(normalizeRelatedFiles(updates.relatedFiles));
   if (updates.snoozedUntil !== undefined)
-    setValues.snoozedUntil = updates.snoozedUntil ?? null;
+    setValues.snoozedUntil = updates.snoozedUntil === null ? null : futureMoment(updates.snoozedUntil, 'snoozedUntil');
   if (updates.outcome !== undefined)
     setValues.outcome = updates.outcome ?? null;
 
@@ -766,255 +764,6 @@ export function confirmMemoryDelete(
 }
 
 // ---------------------------------------------------------------------------
-// getOpenLoops — Surface unfinished work using derived priority buckets
-//
-// Plan vm_-wkwx67j33XDx2aE + addendum vm_aoMAWT1zG56tt9M0. Pure query-side
-// scoring (no stored bucket). Sources: active memories with non-empty
-// next_steps, plus active debugging items (which signal unfinished work
-// even without explicit next steps). Snoozed and terminal-status items
-// are excluded.
-// ---------------------------------------------------------------------------
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-export function parseNextStepsForOpenLoop(raw: string | null): string[] {
-  const value = raw?.trim();
-  if (!value || value === '[]') return [];
-
-  try {
-    const parsed = JSON.parse(value);
-    if (Array.isArray(parsed)) {
-      return parsed
-        .filter((step): step is string => typeof step === 'string')
-        .map((step) => step.trim())
-        .filter(Boolean);
-    }
-    if (typeof parsed === 'string' && parsed.trim()) return [parsed.trim()];
-    return [];
-  } catch {
-    return [value].filter(Boolean);
-  }
-}
-
-function parseStringArray(raw: string | null): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((value): value is string => typeof value === 'string')
-      .map((value) => value.trim())
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
-function getExplicitOpenLoopRows(
-  db: DB,
-  filters: {
-    project?: string;
-    priority?: string;
-    createdFrom?: string;
-    createdTo?: string;
-  },
-): Array<typeof memoryItems.$inferSelect> {
-  const conditions = [
-    eq(memoryItems.status, 'active'),
-    sql`${memoryItems.nextStepsJson} IS NOT NULL`,
-    sql`TRIM(${memoryItems.nextStepsJson}) NOT IN ('', '[]')`,
-  ];
-
-  if (filters.project) {
-    conditions.push(eq(memoryItems.project, filters.project));
-  }
-  if (filters.priority) {
-    conditions.push(eq(memoryItems.priority, filters.priority));
-  }
-  if (filters.createdFrom) {
-    conditions.push(gte(memoryItems.createdAt, filters.createdFrom));
-  }
-  if (filters.createdTo) {
-    conditions.push(lte(memoryItems.createdAt, filters.createdTo));
-  }
-
-  return db
-    .select()
-    .from(memoryItems)
-    .where(and(...conditions))
-    .orderBy(asc(memoryItems.updatedAt), asc(memoryItems.id))
-    .all();
-}
-
-function toOpenLoopListItem(row: typeof memoryItems.$inferSelect): OpenLoopListItem | null {
-  const nextSteps = parseNextStepsForOpenLoop(row.nextStepsJson);
-  if (nextSteps.length === 0) {
-    return null;
-  }
-
-  return {
-    itemUid: row.itemUid,
-    title: row.title,
-    project: row.project,
-    memoryType: row.memoryType as OpenLoopListItem['memoryType'],
-    subject: row.subject,
-    priority: row.priority as OpenLoopListItem['priority'],
-    tags: parseStringArray(row.tagsJson),
-    nextSteps,
-    lastAccessedAt: row.lastAccessedAt,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  };
-}
-
-function hasAllTags(item: OpenLoopListItem, requestedTags: string[]): boolean {
-  if (requestedTags.length === 0) {
-    return true;
-  }
-
-  const itemTags = new Set(item.tags.map((tag) => tag.toLowerCase()));
-  return requestedTags.every((tag) => itemTags.has(tag.toLowerCase()));
-}
-
-function getExplicitOpenLoopItems(
-  db: DB,
-  filters: {
-    project?: string;
-    tags?: string[];
-    priority?: string;
-    createdFrom?: string;
-    createdTo?: string;
-  },
-): OpenLoopListItem[] {
-  const requestedTags = filters.tags ?? [];
-  return getExplicitOpenLoopRows(db, filters)
-    .map(toOpenLoopListItem)
-    .filter((item): item is OpenLoopListItem => Boolean(item))
-    .filter((item) => hasAllTags(item, requestedTags));
-}
-
-export function listOpenLoops(
-  db: DB,
-  input: ListOpenLoopsInput = {},
-): ListOpenLoopsResult {
-  const validated = ListOpenLoopsInputSchema.parse(input);
-  const items = getExplicitOpenLoopItems(db, validated);
-  const page = items.slice(validated.offset, validated.offset + validated.limit);
-
-  return {
-    source: 'legacy_memory_items',
-    total: items.length,
-    limit: validated.limit,
-    offset: validated.offset,
-    hasMore: validated.offset + validated.limit < items.length,
-    generatedAt: now(),
-    items: page,
-  };
-}
-
-export function countOpenLoops(
-  db: DB,
-  input: CountOpenLoopsInput = {},
-): CountOpenLoopsResult {
-  const validated = CountOpenLoopsInputSchema.parse(input);
-  const items = getExplicitOpenLoopItems(db, validated);
-  const result: CountOpenLoopsResult = {
-    source: 'legacy_memory_items',
-    total: items.length,
-    generatedAt: now(),
-  };
-
-  if (validated.byProject) {
-    result.byProject = {};
-    const projects = [...new Set(items.map((item) => item.project))]
-      .sort((left, right) => left.toLowerCase().localeCompare(right.toLowerCase()));
-    for (const project of projects) {
-      result.byProject[project] = items.filter((item) => item.project === project).length;
-    }
-  }
-
-  return result;
-}
-
-function bucketForScore(score: number): OpenLoopBucket {
-  if (score >= OPEN_LOOP_BUCKET_HIGH_THRESHOLD) return 'high';
-  if (score >= OPEN_LOOP_BUCKET_MEDIUM_THRESHOLD) return 'medium';
-  return 'low';
-}
-
-export function getOpenLoops(db: DB, project?: string): OpenLoop[] {
-  const nowDate = new Date();
-  const nowIso = nowDate.toISOString();
-
-  const conditions = [
-    eq(memoryItems.status, 'active'),
-    sql`(${memoryItems.snoozedUntil} IS NULL OR ${memoryItems.snoozedUntil} <= ${nowIso})`,
-  ];
-  if (project) {
-    conditions.push(eq(memoryItems.project, project));
-  }
-
-  const rows = db
-    .select()
-    .from(memoryItems)
-    .where(and(...conditions))
-    .all();
-
-  const loops: OpenLoop[] = [];
-
-  for (const row of rows) {
-    const item = mapMemoryRow(row);
-    const hasNextSteps = item.nextSteps.length > 0;
-    const isStaleDebugging = item.routineType === 'debugging';
-    if (!hasNextSteps && !isStaleDebugging) continue;
-
-    const updatedMs = new Date(item.updatedAt).getTime();
-    const daysOpen = Math.max(0, Math.floor((nowDate.getTime() - updatedMs) / DAY_MS));
-
-    const lastAccess = item.lastAccessedAt ? new Date(item.lastAccessedAt).getTime() : null;
-    const recentlyReferenced =
-      lastAccess !== null &&
-      (nowDate.getTime() - lastAccess) <= OPEN_LOOP_RECENT_REFERENCE_DAYS * DAY_MS;
-
-    const priorityWeight = OPEN_LOOP_PRIORITY_WEIGHT[item.priority] ?? 5;
-    const routineWeight = item.routineType
-      ? (OPEN_LOOP_ROUTINE_WEIGHT[item.routineType] ?? 0)
-      : 0;
-    const recencyBoost = recentlyReferenced ? OPEN_LOOP_RECENT_REFERENCE_BOOST : 0;
-
-    const score = priorityWeight + daysOpen * 2 + recencyBoost + routineWeight;
-
-    loops.push({
-      itemUid: item.itemUid,
-      title: item.title,
-      project: item.project,
-      memoryType: item.memoryType,
-      subject: item.subject,
-      summary: item.summary,
-      priority: item.priority,
-      routineType: item.routineType,
-      tags: item.tags,
-      nextSteps: item.nextSteps,
-      lastUpdated: item.updatedAt,
-      lastAccessedAt: item.lastAccessedAt,
-      daysOpen,
-      score,
-      bucket: bucketForScore(score),
-      recentlyReferenced,
-    });
-  }
-
-  const bucketOrder: Record<OpenLoopBucket, number> = { high: 0, medium: 1, low: 2 };
-  loops.sort((left, right) => {
-    const bucketDiff = bucketOrder[left.bucket] - bucketOrder[right.bucket];
-    if (bucketDiff !== 0) return bucketDiff;
-    if (right.score !== left.score) return right.score - left.score;
-    return right.daysOpen - left.daysOpen;
-  });
-
-  return loops;
-}
-
-// ---------------------------------------------------------------------------
 // resolveLoop — Close an open loop with an outcome.
 //
 // Atomic single-call close: sets status='resolved', stores the outcome enum
@@ -1034,7 +783,10 @@ export function resolveLoop(
     .from(memoryItems)
     .where(eq(memoryItems.itemUid, validated.itemUid))
     .get();
-  if (!row) return null;
+  if (!row) {
+    if (isDedicatedLoop(db, validated.itemUid)) refuseClosingWithoutEvidence(db, validated.itemUid, validated.outcome);
+    return null;
+  }
 
   const timestamp = now();
   const note = validated.resolutionNote?.trim();
@@ -1047,6 +799,7 @@ export function resolveLoop(
       status: 'resolved',
       outcome: validated.outcome,
       content: nextContent,
+      snoozedUntil: null,
       updatedAt: timestamp,
     })
     .where(eq(memoryItems.itemUid, validated.itemUid))
@@ -1105,7 +858,7 @@ export function resolveLoopBatch(
       .where(eq(memoryItems.itemUid, item.itemUid))
       .get();
 
-    if (!row) {
+    if (!row && !isDedicatedLoop(db, item.itemUid)) {
       failed.push({
         itemUid: item.itemUid,
         reason: 'not_found',
@@ -1114,11 +867,11 @@ export function resolveLoopBatch(
       continue;
     }
 
-    if (row.status !== 'active' || parseNextStepsForOpenLoop(row.nextStepsJson).length === 0) {
+    if (row && !openLoopReasonForRow(db, row)) {
       failed.push({
         itemUid: item.itemUid,
         reason: 'not_open_loop',
-        message: 'Memory item is not an active explicit open loop.',
+        message: 'This memory is not an open loop. Nothing was changed.',
       });
       continue;
     }
@@ -1142,6 +895,16 @@ export function resolveLoopBatch(
       resolved.push(item.itemUid);
       resolvedItems.push(updated);
     } catch (error) {
+      if (isOpenLoopServiceError(error)) {
+        const closure = error.details['closure'] as DedicatedLoopClosure | undefined;
+        failed.push({
+          itemUid: item.itemUid,
+          reason: closure ? 'dedicated_loop' : 'not_open_loop',
+          message: error.message,
+          ...(closure ? { closure } : {}),
+        });
+        continue;
+      }
       failed.push({
         itemUid: item.itemUid,
         reason: 'internal_error',

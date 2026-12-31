@@ -462,6 +462,8 @@ function memoryPack(): MemoryPack {
     totalCandidates: 12,
     topScore: 100,
     openLoops: [],
+    openLoopTotal: 0,
+    snoozedLoops: 0,
   };
 }
 

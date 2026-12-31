@@ -27,6 +27,7 @@ import {
   getOpenLoopInstallationDefaults,
 } from './open-loop-policy.service.js';
 import { logActivity } from './log.service.js';
+import { findProjectRow, requireProjectRow, type ProjectRow } from './project-lookup.service.js';
 import type {
   AddProjectRelationshipInput,
   CreateProjectInput,
@@ -42,22 +43,12 @@ import type * as schema from '../database/schema.js';
 type DB = BetterSQLite3Database<typeof schema>;
 
 /**
- * Find an existing project whose slug matches the input name's slug.
- * Returns the canonical row (first-saved casing wins) or null.
- */
-function findProjectBySlug(db: DB, name: string): typeof projects.$inferSelect | null {
-  const targetSlug = slugify(name);
-  const rows = db.select().from(projects).all();
-  return rows.find((row) => slugify(row.name) === targetSlug) ?? null;
-}
-
-/**
  * Resolve a caller-supplied project name (any casing, or slug form like
  * "vault-collab") to the canonical stored name (e.g. "Vault Collab").
  * Returns the input unchanged when no project matches.
  */
 export function resolveCanonicalProjectName(db: DB, name: string): string {
-  const existing = findProjectBySlug(db, name);
+  const existing = findProjectRow(db, name);
   return existing ? existing.name : name;
 }
 
@@ -124,7 +115,7 @@ export function createProject(
   const timestamp = now();
   const name = validated.name;
 
-  const existing = findProjectBySlug(db, name);
+  const existing = findProjectRow(db, name);
   if (existing) {
     ensureProjectDirs(vaultRoot, slugify(existing.name));
     const mapped = mapProjectRow(existing);
@@ -190,7 +181,7 @@ export function ensureProject(
   vaultRoot: string,
   name: string,
 ): string {
-  const existing = findProjectBySlug(db, name);
+  const existing = findProjectRow(db, name);
   if (existing) {
     ensureProjectDirs(vaultRoot, slugify(existing.name));
     return existing.name;
@@ -315,12 +306,20 @@ export function getProjectsMomentum(db: DB, referenceDate?: Date): ProjectMoment
 }
 
 /**
- * Get a single project by name. Slug-matched so casing variants resolve
- * to the canonical row. Includes relationships.
+ * Get a single project by name or ID, whatever the casing. Includes
+ * relationships.
  */
-export function getProject(db: DB, name: string): Project | null {
-  const row = findProjectBySlug(db, name);
-  if (!row) return null;
+export function getProject(db: DB, identifier: string): Project | null {
+  const row = findProjectRow(db, identifier);
+  return row ? withRelationships(db, row) : null;
+}
+
+/** Like getProject, but an unknown project is an error that names the closest ones. */
+export function requireProject(db: DB, identifier: string): Project {
+  return withRelationships(db, requireProjectRow(db, identifier));
+}
+
+function withRelationships(db: DB, row: ProjectRow): Project {
   return {
     ...mapProjectRow(row),
     relationships: listProjectRelationships(db, row.name),
@@ -336,7 +335,7 @@ export function updateProjectDescription(
   name: string,
   description: string | null,
 ): Project | null {
-  const existing = findProjectBySlug(db, name);
+  const existing = findProjectRow(db, name);
   if (!existing) return null;
 
   db.update(projects)
@@ -362,7 +361,7 @@ function isProjectLinkType(value: string): value is ProjectLinkType {
  * resolve to the same set of relationships.
  */
 export function listProjectRelationships(db: DB, projectName: string): ProjectRelationship[] {
-  const canonical = findProjectBySlug(db, projectName);
+  const canonical = findProjectRow(db, projectName);
   const target = canonical?.name ?? projectName;
   const rows = db
     .select()
@@ -386,8 +385,8 @@ export function addProjectRelationship(
   db: DB,
   input: AddProjectRelationshipInput,
 ): ProjectRelationship {
-  const sourceCanonical = findProjectBySlug(db, input.sourceProject)?.name ?? input.sourceProject;
-  const targetCanonical = findProjectBySlug(db, input.targetProject)?.name ?? input.targetProject;
+  const sourceCanonical = requireProjectRow(db, input.sourceProject).name;
+  const targetCanonical = requireProjectRow(db, input.targetProject).name;
 
   if (sourceCanonical === targetCanonical) {
     throw new Error(`A project cannot have a relationship to itself: ${sourceCanonical}`);
@@ -474,7 +473,7 @@ export function mergeProject(
   const relocateFiles = options.relocateFiles !== false;
   const decidedBy = options.decidedBy ?? 'system';
 
-  const sourceRow = findProjectBySlug(db, sourceName);
+  const sourceRow = findProjectRow(db, sourceName);
   if (!sourceRow) {
     throw new Error(`Source project not found: ${sourceName}`);
   }
@@ -484,7 +483,7 @@ export function mergeProject(
 
   // Ensure target exists and resolve to its canonical name.
   const targetCanonicalName = ensureProject(db, vaultRoot, targetName);
-  const targetRow = findProjectBySlug(db, targetCanonicalName)!;
+  const targetRow = findProjectRow(db, targetCanonicalName)!;
   const targetSlug = slugify(targetCanonicalName);
   ensureProjectDirs(vaultRoot, targetSlug);
 

@@ -32,28 +32,34 @@ function project(overrides: Partial<Project> = {}): Project {
 }
 
 describe('requireTypedProjectForAgentWrite', () => {
+  const lookup = (found: Project | null, closest: string[] = []) => ({
+    getProject: vi.fn(() => found),
+    closestProjectNames: () => closest,
+  });
+
   it.each(['work_project', 'brain_context'] as const)(
     'allows an existing %s project',
     (projectType) => {
       const existing = project({ projectType });
-      const getProject = vi.fn(() => existing);
+      const projects = lookup(existing);
 
-      expect(requireTypedProjectForAgentWrite({ getProject }, existing.name)).toBe(existing);
-      expect(getProject).toHaveBeenCalledWith(existing.name);
+      expect(requireTypedProjectForAgentWrite(projects, existing.name)).toBe(existing);
+      expect(projects.getProject).toHaveBeenCalledWith(existing.name);
     },
   );
 
-  it('requires agents to create a missing project with an explicit type', () => {
-    expect(() => requireTypedProjectForAgentWrite({ getProject: () => null }, 'new-project'))
-      .toThrow(
-        'Call vault_create_project first and explicitly choose project_type "work_project" or "brain_context".',
-      );
+  it('sends agents to the user before they create a missing project', () => {
+    const attempt = () => requireTypedProjectForAgentWrite(lookup(null, ['new-projects']), 'new-project');
+    expect(attempt).toThrow('Did you mean "new-projects"?');
+    expect(attempt).toThrow('ask the user, then call vault_create_project');
+    expect(attempt).toThrow('needs description and canonical_root');
   });
 
-  it('rejects legacy unclassified projects until they are classified', () => {
-    const existing = project({ name: 'legacy-project', projectType: 'unclassified' });
-
-    expect(() => requireTypedProjectForAgentWrite({ getProject: () => existing }, existing.name))
-      .toThrow('Classify it as "work_project" or "brain_context" before an agent writes to it.');
+  it('says how to classify a project that has no type yet', () => {
+    const existing = project({ name: 'legacy-project', projectType: 'unclassified', version: 4 });
+    const attempt = () => requireTypedProjectForAgentWrite(lookup(existing), 'Legacy-Project');
+    expect(attempt).toThrow('Ask the user whether it is a work_project or a brain_context');
+    expect(attempt).toThrow('vault_classify_project with project: "legacy-project"');
+    expect(attempt).toThrow('expected_version: 4');
   });
 });

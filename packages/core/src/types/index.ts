@@ -116,6 +116,8 @@ export interface SaveMemoryResult {
   vaultPath: string;
   /** Another project the related files point to; the item stays in the requested project. */
   projectSuggestion?: string | null;
+  /** Why the saved memory now counts as an open loop, or null when it doesn't. */
+  openLoop: MemoryOpenLoopReason | null;
   message: string;
 }
 
@@ -186,6 +188,12 @@ export interface MemoryPack {
    * vm_-wkwx67j33XDx2aE Step 3.
    */
   openLoops: OpenLoop[];
+  /** Every open loop in scope. `openLoops` holds only the most urgent few. */
+  openLoopTotal: number;
+  /** Loops in scope that are snoozed, so not in `openLoops`. */
+  snoozedLoops: number;
+  /** Set when the requested project doesn't exist, with the closest names that do. */
+  unknownProject?: { name: string; closest: string[] };
 }
 
 // ---------------------------------------------------------------------------
@@ -200,21 +208,41 @@ export interface ResolveLoopInput {
 // ---------------------------------------------------------------------------
 // Exhaustive Open Loop tools
 // ---------------------------------------------------------------------------
+/** Where an open loop lives: in a memory, or in the dedicated table with evidence. */
+export type OpenLoopKind = 'memory' | 'dedicated';
+
+/** Why a memory counts as an open loop. */
+export type MemoryOpenLoopReason = 'next_steps' | 'debugging';
+
+export type OpenLoopReason = MemoryOpenLoopReason | 'commitment';
+
 export interface ListOpenLoopsInput {
   project?: string;
   tags?: string[];
   priority?: PriorityValue;
   createdFrom?: string;
   createdTo?: string;
+  includeSnoozed?: boolean;
   limit?: number;
   offset?: number;
 }
 
-export interface OpenLoopListItem {
+/** What every reader says about an open loop. */
+export interface OpenLoopIdentity {
+  kind: OpenLoopKind;
+  reason: OpenLoopReason;
+  state: StatusValue | LoopState;
+  /** Only dedicated loops have one. Changing them requires it. */
+  version: number | null;
+  snoozedUntil: string | null;
+  /** `vm_…` for a memory, `vl_…` for a dedicated loop. */
   itemUid: string;
+}
+
+export interface OpenLoopListItem extends OpenLoopIdentity {
   title: string;
   project: string;
-  memoryType: MemoryType;
+  memoryType: MemoryType | null;
   subject: string;
   priority: PriorityValue;
   tags: string[];
@@ -225,8 +253,10 @@ export interface OpenLoopListItem {
 }
 
 export interface ListOpenLoopsResult {
-  source: 'legacy_memory_items';
+  source: 'open_loops';
   total: number;
+  /** Matching loops that are snoozed. Left out of `items` unless asked for. */
+  snoozed: number;
   limit: number;
   offset: number;
   hasMore: boolean;
@@ -240,12 +270,15 @@ export interface CountOpenLoopsInput {
   priority?: PriorityValue;
   createdFrom?: string;
   createdTo?: string;
+  includeSnoozed?: boolean;
   byProject?: boolean;
 }
 
 export interface CountOpenLoopsResult {
-  source: 'legacy_memory_items';
+  source: 'open_loops';
   total: number;
+  snoozed: number;
+  byKind: Record<OpenLoopKind, number>;
   byProject?: Record<string, number>;
   generatedAt: string;
 }
@@ -263,6 +296,7 @@ export interface ResolveLoopBatchInput {
 export type ResolveLoopBatchFailureReason =
   | 'not_found'
   | 'not_open_loop'
+  | 'dedicated_loop'
   | 'duplicate_item_uid'
   | 'validation_error'
   | 'internal_error';
@@ -271,6 +305,26 @@ export interface ResolveLoopBatchFailure {
   itemUid: string;
   reason: ResolveLoopBatchFailureReason;
   message: string;
+  /** For a dedicated loop: what it still needs. */
+  closure?: DedicatedLoopClosure;
+}
+
+/** What a dedicated loop still needs before it can be closed with an outcome. */
+export interface DedicatedLoopClosure {
+  loopUid: string;
+  title: string;
+  state: LoopState;
+  version: number;
+  outcome: LoopOutcome;
+  closureCriteria: string;
+  /** It has to pass through `verification_needed` first. */
+  needsVerification: boolean;
+  missingEvidence: EvidenceGap | null;
+}
+
+export interface EvidenceGap {
+  problem: string;
+  acceptedKinds: EvidenceKind[];
 }
 
 export interface ResolveLoopBatchResult {
@@ -536,11 +590,10 @@ export interface ProjectContextPack {
  */
 export type OpenLoopBucket = 'high' | 'medium' | 'low';
 
-export interface OpenLoop {
-  itemUid: string;
+export interface OpenLoop extends OpenLoopIdentity {
   title: string;
   project: string;
-  memoryType: MemoryType;
+  memoryType: MemoryType | null;
   subject: string;
   summary: string;
   priority: PriorityValue;
@@ -553,6 +606,11 @@ export interface OpenLoop {
   score: number;
   bucket: OpenLoopBucket;
   recentlyReferenced: boolean;
+}
+
+export interface RankedOpenLoops {
+  loops: OpenLoop[];
+  snoozed: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -873,7 +931,8 @@ export interface OpenLoopShadowTelemetry {
   dedicatedCount: number;
   divergence: number;
   brainInvariantSatisfied: boolean;
-  gateEnforced: false;
+  /** True when new tasks in this project are refused while dedicated loops are open. */
+  gateEnforced: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1215,14 +1274,26 @@ export interface StaleArchivalOptions {
   archivedToPendingDeleteDays?: number;
 }
 
+export type BriefingSection =
+  | 'keyKnowledge'
+  | 'promotedDecisions'
+  | 'activePlans'
+  | 'recentSummaries'
+  | 'recentHandoffs'
+  | 'promotedItems';
+
 export interface ProjectBriefing {
   project: string;
+  /** Promoted or canonical memories of any type. A brain's other memories follow them. */
+  keyKnowledge: MemoryItem[];
   promotedDecisions: MemoryItem[];
   activePlans: MemoryItem[];
   recentSummaries: MemoryItem[];
   recentHandoffs: MemoryItem[];
   promotedItems: MemoryItem[];
   proactiveContext: MemoryItem[];
+  /** How many memories each section would hold without the limit. */
+  totals: Record<BriefingSection, number>;
 }
 
 // ---------------------------------------------------------------------------

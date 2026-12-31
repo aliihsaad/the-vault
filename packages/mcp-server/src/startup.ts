@@ -6,7 +6,6 @@
 
 import type { EventEmitter } from 'node:events';
 import { writeSync } from 'node:fs';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 type Log = (line: string) => void;
 
@@ -21,22 +20,6 @@ export function logToStderr(line: string): void {
   } catch {
     // The client may already have closed the pipe; logging must never crash us.
   }
-}
-
-/**
- * Run `prepare` before every tool registered on the server from now on. If it
- * throws, the SDK reports the error as that call's result and stays connected.
- */
-export function runBeforeEveryTool(server: McpServer, prepare: () => void): void {
-  const register = server.tool.bind(server) as (...args: unknown[]) => unknown;
-
-  server.tool = ((...args: unknown[]) => {
-    const handler = args.pop() as (...handlerArgs: unknown[]) => unknown;
-    return register(...args, (...handlerArgs: unknown[]) => {
-      prepare();
-      return handler(...handlerArgs);
-    });
-  }) as McpServer['tool'];
 }
 
 /**

@@ -13,6 +13,8 @@ type PublicLifecycleTypesCompile =
 const publicLifecycleTypesCompile: PublicLifecycleTypesCompile = true;
 
 const operationChannels = [
+  ['getOpenLoops', 'vault:getOpenLoops'],
+  ['countOpenLoops', 'vault:countOpenLoops'],
   ['createOpenLoop', 'vault:createOpenLoop'],
   ['getDedicatedOpenLoop', 'vault:getDedicatedOpenLoop'],
   ['listDedicatedOpenLoops', 'vault:listDedicatedOpenLoops'],
