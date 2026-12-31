@@ -32,7 +32,7 @@ contextBridge.exposeInMainWorld('vaultAPI', {
   validateWorkspacePath: (workspacePath: unknown) => ipcRenderer.invoke('vault:validateWorkspacePath', workspacePath),
   buildProjectContextPack: (input: unknown) => ipcRenderer.invoke('vault:buildProjectContextPack', input),
   getLatest: (project?: string, limit?: number) => ipcRenderer.invoke('vault:getLatest', project, limit),
-  getMemoryDetail: (uid: string) => ipcRenderer.invoke('vault:getMemoryDetail', uid),
+  getMemoryDetail: (uid: string, options?: { countUse?: boolean }) => ipcRenderer.invoke('vault:getMemoryDetail', uid, options),
   suggestSavePath: (project: string, memoryType: string, title: string) => ipcRenderer.invoke('vault:suggestSavePath', project, memoryType, title),
   detectSimilarMemories: (input: unknown) => ipcRenderer.invoke('vault:detectSimilarMemories', input),
   updateMemory: (uid: string, updates: any) => ipcRenderer.invoke('vault:updateMemory', uid, updates),

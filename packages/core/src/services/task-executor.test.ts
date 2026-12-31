@@ -204,14 +204,14 @@ describe('background task runner', () => {
   describe('memory clean-up', () => {
     it('runs without an AI provider, once an hour across all processes', async () => {
       const cleanUp = vi.spyOn(vault, 'executeStaleArchival');
-      const promote = vi.spyOn(vault, 'executeAutoPromotion');
+      const suggest = vi.spyOn(vault, 'suggestPromotions');
       const first = createExecutor({ getApiKey: () => '' });
       const second = createExecutor({ getApiKey: () => '' });
       first.start();
       second.start();
       await wait(80);
       expect(cleanUp).toHaveBeenCalledTimes(1);
-      expect(promote).toHaveBeenCalledTimes(1);
+      expect(suggest).toHaveBeenCalledTimes(1);
 
       vault.setSetting('memory_clean_up_at', Date.now() - 61 * 60_000);
       await vi.waitFor(() => expect(cleanUp).toHaveBeenCalledTimes(2));
@@ -221,10 +221,10 @@ describe('background task runner', () => {
     it('follows its own switch when background tasks are turned off', async () => {
       vault.setSetting('background_tasks_enabled', false);
       const cleanUp = vi.spyOn(vault, 'executeStaleArchival');
-      const promote = vi.spyOn(vault, 'executeAutoPromotion');
+      const suggest = vi.spyOn(vault, 'suggestPromotions');
       createExecutor().start();
       await vi.waitFor(() => expect(cleanUp).toHaveBeenCalledTimes(1));
-      expect(promote).not.toHaveBeenCalled();
+      expect(suggest).not.toHaveBeenCalled();
     });
   });
 

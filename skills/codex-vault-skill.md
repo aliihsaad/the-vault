@@ -16,10 +16,10 @@ Same tools as Claude (via MCP):
 - `vault_save_memory` — Save implementation outcomes
 - `vault_find_memory` — Search for specific items
 - `vault_get_latest` — See recent project activity
-- `vault_get_memory_detail` — Get full content of an item
+- `vault_get_memory_detail` — Get full content of an item. Opening it counts as using it, so don't open memories you don't need
 - `vault_list_projects` — Check known projects before creating new project names or brain memory
-- `vault_update_memory` — Update existing items
-- `vault_promote_memory` — Mark important items
+- `vault_update_memory` — Update existing items, or undo a promotion with `promoted: false`
+- `vault_promote_memory` — Mark a memory as important long-term, when the user agrees (see Promoting Memories)
 - `vault_archive_memory` — Archive outdated items
 - `vault_resolve_loop` — Atomically close a surfaced open loop with an outcome (`fixed | wont_fix | obsolete | duplicate`) when the user confirms it's done
 - `vault_list_open_loops` — Exhaustive, paginated audit of every active explicit open loop (use instead of recall's ranked `open_loops` for bulk work)
@@ -39,8 +39,8 @@ You may also have task delegation tools through Vault MCP:
 - `vault_get_project_briefing` — Get a curated session-start briefing for one project
 
 Project & lifecycle review tools:
-- `vault_list_project_proposals` — Inspect proposals (description / relationship / merge) the agent duty has queued for review
-- `vault_decide_project_proposal` — Accept (runs apply path) or reject a proposal
+- `vault_list_project_proposals` — Inspect the proposals that wait for the user (description / relationship / merge / promotion)
+- `vault_decide_project_proposal` — Record the user's answer to a proposal; accept runs the apply path
 - `vault_merge_project` — Destructively collapse a source project into a target (slug-matched). Always confirm with user.
 - `vault_add_project_relationship` — Manually link two projects with a typed relationship
 - `vault_list_pending_deletes` — Items the lifecycle pipeline moved into pending_delete (excluded from recall, not yet removed)
@@ -250,18 +250,28 @@ For Codex, the most important fields are:
 
 ---
 
+## Promoting Memories
+
+`promoted` is a label next to the status. It makes a memory rank higher in recall and keeps it from being archived automatically. It doesn't change the status: a promoted memory can still be an open loop, so surface it like any other.
+
+- Promote with `vault_promote_memory` only when the user asks or agrees. Offer it for lasting decisions, conventions and key project knowledge, not for handoffs or work in progress. Say which memory you promoted.
+- Undo with `vault_update_memory({ item_uid, promoted: false })`.
+- Vault never promotes by itself. A memory in heavy use becomes a `promotion` proposal: show the user its title and `rationale`, ask, then record the answer with `vault_decide_project_proposal`. A rejected memory isn't suggested again.
+
+---
+
 ## Project Proposals & Pending Deletes
 
-The `project_review` agent duty queues proposals (description / relationship / merge) instead of applying them blindly. The lifecycle pipeline (`agent.stale_archival`) demotes low-usage memory through `active → stale → archived → pending_delete`, never deleting until a human confirms.
+The `project_review` agent duty queues proposals (description / relationship / merge) instead of applying them blindly. Suggested promotions wait in the same queue. The lifecycle pipeline (`agent.stale_archival`) demotes low-usage memory through `active → stale → archived → pending_delete`, never deleting until a human confirms.
 
 **Proposal review (`vault_list_project_proposals` → `vault_decide_project_proposal`):**
-- Read `payload` + `rationale` + `evidence_item_uids` before deciding
-- `decision: "accept"` triggers the apply path (set description, add relationship, or merge); failure reverts to pending
+- Read `payload` + `rationale` + `evidence_item_uids`, show the user the proposal, and record their answer. Never decide on your own
+- `decision: "accept"` triggers the apply path (set description, add relationship, merge, or promote); failure reverts to pending
 - `decision: "reject"` records the no-op; include `decision_note` to prevent re-proposing
 - Merge proposals are destructive — confirm with the user, prefer running `vault_merge_project` directly so the user sees the diff
 
 **Pending-delete confirmation (`vault_list_pending_deletes` → `vault_confirm_delete`):**
-- Items in `pending_delete` are recall-excluded but recoverable via `vault_update_memory` (status back to `active`) or `vault_promote_memory`
+- Items in `pending_delete` are recall-excluded but recoverable via `vault_update_memory` (status back to `active`) or, if the user agrees that it matters long-term, `vault_promote_memory`
 - `vault_confirm_delete` permanently removes the DB row + .md file — only with explicit user approval
 - Up until confirm, the entire lifecycle is reversible; after confirm there is no undo
 

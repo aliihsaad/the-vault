@@ -589,7 +589,7 @@ describe('task delegation system', () => {
     expect(mergedDetail?.status).toBe('archived');
   });
 
-  it('archives stale low-signal items and auto-promotes heavily used or referenced memories', () => {
+  it('archives stale low-signal items and only suggests promoting heavily used or referenced memories', () => {
     const stale = vault.saveMemory({
       title: 'Temporary migration scratchpad',
       project: 'Vault',
@@ -655,7 +655,7 @@ describe('task delegation system', () => {
       .run();
     db.update(memoryItems)
       .set({
-        accessCount: 10,
+        useCount: 10,
       })
       .where(eq(memoryItems.itemUid, accessPromote.item.itemUid))
       .run();
@@ -679,14 +679,12 @@ describe('task delegation system', () => {
     expect(pass2.archivedItemUids).toContain(stale.item.itemUid);
     expect(vault.getMemoryDetail(stale.item.itemUid)?.status).toBe('archived');
 
-    const promotion = vault.executeAutoPromotion();
-    expect(promotion.promotedItemUids).toContain(accessPromote.item.itemUid);
-    expect(promotion.promotedItemUids).toContain(referencePromote.item.itemUid);
+    const suggestedUids = vault.suggestPromotions().flatMap((proposal) => proposal.evidenceItemUids);
+    expect(suggestedUids.sort()).toEqual([accessPromote.item.itemUid, referencePromote.item.itemUid].sort());
 
-    const accessPromoteDetail = vault.getMemoryDetail(accessPromote.item.itemUid);
-    const referencePromoteDetail = vault.getMemoryDetail(referencePromote.item.itemUid);
-    expect(accessPromoteDetail?.status).toBe('promoted');
-    expect(referencePromoteDetail?.status).toBe('promoted');
+    for (const { item } of [accessPromote, referencePromote]) {
+      expect(vault.getMemoryDetail(item.itemUid)).toMatchObject({ status: 'active', promoted: false });
+    }
   });
 
   it('expands recall with related memories and proactive same-project context', async () => {

@@ -181,7 +181,7 @@ The Vault is:
 - Destructive cleanup uses lifecycle states and review before final deletion.
 - Client setup backs up existing config files before changing them.
 - The desktop setup flow edits only Vault-owned MCP entries and leaves other client config intact.
-- The desktop UI lets you inspect saved memory, file placement, activity logs, project proposals, and pending-delete flows.
+- The desktop UI lets you inspect saved memory, file placement, activity logs, project proposals, suggested promotions, and pending-delete flows.
 
 ## Core Concepts
 
@@ -212,6 +212,7 @@ The Vault is:
 | CLI access | Command-line entry point over the same core APIs. |
 | Project hygiene | Project descriptions, project listing, naming drift handling, duplicate project merging, and relationship tracking. |
 | Lifecycle controls | Reversible memory states such as `active`, `stale`, `archived`, and `pending_delete` before deletion. |
+| Promotion | A label for memories that matter long-term. It raises them in recall and keeps them from being archived automatically. Vault suggests memories in heavy use; you decide. |
 | Task records | Queued task metadata, model routing, executor status, task results, retries, and saved summaries. |
 | Project momentum | Per-project week-over-week activity delta (↑/↓/inactive) shown on the Overview to make stagnating projects visible. |
 | Open loops panel | Aggregated unfinished work — items with non-empty `next_steps` plus stale debugging routines — bucketed by derived priority (high/medium/low) with snooze support via `snoozed_until`. |
@@ -245,7 +246,7 @@ The desktop app currently includes:
 - **Vault Collab**: operator cockpit for the optional collaboration extension — Needs You plus Work, Agents, Events, Policy, and Registry tabs. Request agents for a selected project/workspace, approve or reject launch requests, and inspect role/session state.
 - **Agent**: inspect Vault's built-in task runtime, delegated task queue, executor events, and runtime controls.
 - **Settings**: configure runtime behavior, lifecycle policy, Graphify and Vault Collab extension detection/install, prompt guides, model routing, and client setup.
-- **Inspectors**: Activity, Files, and Reviews tabs for operational logs, vault files, project proposals, and pending deletes.
+- **Inspectors**: Activity, Files, and Reviews tabs for operational logs, vault files, project proposals, suggested promotions, and pending deletes.
 
 ### Operations Overview
 
@@ -496,6 +497,8 @@ Recall is designed to return useful context, not every matching record. Ranking 
 - lifecycle status
 
 Promoted and canonical memories are intentionally boosted because they represent durable project truths.
+
+Promoted is a label next to the status, so a promoted memory can still be an open loop. Only an explicit decision promotes a memory. When one was opened or really matched a question 10 times, or 3 others refer to it, Vault suggests it under Reviews, with at most 10 suggestions waiting. Reject one and it isn't suggested again.
 
 Open loops have two MCP surfaces:
 

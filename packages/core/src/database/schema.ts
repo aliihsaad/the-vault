@@ -38,7 +38,11 @@ export const memoryItems = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date().toISOString()),
     lastAccessedAt: text('last_accessed_at'),
+    // Up to v0.7 this counted nearly every recall. It no longer grows, but still
+    // protects memories from being archived.
     accessCount: integer('access_count').notNull().default(0),
+    // Times the memory was opened or really matched a question.
+    useCount: integer('use_count').notNull().default(0),
     // Open-loops snooze: if set and in the future, the item is hidden from
     // the open-loops panel. Filter-only — no schema impact on recall.
     snoozedUntil: text('snoozed_until'),

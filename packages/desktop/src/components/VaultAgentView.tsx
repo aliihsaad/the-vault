@@ -546,7 +546,7 @@ export function VaultAgentView() {
       setSelectedTaskMemory(null);
 
       try {
-        const response = await window.vaultAPI.getMemoryDetail(memoryUid);
+        const response = await window.vaultAPI.getMemoryDetail(memoryUid, { countUse: false });
         if (!active) {
           return;
         }

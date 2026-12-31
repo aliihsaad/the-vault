@@ -13,6 +13,7 @@ import {
   extractTotalCandidates,
   getOverviewTelemetryDateFrom,
   getOperationalAnalyticsDateFrom,
+  matchesStatusFilter,
   partitionProjectCockpitRows,
   OVERVIEW_TELEMETRY_DAYS,
   OVERVIEW_TELEMETRY_LOG_LIMIT,
@@ -58,6 +59,7 @@ function memory(overrides: Partial<VaultMemory>): VaultMemory {
     updatedAt: '2026-05-18T12:00:00.000Z',
     lastAccessedAt: null,
     accessCount: 0,
+    useCount: 0,
     snoozedUntil: null,
     outcome: null,
     ...overrides,
@@ -318,6 +320,16 @@ describe('cockpit metrics', () => {
 
     expect(groups.brains.map((row) => row.name)).toEqual(['Codex-brain']);
     expect(groups.workProjects.map((row) => row.name)).toEqual(['Delivery app', 'Legacy app']);
+  });
+
+  it('finds promoted memories by their flag, whatever their status', () => {
+    const promotedLoop = memory({ status: 'active', promoted: true });
+    const plain = memory({ status: 'active', promoted: false });
+
+    expect([promotedLoop, plain].map((item) => matchesStatusFilter(item, 'promoted'))).toEqual([true, false]);
+    expect([promotedLoop, plain].map((item) => matchesStatusFilter(item, 'active'))).toEqual([true, true]);
+    expect(matchesStatusFilter(plain, 'all')).toBe(true);
+    expect(matchesStatusFilter(plain, 'resolved')).toBe(false);
   });
 
   it('builds a relationship graph only from actual project, memory, file, and related-item data', () => {

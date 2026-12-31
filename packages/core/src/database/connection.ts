@@ -97,7 +97,8 @@ export function initializeSchema(dbPath: string): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       last_accessed_at TEXT,
-      access_count INTEGER NOT NULL DEFAULT 0
+      access_count INTEGER NOT NULL DEFAULT 0,
+      use_count INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE INDEX IF NOT EXISTS idx_memory_items_project ON memory_items(project);
@@ -316,11 +317,13 @@ function applyAdditiveMigrations(raw: Database.Database): void {
     columnDef: string,
     indexSql?: string,
   ): void => {
-    const existing = raw
-      .prepare(`PRAGMA table_info(${table})`)
-      .all() as Array<{ name: string }>;
-    if (!existing.some((row) => row.name === column)) {
-      raw.exec(`ALTER TABLE ${table} ADD COLUMN ${columnDef};`);
+    if (!hasSqliteColumn(raw, table, column)) {
+      // Several Vault processes can start at once after an upgrade. Only the
+      // first one to get the write lock still finds the column missing.
+      raw.transaction(() => {
+        if (hasSqliteColumn(raw, table, column)) return;
+        raw.exec(`ALTER TABLE ${table} ADD COLUMN ${columnDef};`);
+      }).immediate();
     }
     if (indexSql) {
       raw.exec(indexSql);
@@ -340,6 +343,8 @@ function applyAdditiveMigrations(raw: Database.Database): void {
     'outcome TEXT',
     'CREATE INDEX IF NOT EXISTS idx_memory_items_outcome ON memory_items(outcome);',
   );
+
+  ensureColumn('memory_items', 'use_count', 'use_count INTEGER NOT NULL DEFAULT 0');
 
   ensureColumn('projects', 'project_uid', 'project_uid TEXT');
   ensureColumn('projects', 'project_type', 'project_type TEXT');

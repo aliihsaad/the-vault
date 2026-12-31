@@ -5,7 +5,7 @@
 // ============================================================================
 
 import { and, desc, eq, inArray } from 'drizzle-orm';
-import { projectProposals, projectRelationships } from '../database/schema.js';
+import { memoryItems, projectProposals, projectRelationships } from '../database/schema.js';
 import { now } from '../utils/datetime.js';
 import { generateProposalUid } from '../utils/uid.js';
 import {
@@ -20,6 +20,7 @@ import {
   mergeProject,
   updateProjectDescription,
 } from './project.service.js';
+import { canBePromoted, promoteMemory } from './promotion.service.js';
 import type {
   CreateProjectProposalInput,
   DecideProjectProposalInput,
@@ -48,6 +49,7 @@ const ACTIVE_STATUSES: ProposalStatus[] = ['pending', 'accepted'];
  *    the existing/equivalent row instead of inserting a duplicate.
  *  - merge: if a pending|accepted merge with the same (source, target) exists,
  *    return that row instead of inserting.
+ *  - promotion: same, for a pending promotion of the same memory.
  */
 export function createProjectProposal(
   db: DB,
@@ -74,6 +76,9 @@ export function createProjectProposal(
   } else if (payload.type === 'merge') {
     const dup = findEquivalentMergeProposal(db, payload.sourceProject, payload.targetProject);
     if (dup) return dup;
+  } else if (payload.type === 'promotion') {
+    const dup = listPendingPromotions(db).find((pending) => pending.itemUid === payload.itemUid);
+    if (dup) return mapRow(dup.row);
   }
 
   return insertProposal(db, logsPath, input, payload, 'pending', timestamp);
@@ -163,6 +168,44 @@ function supersedePendingDescriptions(db: DB, project: string): void {
     .run();
 }
 
+/**
+ * Withdraw suggestions whose memory is gone, discarded or already promoted.
+ * Checked when the queue is read, so it holds whichever way the memory changed.
+ */
+function withdrawOutdatedPromotions(db: DB): void {
+  const outdated = listPendingPromotions(db).filter(({ itemUid }) => {
+    const memory = db.select().from(memoryItems).where(eq(memoryItems.itemUid, itemUid)).get();
+    return !memory || !canBePromoted(memory);
+  });
+  if (outdated.length === 0) return;
+
+  const timestamp = now();
+  db.update(projectProposals)
+    .set({
+      status: 'superseded',
+      decidedAt: timestamp,
+      decisionNote: 'Withdrawn: the memory was promoted, archived or deleted',
+      updatedAt: timestamp,
+    })
+    .where(and(
+      eq(projectProposals.status, 'pending'),
+      inArray(projectProposals.id, outdated.map(({ row }) => row.id)),
+    ))
+    .run();
+}
+
+function listPendingPromotions(db: DB): Array<{ row: typeof projectProposals.$inferSelect; itemUid: string }> {
+  return db
+    .select()
+    .from(projectProposals)
+    .where(and(eq(projectProposals.proposalType, 'promotion'), eq(projectProposals.status, 'pending')))
+    .all()
+    .flatMap((row) => {
+      const payload = safeParsePayload(row.payloadJson);
+      return payload?.type === 'promotion' ? [{ row, itemUid: payload.itemUid }] : [];
+    });
+}
+
 function findEquivalentRelationshipProposal(
   db: DB,
   source: string,
@@ -249,6 +292,8 @@ export function listProjectProposals(
   db: DB,
   query: FindProjectProposalsQuery = {},
 ): ProjectProposal[] {
+  withdrawOutdatedPromotions(db);
+
   const conditions = [];
   if (query.project) conditions.push(eq(projectProposals.project, query.project));
   if (query.status) conditions.push(eq(projectProposals.status, query.status));
@@ -257,7 +302,7 @@ export function listProjectProposals(
   const baseQuery = db.select().from(projectProposals);
   const filtered = conditions.length > 0 ? baseQuery.where(and(...conditions)) : baseQuery;
   const rows = filtered
-    .orderBy(desc(projectProposals.createdAt))
+    .orderBy(desc(projectProposals.createdAt), desc(projectProposals.id))
     .limit(query.limit ?? 50)
     .all();
   return rows.map(mapRow);
@@ -280,7 +325,8 @@ export function getProjectProposal(db: DB, proposalUid: string): ProjectProposal
  * Decide a pending proposal. On accept, the apply path runs:
  *  - description → updateProjectDescription
  *  - relationship → addProjectRelationship
- *  - merge → mergeProject (NOT YET IMPLEMENTED — throws)
+ *  - merge → mergeProject
+ *  - promotion → promoteMemory
  *
  * Returns { proposal, applied, error? }. `applied` is true only when the apply
  * path succeeded. On apply failure the proposal status reverts to pending.
@@ -291,6 +337,8 @@ export function decideProjectProposal(
   logsPath: string,
   input: DecideProjectProposalInput,
 ): DecideProjectProposalResult {
+  withdrawOutdatedPromotions(db);
+
   const row = db
     .select()
     .from(projectProposals)
@@ -374,6 +422,9 @@ export function decideProjectProposal(
         relocateFiles: payload.relocateFiles,
         decidedBy,
       });
+    } else if (payload.type === 'promotion') {
+      const promoted = promoteMemory(db, logsPath, payload.itemUid);
+      if (!promoted) throw new Error(`Memory not found: ${payload.itemUid}`);
     }
   } catch (err) {
     applyError = err instanceof Error ? err.message : String(err);

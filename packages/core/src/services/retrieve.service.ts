@@ -27,8 +27,9 @@ import {
   normalizeRelatedFiles,
   normalizeTagLikeValues,
   rehomeMemoryFile,
-  writeMemoryFile,
 } from './file.service.js';
+import { mapMemoryRow, persistMemoryFile } from './memory-record.js';
+import { recordUse, resolvePromotion } from './promotion.service.js';
 import { logActivity } from './log.service.js';
 import { getProject, resolveCanonicalProjectName } from './project.service.js';
 import { isEnrichmentAvailable, reRankWithLLM, generateContextSummary } from './enrichment.service.js';
@@ -38,6 +39,7 @@ import { extractMemoryUidTokens, pickMentionedUids } from '../utils/memory-uid.j
 import type {
   MemoryItem,
   MemoryItemDetail,
+  MemoryUpdates,
   RecallMatch,
   MemoryPack,
   FindMemoryQuery,
@@ -65,14 +67,6 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type * as schema from '../database/schema.js';
 
 type DB = BetterSQLite3Database<typeof schema>;
-
-function persistMemoryFile(item: MemoryItem): void {
-  if (!item.vaultPath) {
-    return;
-  }
-
-  writeMemoryFile(item.vaultPath, item);
-}
 
 function toRecallReasons(signals: Record<string, number>): string[] {
   const reasonMap: Array<[key: string, label: string]> = [
@@ -121,40 +115,6 @@ function toRecallMatch(score: number, signals: Record<string, number>, item: Mem
 }
 
 // ---------------------------------------------------------------------------
-// Row-to-MemoryItem mapper
-// ---------------------------------------------------------------------------
-function mapRow(row: typeof memoryItems.$inferSelect): MemoryItem {
-  return {
-    id: row.id,
-    itemUid: row.itemUid,
-    title: row.title,
-    project: row.project,
-    sourceApp: row.sourceApp as MemoryItem['sourceApp'],
-    sourceSessionId: row.sourceSessionId,
-    memoryType: row.memoryType as MemoryItem['memoryType'],
-    subject: row.subject,
-    summary: row.summary,
-    content: row.content,
-    keywords: JSON.parse(row.keywordsJson || '[]'),
-    tags: JSON.parse(row.tagsJson || '[]'),
-    routineType: row.routineType as MemoryItem['routineType'],
-    status: row.status as MemoryItem['status'],
-    priority: row.priority as MemoryItem['priority'],
-    promoted: row.promoted,
-    nextSteps: JSON.parse(row.nextStepsJson || '[]'),
-    relatedItemIds: JSON.parse(row.relatedItemIdsJson || '[]'),
-    relatedFiles: JSON.parse(row.relatedFilesJson || '[]'),
-    vaultPath: row.vaultPath,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-    lastAccessedAt: row.lastAccessedAt,
-    accessCount: row.accessCount,
-    snoozedUntil: row.snoozedUntil,
-    outcome: row.outcome as MemoryItem['outcome'],
-  };
-}
-
-// ---------------------------------------------------------------------------
 // findMemory — Structured filter/search
 // ---------------------------------------------------------------------------
 export function findMemory(db: DB, query: FindMemoryQuery): MemoryItem[] {
@@ -170,7 +130,9 @@ export function findMemory(db: DB, query: FindMemoryQuery): MemoryItem[] {
   if (validated.subject) {
     conditions.push(like(memoryItems.subject, `%${validated.subject}%`));
   }
-  if (validated.status) {
+  if (validated.status === 'promoted') {
+    conditions.push(eq(memoryItems.promoted, true));
+  } else if (validated.status) {
     conditions.push(eq(memoryItems.status, validated.status));
   }
   if (validated.priority) {
@@ -230,22 +192,23 @@ export function findMemory(db: DB, query: FindMemoryQuery): MemoryItem[] {
           .offset(validated.offset || 0)
           .all();
 
-  return rows.map(mapRow);
+  return rows.map(mapMemoryRow);
 }
 
-// Score floor at which a topMatches hit counts toward an item's accessCount.
-// Tuned so weak keyword overlaps don't reintroduce "any access = immortal".
-// See decision vm_ycp9qL_0Vui9Fh9X.
-const RECALL_BUMP_THRESHOLD = 20;
-
-// Query-relevance points an item needs before the context summary may use it,
-// e.g. a partial subject match, two keyword hits, or the phrase in its summary.
-const CONTEXT_SUMMARY_MIN_RELEVANCE = 20;
+// Query-relevance points at which an item really matches the question, e.g. a
+// partial subject match, two keyword hits, or the phrase in its summary. Only
+// such items feed the context summary and count as used. See decision
+// vm_ycp9qL_0Vui9Fh9X.
+const REAL_MATCH_MIN_RELEVANCE = 20;
 
 // Cross-project matches need a phrase-level hit (at least the whole query phrase
 // in a summary) and are capped, so other projects never flood a scoped recall.
 const CROSS_PROJECT_MIN_PHRASE_RELEVANCE = 15;
 const CROSS_PROJECT_CAP = 3;
+
+function isRealMatch({ signals }: { signals: Record<string, number> }): boolean {
+  return relevanceScore(signals) >= REAL_MATCH_MIN_RELEVANCE;
+}
 
 /** The existing memories a query names by UID, in whatever case it writes them. */
 function findRequestedItemUids(db: DB, query: RecallQuery): string[] {
@@ -308,7 +271,7 @@ export async function recallContext(
           .all()
       : db.select().from(memoryItems).all();
 
-  const items = candidates.map(mapRow);
+  const items = candidates.map(mapMemoryRow);
 
   // Step 2: Rank candidates (against the resolved project name so the
   // same-project signal fires consistently for slug/casing queries)
@@ -373,7 +336,7 @@ export async function recallContext(
       .from(memoryItems)
       .where(and(ne(memoryItems.project, projectName), recallableState))
       .all()
-      .map(mapRow)
+      .map(mapMemoryRow)
       .filter((item) => !shownUids.has(item.itemUid));
     expandedPack.crossProject = rankCandidates(foreignItems, { ...validated, project: undefined }, requestedItemUids)
       .map((candidate) => ({
@@ -418,9 +381,8 @@ export async function recallContext(
   // from before LLM re-ranking, which rescales scores so the top item always looks
   // strong. With no real match the model would fill the gap with general
   // knowledge, so no summary is produced. Project-only recall summarizes the top items.
-  const groundingCandidates = queryHasRelevanceInputs(validated)
-    ? topCandidates.filter((candidate) => relevanceScore(candidate.signals) >= CONTEXT_SUMMARY_MIN_RELEVANCE)
-    : topCandidates;
+  const realMatches = topCandidates.filter(isRealMatch);
+  const groundingCandidates = queryHasRelevanceInputs(validated) ? realMatches : topCandidates;
   const strongUids = new Set(groundingCandidates.map((candidate) => candidate.item.itemUid));
   const groundingItems = expandedPack.topMatches
     .map((match) => match.item)
@@ -433,20 +395,10 @@ export async function recallContext(
     }
   }
 
-  // Step 5c: Bump accessCount + lastAccessedAt for genuinely-relevant matches.
-  // Decision vm_ycp9qL_0Vui9Fh9X: only score >= 20 counts as a real recall hit.
-  // Below that, ranking signals are dominated by noise (single keyword overlap).
-  const recallTimestamp = now();
-  for (const match of expandedPack.topMatches) {
-    if (match.score < RECALL_BUMP_THRESHOLD) continue;
-    db.update(memoryItems)
-      .set({
-        lastAccessedAt: recallTimestamp,
-        accessCount: sql`${memoryItems.accessCount} + 1`,
-      })
-      .where(eq(memoryItems.itemUid, match.item.itemUid))
-      .run();
-  }
+  // Step 5c: Count the real matches as used. Being in the same project, promoted,
+  // recent, or linked to a match says nothing about the question.
+  recordUse(db, [...realMatches, ...expandedPack.crossProject.filter(isRealMatch)]
+    .map((match) => match.item.itemUid));
 
   // Step 6: Log the recall
   const latencyMs = Date.now() - startTime;
@@ -506,16 +458,19 @@ export function getLatest(
           .limit(limit)
           .all();
 
-  return rows.map(mapRow);
+  return rows.map(mapMemoryRow);
 }
 
 // ---------------------------------------------------------------------------
-// getMemoryDetail — Full item with file content, updates access stats
+// getMemoryDetail — Full item with file content. Opening a memory is using it.
 // ---------------------------------------------------------------------------
 export function getMemoryDetail(
   db: DB,
   itemUid: string,
+  { countUse = true }: { countUse?: boolean } = {},
 ): MemoryItemDetail | null {
+  if (countUse) recordUse(db, [itemUid]);
+
   const row = db
     .select()
     .from(memoryItems)
@@ -524,7 +479,7 @@ export function getMemoryDetail(
 
   if (!row) return null;
 
-  const item = mapRow(row);
+  const item = mapMemoryRow(row);
 
   // Read file content if vault path exists
   let fileContent: string | null = null;
@@ -535,21 +490,7 @@ export function getMemoryDetail(
     }
   }
 
-  // Update access stats
-  db.update(memoryItems)
-    .set({
-      lastAccessedAt: now(),
-      accessCount: row.accessCount + 1,
-    })
-    .where(eq(memoryItems.itemUid, itemUid))
-    .run();
-
-  return {
-    ...item,
-    accessCount: row.accessCount + 1,
-    lastAccessedAt: now(),
-    fileContent,
-  };
+  return { ...item, fileContent };
 }
 
 // ---------------------------------------------------------------------------
@@ -560,7 +501,7 @@ export function updateMemory(
   vaultRoot: string,
   logsPath: string,
   itemUid: string,
-  updates: Partial<MemoryItem>,
+  updates: MemoryUpdates,
 ): MemoryItem | null {
   const row = db
     .select()
@@ -588,11 +529,10 @@ export function updateMemory(
   if (updates.subject !== undefined) setValues.subject = updates.subject.trim();
   if (updates.summary !== undefined) setValues.summary = updates.summary.trim();
   if (updates.content !== undefined) setValues.content = updates.content?.trim() || null;
-  if (updates.status !== undefined) setValues.status = updates.status;
+  Object.assign(setValues, resolvePromotion(row, updates));
   if (updates.priority !== undefined) setValues.priority = updates.priority;
   if (updates.routineType !== undefined)
     setValues.routineType = updates.routineType?.trim() || null;
-  if (updates.promoted !== undefined) setValues.promoted = updates.promoted;
   if (updates.keywords !== undefined)
     setValues.keywordsJson = JSON.stringify(normalizeTagLikeValues(updates.keywords));
   if (updates.tags !== undefined)
@@ -636,6 +576,17 @@ export function updateMemory(
     message: `Updated: ${Object.keys(setValues).join(', ')}`,
   });
 
+  if (row.promoted && setValues.promoted === false) {
+    logActivity(db, logsPath, {
+      sourceClient: 'system',
+      actionType: 'demote',
+      targetItemId: itemUid,
+      project: row.project,
+      status: 'success',
+      message: `Demoted: ${row.title}`,
+    });
+  }
+
   // Return updated item
   const updated = db
     .select()
@@ -644,53 +595,7 @@ export function updateMemory(
     .get();
   if (!updated) return null;
 
-  const updatedItem = mapRow(updated);
-  persistMemoryFile(updatedItem);
-  return updatedItem;
-}
-
-// ---------------------------------------------------------------------------
-// promoteMemory — Promote an item to long-term memory
-// ---------------------------------------------------------------------------
-export function promoteMemory(
-  db: DB,
-  logsPath: string,
-  itemUid: string,
-): MemoryItem | null {
-  const row = db
-    .select()
-    .from(memoryItems)
-    .where(eq(memoryItems.itemUid, itemUid))
-    .get();
-
-  if (!row) return null;
-
-  db.update(memoryItems)
-    .set({
-      promoted: true,
-      status: 'promoted',
-      updatedAt: now(),
-    })
-    .where(eq(memoryItems.itemUid, itemUid))
-    .run();
-
-  logActivity(db, logsPath, {
-    sourceClient: 'system',
-    actionType: 'promote',
-    targetItemId: itemUid,
-    project: row.project,
-    status: 'success',
-    message: `Promoted: ${row.title}`,
-  });
-
-  const updated = db
-    .select()
-    .from(memoryItems)
-    .where(eq(memoryItems.itemUid, itemUid))
-    .get();
-  if (!updated) return null;
-
-  const updatedItem = mapRow(updated);
+  const updatedItem = mapMemoryRow(updated);
   persistMemoryFile(updatedItem);
   return updatedItem;
 }
@@ -747,7 +652,7 @@ export function archiveMemory(
     .get();
   if (!updated) return null;
 
-  const updatedItem = mapRow(updated);
+  const updatedItem = mapMemoryRow(updated);
   persistMemoryFile(updatedItem);
   return updatedItem;
 }
@@ -785,7 +690,7 @@ export function markMemoryStale(
   });
 
   const updated = db.select().from(memoryItems).where(eq(memoryItems.itemUid, itemUid)).get();
-  return updated ? mapRow(updated) : null;
+  return updated ? mapMemoryRow(updated) : null;
 }
 
 /**
@@ -817,7 +722,7 @@ export function markMemoryPendingDelete(
   });
 
   const updated = db.select().from(memoryItems).where(eq(memoryItems.itemUid, itemUid)).get();
-  return updated ? mapRow(updated) : null;
+  return updated ? mapMemoryRow(updated) : null;
 }
 
 /**
@@ -1057,7 +962,7 @@ export function getOpenLoops(db: DB, project?: string): OpenLoop[] {
   const loops: OpenLoop[] = [];
 
   for (const row of rows) {
-    const item = mapRow(row);
+    const item = mapMemoryRow(row);
     const hasNextSteps = item.nextSteps.length > 0;
     const isStaleDebugging = item.routineType === 'debugging';
     if (!hasNextSteps && !isStaleDebugging) continue;
@@ -1167,7 +1072,7 @@ export function resolveLoop(
     .get();
   if (!updated) return null;
 
-  const updatedItem = mapRow(updated);
+  const updatedItem = mapMemoryRow(updated);
   persistMemoryFile(updatedItem);
   return updatedItem;
 }

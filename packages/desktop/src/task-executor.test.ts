@@ -724,14 +724,8 @@ function createVaultHarness(
       applied: false,
       appliedFields: [],
     })),
-    executeStaleArchival: vi.fn(() => ({
-      archivedItemUids: [],
-      promotedItemUids: [],
-    })),
-    executeAutoPromotion: vi.fn(() => ({
-      archivedItemUids: [],
-      promotedItemUids: [],
-    })),
+    executeStaleArchival: vi.fn(() => ({ archivedItemUids: [] })),
+    suggestPromotions: vi.fn(() => []),
     resolveModelForTask: vi.fn((_taskType?: string, _provider?: string) => route),
     getVaultRoot: vi.fn(() => vaultRoot),
   };

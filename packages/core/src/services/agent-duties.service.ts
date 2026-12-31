@@ -14,6 +14,8 @@ import {
   isEnrichmentAvailable,
 } from './enrichment.service.js';
 import { logActivity } from './log.service.js';
+import { lifetimeUses, mapMemoryRow } from './memory-record.js';
+import { countReferences, MANY_REFERENCES } from './memory-references.js';
 import { createProjectProposal } from './proposal.service.js';
 import {
   scoreProjectSimilarity,
@@ -24,7 +26,6 @@ import {
   archiveMemory,
   markMemoryPendingDelete,
   markMemoryStale,
-  promoteMemory,
   updateMemory,
 } from './retrieve.service.js';
 import { createTask, getRoutingTable as getProviderRoutingTable } from './task.service.js';
@@ -55,9 +56,9 @@ const DUPLICATE_MERGE_THRESHOLD = 0.72;
 const DUTY_TASK_ACTIVE_STATUSES = new Set(['pending', 'running']);
 const NON_ARCHIVABLE_MEMORY_TYPES = new Set(['decision', 'plan', 'handoff']);
 
-// Items recalled at least this many times (with score >= RECALL_BUMP_THRESHOLD)
-// are considered actively useful and stay protected from staleness even when
-// untouched past the cutoff. Below this count, age wins.
+// Items used at least this many times are considered actively useful and stay
+// protected from staleness even when untouched past the cutoff, and so are items
+// that many others refer to. For the rest, age wins.
 const STALE_LOW_USAGE_THRESHOLD = 3;
 const MAX_RELATED_EXPANSION = 5;
 const PRIORITY_RANK: Record<MemoryItem['priority'], number> = {
@@ -303,7 +304,6 @@ export function mergeMemoryItems(
   const mergedSummary = mergeSummary(keepItem.summary, mergeItem.summary);
   const mergedPriority = pickHigherPriority(keepItem.priority, mergeItem.priority);
   const mergedPromoted = keepItem.promoted || mergeItem.promoted;
-  const mergedStatus = mergedPromoted ? 'promoted' : keepItem.status;
 
   const updatedKeep = updateMemory(db, vaultRoot, logsPath, keepUid, {
     summary: mergedSummary,
@@ -317,8 +317,7 @@ export function mergeMemoryItems(
       ...mergeItem.relatedItemIds,
     ])).filter((itemUid) => itemUid !== keepUid && itemUid !== mergeUid),
     priority: mergedPriority,
-    promoted: mergedPromoted,
-    status: mergedStatus,
+    promoted: mergedPromoted || undefined,
   });
 
   if (!updatedKeep) {
@@ -372,7 +371,7 @@ export function executeStaleArchival(
   optionsOrDays?: StaleArchivalOptions | number,
 ): AgentDutyMaintenanceResult {
   if (optionsOrDays === undefined && !getBooleanSetting(db, 'agent.stale_archival.enabled', false)) {
-    return { archivedItemUids: [], promotedItemUids: [], staledItemUids: [], pendingDeleteItemUids: [] };
+    return { archivedItemUids: [], staledItemUids: [], pendingDeleteItemUids: [] };
   }
 
   const opts = normalizeStaleOptions(optionsOrDays ?? {
@@ -391,29 +390,26 @@ export function executeStaleArchival(
   const pendingDeleteItemUids: string[] = [];
 
   const items = db.select().from(memoryItems).all().map(mapMemoryRow);
+  const references = countReferences(db);
   for (const item of items) {
-    if (item.promoted) continue;
+    if (item.promoted || !isLightlyUsed(item, references)) continue;
     if (NON_ARCHIVABLE_MEMORY_TYPES.has(item.memoryType)) continue;
 
-    if (item.status === 'active' && isStaleCandidate(item, activeCutoff)) {
+    if (item.status === 'active' && hasRestedSince(item, activeCutoff)) {
       if (markMemoryStale(db, logsPath, item.itemUid)) {
         staledItemUids.push(item.itemUid);
       }
       continue;
     }
 
-    if (item.status === 'stale' && hasRestedSince(item, staleCutoff) && isLightlyUsed(item)) {
+    if (item.status === 'stale' && hasRestedSince(item, staleCutoff)) {
       if (archiveMemory(db, vaultRoot, logsPath, item.itemUid)) {
         archivedItemUids.push(item.itemUid);
       }
       continue;
     }
 
-    if (
-      item.status === 'archived'
-      && hasRestedSince(item, archivedCutoff)
-      && isLightlyUsed(item)
-    ) {
+    if (item.status === 'archived' && hasRestedSince(item, archivedCutoff)) {
       if (markMemoryPendingDelete(db, logsPath, item.itemUid)) {
         pendingDeleteItemUids.push(item.itemUid);
       }
@@ -444,7 +440,6 @@ export function executeStaleArchival(
 
   return {
     archivedItemUids,
-    promotedItemUids: [],
     staledItemUids,
     pendingDeleteItemUids,
   };
@@ -468,10 +463,6 @@ function normalizeStaleOptions(
   };
 }
 
-function isStaleCandidate(item: MemoryItem, cutoffTime: number): boolean {
-  return hasRestedSince(item, cutoffTime) && isLightlyUsed(item);
-}
-
 function hasRestedSince(item: MemoryItem, cutoffTime: number): boolean {
   // Whichever came last: being opened, or being changed. Every transition
   // bumps updatedAt, so each stage gets its full rest. Going by the last
@@ -481,50 +472,10 @@ function hasRestedSince(item: MemoryItem, cutoffTime: number): boolean {
   return Math.max(changed, opened) <= cutoffTime;
 }
 
-function isLightlyUsed(item: MemoryItem): boolean {
-  return item.accessCount < STALE_LOW_USAGE_THRESHOLD;
-}
-
-export function executeAutoPromotion(
-  db: DB,
-  logsPath: string,
-): AgentDutyMaintenanceResult {
-  const items = db.select().from(memoryItems).all().map(mapMemoryRow);
-  const links = db.select().from(memoryLinks).all();
-  const promotedItemUids: string[] = [];
-
-  for (const item of items) {
-    if (item.promoted || item.status === 'archived') {
-      continue;
-    }
-
-    const referenceCount = countReferencesToItem(item.itemUid, items, links);
-    if (item.accessCount < 10 && referenceCount < 3) {
-      continue;
-    }
-
-    const promoted = promoteMemory(db, logsPath, item.itemUid);
-    if (promoted) {
-      promotedItemUids.push(item.itemUid);
-    }
-  }
-
-  if (promotedItemUids.length > 0) {
-    logActivity(db, logsPath, {
-      sourceClient: 'system',
-      actionType: 'promote',
-      status: 'success',
-      message: `Auto-promoted ${promotedItemUids.length} memory item(s)`,
-      metadata: {
-        promotedItemUids,
-      },
-    });
-  }
-
-  return {
-    archivedItemUids: [],
-    promotedItemUids,
-  };
+/** Whether nothing but its age decides if a memory is kept. */
+export function isLightlyUsed(item: MemoryItem, references: Map<string, number>): boolean {
+  return lifetimeUses(item) < STALE_LOW_USAGE_THRESHOLD
+    && (references.get(item.itemUid) ?? 0) < MANY_REFERENCES;
 }
 
 export function expandRecallWithRelated(
@@ -642,8 +593,8 @@ export function surfaceProactiveContext(
           ),
         )
         .sort((left, right) => {
-          const leftBoost = Number(left.promoted) + left.accessCount;
-          const rightBoost = Number(right.promoted) + right.accessCount;
+          const leftBoost = Number(left.promoted) + lifetimeUses(left);
+          const rightBoost = Number(right.promoted) + lifetimeUses(right);
           return rightBoost - leftBoost || sortNewestFirst(left, right);
         })
         .slice(0, limit),
@@ -975,31 +926,6 @@ function pickHigherPriority(
   return PRIORITY_RANK[left] >= PRIORITY_RANK[right] ? left : right;
 }
 
-function countReferencesToItem(
-  itemUid: string,
-  items: MemoryItem[],
-  links: Array<typeof memoryLinks.$inferSelect>,
-): number {
-  const sources = new Set<string>();
-
-  for (const item of items) {
-    if (item.itemUid === itemUid) {
-      continue;
-    }
-    if (item.relatedItemIds.includes(itemUid)) {
-      sources.add(item.itemUid);
-    }
-  }
-
-  for (const link of links) {
-    if (link.targetItemId === itemUid && link.sourceItemId !== itemUid) {
-      sources.add(link.sourceItemId);
-    }
-  }
-
-  return sources.size;
-}
-
 function getMemoryItemByUid(db: DB, itemUid: string): MemoryItem | null {
   const row = db
     .select()
@@ -1023,37 +949,6 @@ function getVaultRootFromPath(vaultPath: string | null): string {
 
 function sortNewestFirst(left: MemoryItem, right: MemoryItem): number {
   return Date.parse(right.updatedAt) - Date.parse(left.updatedAt);
-}
-
-function mapMemoryRow(row: typeof memoryItems.$inferSelect): MemoryItem {
-  return {
-    id: row.id,
-    itemUid: row.itemUid,
-    title: row.title,
-    project: row.project,
-    sourceApp: row.sourceApp as MemoryItem['sourceApp'],
-    sourceSessionId: row.sourceSessionId,
-    memoryType: row.memoryType as MemoryItem['memoryType'],
-    subject: row.subject,
-    summary: row.summary,
-    content: row.content,
-    keywords: JSON.parse(row.keywordsJson || '[]'),
-    tags: JSON.parse(row.tagsJson || '[]'),
-    routineType: row.routineType as MemoryItem['routineType'],
-    status: row.status as MemoryItem['status'],
-    priority: row.priority as MemoryItem['priority'],
-    promoted: row.promoted,
-    nextSteps: JSON.parse(row.nextStepsJson || '[]'),
-    relatedItemIds: JSON.parse(row.relatedItemIdsJson || '[]'),
-    relatedFiles: JSON.parse(row.relatedFilesJson || '[]'),
-    vaultPath: row.vaultPath,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-    lastAccessedAt: row.lastAccessedAt,
-    accessCount: row.accessCount,
-    snoozedUntil: row.snoozedUntil,
-    outcome: row.outcome as MemoryItem['outcome'],
-  };
 }
 
 // ===========================================================================

@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { slugify } from '../rules/naming.js';
-import type { MemoryItem } from '../types/index.js';
+import type { MemoryItem, MemoryUpdates } from '../types/index.js';
 import type {
   GraphifyBuildMode,
   GraphifyProjectState,
@@ -545,7 +545,7 @@ export function shouldTriggerGraphifyBuildForWatchEvent(input: {
 
 export function shouldMarkGraphifyStaleForMemoryChange(
   item: MemoryItem,
-  updates?: Partial<MemoryItem>,
+  updates?: MemoryUpdates,
 ): boolean {
   if (STALE_MEMORY_TYPES.has(item.memoryType)) {
     return true;
@@ -566,7 +566,7 @@ export function shouldMarkGraphifyStaleForMemoryChange(
 export function markGraphifyProjectStaleForMemoryChange(
   projectStore: GraphifyBuildQueueProjectStore,
   item: MemoryItem,
-  updates?: Partial<MemoryItem>,
+  updates?: MemoryUpdates,
 ): GraphifyBuildQueueStaleResult {
   if (!shouldMarkGraphifyStaleForMemoryChange(item, updates)) {
     return {

@@ -449,7 +449,7 @@ export class TaskExecutor {
       if (!this.vault.claimMemoryCleanUp()) return;
 
       this.vault.executeStaleArchival(); // Has its own switch in Settings.
-      if (this.isRunning()) this.vault.executeAutoPromotion();
+      if (this.isRunning()) this.vault.suggestPromotions();
     } catch (error) {
       this.lastError = `Memory clean-up failed: ${error instanceof Error ? error.message : String(error)}`;
     }

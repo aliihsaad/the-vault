@@ -58,6 +58,7 @@ import {
   getOperationalAnalyticsDateFrom,
   getRecallAnalyticsDateFrom,
   getRecallPackingSettings,
+  matchesStatusFilter,
   OPERATIONAL_ANALYTICS_DAYS,
   OPERATIONAL_ANALYTICS_LOG_LIMIT,
   partitionProjectCockpitRows,
@@ -273,7 +274,7 @@ export function FilteredMemoryWorkspaceView({
   const [memories, setMemories] = useState<VaultMemory[]>([]);
   const [search, setSearch] = useState('');
   const [projectFilter, setProjectFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | VaultStatusValue>('all');
+  const [statusFilter, setStatusFilter] = useState<VaultStatusFilter>('all');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -297,7 +298,7 @@ export function FilteredMemoryWorkspaceView({
     const haystack = [memory.title, memory.project, memory.subject, memory.summary, ...memory.tags, ...memory.keywords].join(' ').toLowerCase();
     return (!search.trim() || haystack.includes(search.trim().toLowerCase()))
       && (projectFilter === 'all' || memory.project === projectFilter)
-      && (statusFilter === 'all' || memory.status === statusFilter);
+      && matchesStatusFilter(memory, statusFilter);
   });
   const summary = useMemo(() => buildMemoryWorkspaceSummary(memories), [memories]);
   const visibleSummary = useMemo(() => buildMemoryWorkspaceSummary(visible), [visible]);
@@ -422,7 +423,7 @@ export function FilteredMemoryWorkspaceView({
               </label>
               <label className="select-field">
                 <ShieldCheck size={16} />
-                <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as 'all' | VaultStatusValue)}>
+                <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as VaultStatusFilter)}>
                   <option value="all">All statuses</option>
                   <option value="active">active</option>
                   <option value="resolved">resolved</option>

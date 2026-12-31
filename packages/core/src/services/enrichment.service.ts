@@ -96,34 +96,6 @@ export async function classifyMemoryType(
   }
 }
 
-/**
- * Suggest whether a memory item should be promoted to long-term.
- * Returns false on failure.
- */
-export async function suggestPromotion(
-  title: string,
-  summary: string,
-  memoryType: string,
-): Promise<boolean> {
-  if (!isEnrichmentAvailable() || !summary || summary.length < 50) {
-    return false;
-  }
-
-  try {
-    const result = await client!.complete({
-      systemPrompt: 'You evaluate memory items for long-term importance. Items worth promoting: architecture decisions, canonical conventions, important project knowledge, critical bug findings. Items NOT worth promoting: routine sessions, trivial fixes, work-in-progress notes. Answer ONLY "yes" or "no".',
-      userPrompt: `Type: ${memoryType}\nTitle: ${title}\nSummary: ${summary}`,
-      maxTokens: 10,
-      temperature: 0.1,
-      timeoutMs: 5000,
-    });
-
-    return result.text.toLowerCase().trim() === 'yes';
-  } catch {
-    return false;
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Recall-time enrichment functions
 // ---------------------------------------------------------------------------
@@ -269,10 +241,9 @@ export async function enrichAfterSave(
     const updates: Partial<MemoryItem> = {};
 
     // Run enrichments in parallel. Summaries are deliberately left untouched.
-    const [aiTags, aiType, shouldPromote] = await Promise.all([
+    const [aiTags, aiType] = await Promise.all([
       suggestTags(fullText, item.tags),
       classifyMemoryType(fullText, item.memoryType),
-      suggestPromotion(item.title, item.summary, item.memoryType),
     ]);
 
     // Merge AI-suggested tags with existing
@@ -285,12 +256,6 @@ export async function enrichAfterSave(
     if (aiType && aiType !== item.memoryType) {
       // We could store this as metadata, but for now we just skip
       // to avoid silently changing user-chosen types
-    }
-
-    // Auto-promote if AI suggests it and item isn't already promoted
-    if (shouldPromote && !item.promoted) {
-      updates.promoted = true;
-      updates.status = 'promoted' as MemoryItem['status'];
     }
 
     // Apply updates if any

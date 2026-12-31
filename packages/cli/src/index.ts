@@ -99,7 +99,7 @@ program
   .option('-s, --subject <subject>', 'Filter by subject')
   .option('-k, --keywords <keywords>', 'Comma-separated keywords')
   .option('--tags <tags>', 'Comma-separated tags')
-  .option('--status <status>', 'Filter by status')
+  .option('--status <status>', `Filter by status: ${STATUS_VALUES.join(', ')}, or promoted`)
   .option('-l, --limit <limit>', 'Max results', '10')
   .action((opts) => {
     try {

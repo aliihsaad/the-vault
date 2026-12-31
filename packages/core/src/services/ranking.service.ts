@@ -11,6 +11,7 @@ import {
   type PriorityValue,
 } from '../rules/controlled-values.js';
 import { isWithinDays } from '../utils/datetime.js';
+import { lifetimeUses } from './memory-record.js';
 
 // ---------------------------------------------------------------------------
 // Scoring weights
@@ -30,7 +31,7 @@ const WEIGHTS = {
   RECENCY_7_DAYS: 15,
   RECENCY_30_DAYS: 8,
   ARCHIVED_PENALTY: -20,
-  HIGH_ACCESS: 5,        // access_count > 5
+  HIGH_ACCESS: 5,        // used more than 5 times
   QUERY_TEXT_SUBJECT: 25,
   QUERY_TEXT_TITLE: 20,
   QUERY_TEXT_SUMMARY: 15,
@@ -257,8 +258,8 @@ function scoreCandidate(item: MemoryItem, query: RecallQuery, requestedItemUids:
     score += WEIGHTS.ARCHIVED_PENALTY;
   }
 
-  // 11. High access count
-  if (item.accessCount > 5) {
+  // 11. Often used
+  if (lifetimeUses(item) > 5) {
     signals.highAccess = WEIGHTS.HIGH_ACCESS;
     score += WEIGHTS.HIGH_ACCESS;
   }

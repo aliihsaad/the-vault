@@ -19,10 +19,10 @@ You have access to these Vault MCP tools:
 | `vault_save_memory` | When you produce something worth reusing (decisions, summaries, plans, handoffs) |
 | `vault_find_memory` | When you need to search for specific past items |
 | `vault_get_latest` | When you want to see recent project activity |
-| `vault_get_memory_detail` | When you need the full content of a specific item |
+| `vault_get_memory_detail` | When you need the full content of a specific item. Opening it counts as using it, so don't open memories you don't need |
 | `vault_list_projects` | Before creating a new project name or a client brain memory |
-| `vault_update_memory` | When you need to update an existing item's metadata |
-| `vault_promote_memory` | When a memory item is clearly important long-term |
+| `vault_update_memory` | When you need to update an existing item's metadata, or undo a promotion with `promoted: false` |
+| `vault_promote_memory` | When the user agrees that a memory matters long-term (see Promoting Memories) |
 | `vault_archive_memory` | When an item is no longer relevant |
 | `vault_resolve_loop` | When the user confirms a surfaced open loop is done — closes it atomically with an outcome |
 | `vault_list_open_loops` | When you need an exhaustive, paginated audit of every active explicit open loop — not just the ranked few in recall |
@@ -49,8 +49,8 @@ Project & lifecycle review tools:
 
 | Tool | When to Use |
 |---|---|
-| `vault_list_project_proposals` | Check the queue of project_review duty proposals awaiting human approval |
-| `vault_decide_project_proposal` | Accept or reject a proposal (description / relationship / merge). Accept runs the apply path. |
+| `vault_list_project_proposals` | Check the proposals that wait for the user: project changes and suggested promotions |
+| `vault_decide_project_proposal` | Record the user's answer to a proposal (description / relationship / merge / promotion). Accept runs the apply path. |
 | `vault_merge_project` | Collapse one project into another (slug-matched). Destructive on the source row — use with explicit user OK. |
 | `vault_add_project_relationship` | Manually add a typed link between two projects |
 | `vault_list_pending_deletes` | List items that the lifecycle pipeline has moved into pending_delete (excluded from recall, not yet removed) |
@@ -170,7 +170,7 @@ If a project's graph is missing or stale (check `vault_graphify_status`), fall b
 
 ## Closing Open Loops on Recall
 
-Every recall response includes an `open_loops` field — active memory items with non-empty next steps or unresolved debugging routines, sorted high → low by derived priority. They represent unfinished work the user has implicitly committed to.
+Every recall response includes an `open_loops` field — active memory items with non-empty next steps or unresolved debugging routines, sorted high → low by derived priority. They represent unfinished work the user has implicitly committed to. A promoted memory can be an open loop too: `promoted` says it matters, not that it is done, so surface it like any other.
 
 > **`open_loops` here is ranked and non-exhaustive** — it is capped at the most urgent few (recall also returns an `open_loops_note` saying so). It is the right surface for the per-recall close-the-loop prompt below, but **not** for audits or bulk cleanup. When you need every open loop, use `vault_list_open_loops` (exhaustive, paginated) or `vault_count_open_loops`, and close many at once with `vault_resolve_loop_batch`.
 
@@ -273,9 +273,19 @@ These are different and must not be confused:
 
 ---
 
+## Promoting Memories
+
+`promoted` is a label next to the status. It makes a memory rank higher in recall and keeps it from being archived automatically. It doesn't change the status: an open loop stays open and a closed one stays closed.
+
+- **Promote** with `vault_promote_memory` only when the user asks or agrees. Offer it for lasting decisions, conventions and key project knowledge, not for session notes, handoffs or work in progress. Say which memory you promoted.
+- **Undo** with `vault_update_memory({ item_uid, promoted: false })`.
+- **Suggestions:** Vault never promotes by itself. When a memory is opened or matched often, or several others refer to it, Vault adds a `promotion` proposal. When you see one, show the user the memory's title and the `rationale`, ask, and then record the answer with `vault_decide_project_proposal`. A rejected memory isn't suggested again.
+
+---
+
 ## Reviewing Project Proposals
 
-The `project_review` agent duty inspects projects with enough memory and proposes changes (description, relationship, merge). Proposals don't apply until a human accepts them.
+The `project_review` agent duty inspects projects with enough memory and proposes changes (description, relationship, merge). Suggested promotions wait in the same queue. Proposals don't apply until the user accepts them. The decision is theirs, so never accept or reject one on your own.
 
 **When to call `vault_list_project_proposals`:**
 - The user asks why dashboard descriptions are empty
@@ -284,9 +294,9 @@ The `project_review` agent duty inspects projects with enough memory and propose
 - You see proposals mentioned in recent activity
 
 **Deciding a proposal:**
-1. Read the `payload` — the proposed description / relationship / merge target
+1. Read the `payload` — the proposed description / relationship / merge target / memory to promote
 2. Check `evidence_item_uids` — sample one or two with `vault_get_memory_detail` if confidence is low
-3. Cross-check `rationale` against what you know
+3. Cross-check `rationale` against what you know, then show the user the proposal and ask
 4. **Accept** → `vault_decide_project_proposal { decision: "accept" }` runs the apply path. If apply fails the proposal goes back to pending automatically.
 5. **Reject** → records the rejection without applying. Include a `decision_note` so the duty doesn't keep re-proposing the same thing.
 
@@ -304,7 +314,7 @@ The lifecycle pipeline (`agent.stale_archival`) demotes low-usage items through 
 3. Only on explicit user approval, call `vault_confirm_delete` per item
 4. `vault_confirm_delete` permanently removes the DB row and the .md file — there is no undo
 
-**If the user wants to keep an item:** call `vault_update_memory` to set status back to `active`, or `vault_promote_memory` if it's actually canonical knowledge that was wrongly demoted.
+**If the user wants to keep an item:** call `vault_update_memory` to set status back to `active`, or `vault_promote_memory` if the user agrees that it matters long-term. Promoting takes it back too: a closed loop returns as `resolved`, anything else as `active`.
 
 **Lifecycle is reversible up until confirm_delete.** Status transitions (stale, archived, pending_delete) can all be reverted by `vault_update_memory`. Only `vault_confirm_delete` is final.
 
@@ -316,5 +326,5 @@ The lifecycle pipeline (`agent.stale_archival`) demotes low-usage items through 
 - **Write summaries for your future self** — A new session should understand the summary without extra context
 - **Be specific in subjects** — "auth middleware decision" not "auth stuff"
 - **Include next steps** — This is the most valuable field for continuity
-- **Promote important items** — Use `vault_promote_memory` for architecture decisions, canonical conventions, and key project knowledge
+- **Promote sparingly** — Offer it for architecture decisions, canonical conventions, and key project knowledge, and let the user decide. If everything is promoted, nothing stands out
 - **Check executor state before depending on queued work** — pending tasks remain pending if no executor is running

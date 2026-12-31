@@ -1,0 +1,66 @@
+// ============================================================================
+// Vault — Database Connection Tests
+// ============================================================================
+
+import Database from 'better-sqlite3';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { Vault } from '../vault.js';
+
+describe('adding columns to an old vault', () => {
+  let root: string;
+  let dbPath: string;
+  let vault: Vault;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'vault-connection-'));
+    dbPath = join(root, 'registry', 'vault.db');
+    vault = new Vault(root);
+    vault.initialize();
+    vault.close();
+
+    const db = new Database(dbPath);
+    db.exec('ALTER TABLE memory_items DROP COLUMN use_count');
+    db.close();
+  });
+
+  afterEach(() => {
+    vault.reset();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  function countColumns(): number {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      return (db.pragma('table_info(memory_items)') as Array<{ name: string }>)
+        .filter(({ name }) => name === 'use_count').length;
+    } finally {
+      db.close();
+    }
+  }
+
+  it('opens while another process is adding the same column', async () => {
+    const other = new Worker(`
+      const { parentPort, workerData } = require('node:worker_threads');
+      const db = new (require(workerData.driver))(workerData.dbPath);
+      db.exec('BEGIN IMMEDIATE; ALTER TABLE memory_items ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0');
+      parentPort.postMessage('added, not committed');
+      setTimeout(() => { db.exec('COMMIT'); db.close(); }, 300);
+    `, {
+      eval: true,
+      workerData: { dbPath, driver: createRequire(import.meta.url).resolve('better-sqlite3') },
+    });
+    const closed = once(other, 'exit');
+    await once(other, 'message');
+
+    expect(() => vault.initialize()).not.toThrow();
+
+    await closed;
+    expect(countColumns()).toBe(1);
+  });
+});

@@ -38,6 +38,7 @@ function makeItem(overrides: Partial<MemoryItem> = {}): MemoryItem {
     updatedAt: '2026-10-09T00:00:00.000Z',
     lastAccessedAt: null,
     accessCount: 0,
+    useCount: 0,
     snoozedUntil: null,
     outcome: null,
     ...overrides,

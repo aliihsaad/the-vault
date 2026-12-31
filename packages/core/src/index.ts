@@ -7,6 +7,7 @@ export { Vault } from './vault.js';
 // Types
 export type {
   MemoryItem,
+  MemoryUpdates,
   SaveMemoryInput,
   SaveMemoryResult,
   FindMemoryQuery,
@@ -165,6 +166,7 @@ export {
   MEMORY_TYPES,
   ROUTINE_TYPES,
   STATUS_VALUES,
+  STATUS_INPUT_VALUES,
   PRIORITY_VALUES,
   SOURCE_APPS,
   LINK_TYPES,
@@ -217,6 +219,7 @@ export type {
   MemoryType,
   RoutineType,
   StatusValue,
+  StatusInput,
   PriorityValue,
   SourceApp,
   LinkType,

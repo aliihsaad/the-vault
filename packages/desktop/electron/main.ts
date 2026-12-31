@@ -1693,7 +1693,8 @@ async function buildRecallMemoryContext(input: RecallMemoryContextInput): Promis
     .map((match) => match.item.itemUid);
   const detailEntries = await Promise.all(
     detailUids.map(async (uid) => {
-      const detail = vault.getMemoryDetail(uid);
+      // The recall has already counted its real matches as used.
+      const detail = vault.getMemoryDetail(uid, { countUse: false });
       return detail ? [uid, detail] as const : null;
     }),
   );
@@ -2249,9 +2250,9 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('vault:getMemoryDetail', (_, uid) => {
+  ipcMain.handle('vault:getMemoryDetail', (_, uid, options?: { countUse?: boolean }) => {
     try {
-      return { success: true, data: vault.getMemoryDetail(uid) };
+      return { success: true, data: vault.getMemoryDetail(uid, { countUse: options?.countUse !== false }) };
     } catch (e: any) {
       return { success: false, error: e.message };
     }

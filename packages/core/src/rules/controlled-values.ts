@@ -49,11 +49,15 @@ export const STATUS_VALUES = [
   'stale',
   'archived',
   'pending_delete',
-  'promoted',
 ] as const;
 
 export type StatusValue = (typeof STATUS_VALUES)[number];
-export const StatusSchema = z.enum(STATUS_VALUES);
+
+/** What callers may pass as a status. `promoted` sets the flag and is never stored. */
+export const STATUS_INPUT_VALUES = [...STATUS_VALUES, 'promoted'] as const;
+
+export type StatusInput = (typeof STATUS_INPUT_VALUES)[number];
+export const StatusInputSchema = z.enum(STATUS_INPUT_VALUES);
 
 // ---------------------------------------------------------------------------
 // Priority Values
@@ -117,6 +121,7 @@ export const PROPOSAL_TYPES = [
   'description',
   'relationship',
   'merge',
+  'promotion',
 ] as const;
 
 export type ProposalType = (typeof PROPOSAL_TYPES)[number];
@@ -364,6 +369,7 @@ export const ACTION_TYPES = [
   'archive',
   'enrich',
   'promote',
+  'demote',
   'error',
   'delete',
   'task_create',

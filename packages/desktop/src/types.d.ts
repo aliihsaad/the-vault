@@ -93,7 +93,9 @@ declare global {
     | 'handoff'
     | 'reference';
 
-  type VaultStatusValue = 'active' | 'resolved' | 'draft' | 'stale' | 'archived' | 'pending_delete' | 'promoted';
+  type VaultStatusValue = 'active' | 'resolved' | 'draft' | 'stale' | 'archived' | 'pending_delete';
+  /** Promoted is a flag next to the status, but people look for it among the states. */
+  type VaultStatusFilter = 'all' | VaultStatusValue | 'promoted';
   type VaultPriorityValue = 'low' | 'normal' | 'high' | 'critical' | 'canonical';
   type VaultSourceApp = 'claude' | 'codex' | 'openclaw' | 'manual' | 'other';
   type VaultOpenLoopShadowTelemetry = OpenLoopShadowTelemetry;
@@ -104,6 +106,7 @@ declare global {
     | 'archive'
     | 'enrich'
     | 'promote'
+    | 'demote'
     | 'error'
     | 'delete'
     | 'task_create'
@@ -206,6 +209,7 @@ declare global {
     updatedAt: string;
     lastAccessedAt: string | null;
     accessCount: number;
+    useCount: number;
     snoozedUntil: string | null;
     outcome: VaultOutcomeValue | null;
   }
@@ -222,7 +226,7 @@ declare global {
     fileContent: string | null;
   }
 
-  type VaultProposalType = 'description' | 'relationship' | 'merge';
+  type VaultProposalType = 'description' | 'relationship' | 'merge' | 'promotion';
   type VaultProposalStatus = 'pending' | 'accepted' | 'rejected' | 'superseded';
   type VaultProjectLinkType = 'predecessor_of' | 'related_to' | 'merged_into' | 'fork_of';
 
@@ -240,6 +244,13 @@ declare global {
         sourceProject: string;
         targetProject: string;
         relocateFiles: boolean;
+      }
+    | {
+        type: 'promotion';
+        itemUid: string;
+        title: string;
+        useCount: number;
+        referenceCount: number;
       };
 
   interface VaultProjectProposal {
@@ -697,7 +708,8 @@ declare global {
     validateWorkspacePath: (workspacePath: string) => Promise<VaultResponse<WorkspaceValidationResult>>;
     buildProjectContextPack: (input: ProjectContextPackInput) => Promise<VaultResponse<ProjectContextPack>>;
     getLatest: (project?: string, limit?: number) => Promise<VaultResponse<VaultMemory[]>>;
-    getMemoryDetail: (uid: string) => Promise<VaultResponse<VaultMemoryDetail | null>>;
+    /** `countUse: false` for loads the user didn't ask for. */
+    getMemoryDetail: (uid: string, options?: { countUse?: boolean }) => Promise<VaultResponse<VaultMemoryDetail | null>>;
     suggestSavePath: (project: string, memoryType: VaultMemoryType, title: string) => Promise<VaultResponse<string>>;
     detectSimilarMemories: (input: {
       project?: string;

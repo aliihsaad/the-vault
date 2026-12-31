@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Makes promotion honest: only you promote, and promoting never hides open work.
+
+- Promotion: promoted is now a label next to the status. Before, it replaced the status, so a promoted memory's open loop disappeared from every list and could not be closed in a batch. Merging into a promoted memory did the same.
+- Promotion: Vault no longer promotes memories by itself, neither for being recalled often nor on the AI's advice when saving. Being in the same project was enough to count as used, so a handful of recalls that found nothing could promote a whole project. Memories in heavy use are now suggested in Agent Review and through `vault_list_project_proposals`, at most 10 at a time, and only promoted when you accept.
+- Recall: a memory counts as used when it is opened, or when the question really matches it. The counter starts at 0. The old count stays in the database and still protects memories from being archived, and so do references from 3 or more other memories.
+- Upgrade: on the first start, hidden loops come back, closed ones stay closed, and promotions that only Vault made are undone. The database is copied first to `registry/vault.db.honest-promotion.pre-migration.bak`, the old values are also kept in `migration_ledger`, and one entry in the activity log says what changed. A closed loop that may have been opened again is shown as open and named in that entry. A memory that was saved with the status `promoted` and later promoted by Vault too loses its promotion, because the log can't tell it was wanted. Restart all clients after the upgrade: an old Vault process that is still open keeps promoting, which the next start repairs.
+- Upgrade: several Vault processes can now open an old vault at the same moment. Before, two could add the same new database column, and one of them failed to open the vault.
+- Open loops: reopening a closed loop clears its old outcome.
+- MCP: `vault_update_memory` can set and clear the promoted flag, and `vault_promote_memory` reports the status. `status: "promoted"` still works for saving, finding and updating.
+- Desktop: Restore in Agent Review brings a closed loop back as closed.
+
 ## v0.7.0 - 2026-12-25
 
 Keeps the desktop app responsive while project graphs are built.

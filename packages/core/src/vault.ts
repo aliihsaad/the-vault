@@ -61,7 +61,6 @@ import {
   getLatest,
   getMemoryDetail,
   updateMemory,
-  promoteMemory,
   archiveMemory,
   markMemoryStale,
   markMemoryPendingDelete,
@@ -74,6 +73,9 @@ import {
 } from './services/retrieve.service.js';
 import { getRecentLogs, logActivity } from './services/log.service.js';
 import { backupDatabaseIfDue } from './services/backup.service.js';
+import { promoteMemory } from './services/promotion.service.js';
+import { suggestPromotions } from './services/promotion-suggestion.service.js';
+import { listWaitingFiles, repairPromotions, writeWaitingFiles } from './services/promotion-repair.service.js';
 import { claimMemoryCleanUp, claimTaskRunner, releaseTaskRunner, type TaskRunnerClaim } from './services/task-runner.service.js';
 import {
   createTask as createTaskService,
@@ -97,7 +99,6 @@ import {
   executeDuplicateDetection as executeDuplicateDetectionService,
   mergeMemoryItems as mergeMemoryItemsService,
   executeStaleArchival as executeStaleArchivalService,
-  executeAutoPromotion as executeAutoPromotionService,
   executeProjectReview as executeProjectReviewService,
   getMemoryItemSnapshot,
   buildProjectBriefing as buildProjectBriefingService,
@@ -203,6 +204,7 @@ import type {
   FindMemoryQuery,
   RecallQuery,
   MemoryItem,
+  MemoryUpdates,
   MemoryItemDetail,
   MemoryPack,
   OpenLoop,
@@ -330,6 +332,9 @@ import type {
 } from './services/graphify-build.service.js';
 import type { GraphifyArtifactReadOptions } from './services/graphify-artifact.service.js';
 
+const REPAIRED_FILES_PER_BATCH = 25;
+const REPAIRED_FILES_PAUSE_MS = 50;
+
 export class Vault {
   private db!: VaultDB;
   private vaultRoot: string;
@@ -337,6 +342,7 @@ export class Vault {
   private logsPath: string;
   private initialized = false;
   private backupTimers: NodeJS.Timeout[] = [];
+  private repairTimer?: NodeJS.Timeout;
 
   constructor(rootPath?: string) {
     this.vaultRoot = rootPath || DEFAULT_VAULT_ROOT;
@@ -362,7 +368,44 @@ export class Vault {
     seedDefaultSettings(this.db);
     seedOpenLoopPolicies(this.db);
 
+    // 4. Repair what older versions promoted
+    this.repairPromotions();
+
     this.initialized = true;
+  }
+
+  /** A failed repair must not keep the vault from opening. The next start tries again. */
+  private repairPromotions(): void {
+    try {
+      repairPromotions(this.db, this.dbPath, this.logsPath);
+    } catch (error) {
+      this.logError(`Repairing promotions failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    this.writeRepairedFiles(listWaitingFiles(this.db));
+  }
+
+  /** A few files at a time, so that a large vault stays responsive. */
+  private writeRepairedFiles(itemUids: string[]): void {
+    if (itemUids.length === 0) return;
+
+    this.repairTimer = setTimeout(() => {
+      try {
+        writeWaitingFiles(this.db, itemUids.slice(0, REPAIRED_FILES_PER_BATCH));
+        this.writeRepairedFiles(itemUids.slice(REPAIRED_FILES_PER_BATCH));
+      } catch (error) {
+        // The rest stays on the list for the next start.
+        this.logError(`Updating repaired files failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }, REPAIRED_FILES_PAUSE_MS).unref();
+  }
+
+  private logError(message: string): void {
+    try {
+      logActivity(this.db, this.logsPath, { sourceClient: 'system', actionType: 'error', status: 'error', message });
+    } catch {
+      // The database may be what is broken.
+    }
   }
 
   /**
@@ -370,6 +413,7 @@ export class Vault {
    */
   close(): void {
     this.stopAutomaticBackups();
+    clearTimeout(this.repairTimer);
     closeDatabase();
     this.initialized = false;
   }
@@ -379,6 +423,7 @@ export class Vault {
    */
   reset(): void {
     this.stopAutomaticBackups();
+    clearTimeout(this.repairTimer);
     resetConnection();
     this.initialized = false;
   }
@@ -413,11 +458,7 @@ export class Vault {
     } catch (error) {
       const message = `database backup failed: ${error instanceof Error ? error.message : String(error)}`;
       report(message);
-      try {
-        logActivity(this.db, this.logsPath, { sourceClient: 'system', actionType: 'error', status: 'error', message });
-      } catch {
-        // The database may be what is broken; the report above still stands.
-      }
+      this.logError(message);
     }
   }
 
@@ -488,10 +529,10 @@ export class Vault {
   /**
    * Get full detail for a memory item (with file content).
    */
-  getMemoryDetail(itemUid: string, options?: RetrievalActivityOptions): MemoryItemDetail | null {
+  getMemoryDetail(itemUid: string, options?: MemoryDetailOptions): MemoryItemDetail | null {
     this.ensureInitialized();
     const startTime = Date.now();
-    const detail = getMemoryDetail(this.db, itemUid);
+    const detail = getMemoryDetail(this.db, itemUid, options);
     if (detail && options?.logActivity) {
       logActivity(this.db, this.logsPath, {
         sourceClient: options.sourceClient ?? 'system',
@@ -514,7 +555,7 @@ export class Vault {
   /**
    * Update metadata of a memory item.
    */
-  updateMemory(itemUid: string, updates: Partial<MemoryItem>): MemoryItem | null {
+  updateMemory(itemUid: string, updates: MemoryUpdates): MemoryItem | null {
     this.ensureInitialized();
     const updated = updateMemory(this.db, this.vaultRoot, this.logsPath, itemUid, updates);
     if (updated) {
@@ -524,7 +565,7 @@ export class Vault {
   }
 
   /**
-   * Promote a memory item to long-term memory.
+   * Mark a memory item as important. Its status stays as it is.
    */
   promoteMemory(itemUid: string): MemoryItem | null {
     this.ensureInitialized();
@@ -1472,9 +1513,10 @@ export class Vault {
     return executeStaleArchivalService(this.db, this.vaultRoot, this.logsPath, optionsOrDays);
   }
 
-  executeAutoPromotion(): AgentDutyMaintenanceResult {
+  /** Propose promoting heavily used memories. Nothing is promoted until someone accepts. */
+  suggestPromotions(): ProjectProposal[] {
     this.ensureInitialized();
-    return executeAutoPromotionService(this.db, this.logsPath);
+    return suggestPromotions(this.db, this.logsPath);
   }
 
   getProjectBriefing(
@@ -1617,7 +1659,7 @@ export class Vault {
 
   private markGraphifyStaleAfterMemoryChange(
     item: MemoryItem,
-    updates?: Partial<MemoryItem>,
+    updates?: MemoryUpdates,
   ): void {
     try {
       markGraphifyProjectStaleForMemoryChange({
@@ -1639,6 +1681,11 @@ interface RetrievalActivityOptions {
   logActivity?: boolean;
   sourceClient?: string;
   toolName?: string;
+}
+
+interface MemoryDetailOptions extends RetrievalActivityOptions {
+  /** False for loads that nobody asked for, such as a preselected memory. */
+  countUse?: boolean;
 }
 
 interface GraphifyToolActivityInput {

@@ -183,7 +183,7 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
     const titleEntries = await Promise.all(
       missing.map(async (uid) => {
         try {
-          const res = await window.vaultAPI.getMemoryDetail(uid);
+          const res = await window.vaultAPI.getMemoryDetail(uid, { countUse: false });
           if (res.success && res.data) {
             return [uid, res.data.title] as const;
           }
@@ -266,7 +266,8 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
   async function restoreItem(item: VaultMemory) {
     setRestoringUid(item.itemUid);
     try {
-      const response = await window.vaultAPI.updateMemory(item.itemUid, { status: 'active' });
+      // A closed loop comes back closed, not as open work.
+      const response = await window.vaultAPI.updateMemory(item.itemUid, { status: item.outcome ? 'resolved' : 'active' });
       if (!response.success) {
         setGlobalError(response.error ?? `Failed to restore ${item.itemUid}`);
         return;
@@ -296,7 +297,7 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
     }
   }
 
-  const proposalsTabLabel = useMemo(() => `Project proposals${proposals.length ? ` (${proposals.length})` : ''}`, [proposals.length]);
+  const proposalsTabLabel = useMemo(() => `Proposals${proposals.length ? ` (${proposals.length})` : ''}`, [proposals.length]);
   const pendingDeletesTabLabel = useMemo(() => `Pending deletes${pendingDeletes.length ? ` (${pendingDeletes.length})` : ''}`, [pendingDeletes.length]);
 
   return (
@@ -305,7 +306,7 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
         <div className="section-intro-copy">
           <span className="section-intro-eyebrow">Agent review</span>
           <div className="section-intro-title">Decide what the lifecycle pipeline and review duty have queued for you</div>
-          <p className="section-intro-text">Project proposals come from the project_review duty. Pending deletes come from the active &rarr; stale &rarr; archived &rarr; pending_delete pipeline. Nothing here is final until you act.</p>
+          <p className="section-intro-text">Project proposals come from the project_review duty, and promotions are suggested for memories in heavy use. Pending deletes come from the active &rarr; stale &rarr; archived &rarr; pending_delete pipeline. Nothing here is final until you act.</p>
         </div>
         <div className="section-intro-meta">
           <button type="button" className="header-button" onClick={() => void refreshAll()}>
@@ -592,7 +593,7 @@ function PendingDeletesList(props: PendingDeletesListProps) {
             <p className="agent-review-card-summary">{item.summary}</p>
 
             <div className="agent-review-meta-row">
-              <span>Access count: <strong>{item.accessCount}</strong></span>
+              <span>Used: <strong>{item.useCount}×</strong></span>
               <span>
                 Last accessed: <strong>{lastSeen ? `${formatDistanceToNow(lastSeen)} ago` : 'never'}</strong>
               </span>
@@ -671,6 +672,17 @@ function PayloadPreview({ payload }: { payload: VaultProposalPayload }) {
           <strong>{payload.targetProject}</strong>
         </p>
         {payload.note ? <p className="agent-review-card-rationale">{payload.note}</p> : null}
+      </div>
+    );
+  }
+
+  if (payload.type === 'promotion') {
+    return (
+      <div className="agent-review-payload">
+        <span className="agent-review-payload-label">Suggested promotion</span>
+        <p>
+          Promote <strong>{payload.title}</strong>. It ranks higher in recall and is never archived automatically. Its status stays as it is.
+        </p>
       </div>
     );
   }

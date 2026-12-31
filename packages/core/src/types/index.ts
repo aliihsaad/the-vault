@@ -6,6 +6,7 @@
 import type {
   MemoryType,
   RoutineType,
+  StatusInput,
   StatusValue,
   PriorityValue,
   SourceApp,
@@ -61,7 +62,10 @@ export interface MemoryItem {
   createdAt: string;
   updatedAt: string;
   lastAccessedAt: string | null;
+  /** Up to v0.7 this counted nearly every recall. It no longer grows. */
   accessCount: number;
+  /** Times the memory was opened or really matched a question. */
+  useCount: number;
   /**
    * If set and in the future, the item is suppressed from the open-loops
    * panel until the timestamp passes. ISO 8601 string. Filter-only — does
@@ -89,7 +93,7 @@ export interface SaveMemoryInput {
   keywords?: string[];
   tags?: string[];
   routineType?: RoutineType;
-  status?: StatusValue;
+  status?: StatusInput;
   priority?: PriorityValue;
   sourceApp?: SourceApp;
   sourceSessionId?: string;
@@ -97,6 +101,11 @@ export interface SaveMemoryInput {
   relatedItemIds?: string[];
   relatedFiles?: string[];
 }
+
+// ---------------------------------------------------------------------------
+// Update Memory Input
+// ---------------------------------------------------------------------------
+export type MemoryUpdates = Omit<Partial<MemoryItem>, 'status'> & { status?: StatusInput };
 
 // ---------------------------------------------------------------------------
 // Save Result
@@ -119,7 +128,7 @@ export interface FindMemoryQuery {
   subject?: string;
   keywords?: string[];
   tags?: string[];
-  status?: StatusValue;
+  status?: StatusInput;
   priority?: PriorityValue;
   promoted?: boolean;
   sourceApp?: SourceApp;
@@ -891,7 +900,7 @@ export interface AddProjectRelationshipInput {
 }
 
 // ---------------------------------------------------------------------------
-// Project Proposal (review surface for project_review duty)
+// Project Proposal (review surface for project_review duty and promotions)
 // ---------------------------------------------------------------------------
 export type ProjectProposalPayload =
   | { type: 'description'; description: string }
@@ -907,6 +916,14 @@ export type ProjectProposalPayload =
       sourceProject: string;
       targetProject: string;
       relocateFiles: boolean;
+    }
+  | {
+      type: 'promotion';
+      itemUid: string;
+      title: string;
+      /** Uses and references when it was suggested. */
+      useCount: number;
+      referenceCount: number;
     };
 
 export interface ProjectProposal {
@@ -1174,7 +1191,6 @@ export interface MergeMemoryItemsResult {
 
 export interface AgentDutyMaintenanceResult {
   archivedItemUids: string[];
-  promotedItemUids: string[];
   /** Items just transitioned active → stale by this run. */
   staledItemUids?: string[];
   /** Items just transitioned archived → pending_delete by this run. */
@@ -1183,7 +1199,7 @@ export interface AgentDutyMaintenanceResult {
 
 export interface StaleArchivalOptions {
   /**
-   * Days an active item must be idle (no recall ≥ score 20, no edit) before
+   * Days an active item must be idle (not used, not edited) before
    * being marked 'stale'. Default 30.
    */
   activeToStaleDays?: number;

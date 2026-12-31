@@ -43,7 +43,10 @@ database/
   connection.ts       — SQLite via better-sqlite3 + Drizzle. Singleton pattern. WAL mode.
 services/
   save.service.ts     — Full save protocol: validate -> generate UID -> normalize tags -> write .md file -> insert DB -> register tags -> log
-  retrieve.service.ts — findMemory (filter), recallContext (ranked recall), getLatest, getMemoryDetail, updateMemory, promoteMemory, archiveMemory
+  retrieve.service.ts — findMemory (filter), recallContext (ranked recall), getLatest, getMemoryDetail, updateMemory, archiveMemory
+  promotion.service.ts — The promoted flag: what promoting does to a memory, and counting real use
+  promotion-suggestion.service.ts — Proposes promoting memories in heavy use. Only an accepted proposal promotes
+  promotion-repair.service.ts — Runs at every start. Restores what v0.7 and older did to promoted memories
   ranking.service.ts  — Deterministic scoring engine for recall. Weighted signals: project match, subject/title match, keyword/tag overlap, promoted boost, recency, type priority, etc.
   file.service.ts     — Write/move/read Markdown memory files with frontmatter
   project.service.ts  — Project CRUD, auto-create project on first save

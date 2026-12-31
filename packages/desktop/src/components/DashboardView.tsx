@@ -234,10 +234,10 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
 
         {renderReviewTile({
           icon: <Inbox size={14} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />,
-          label: 'Project proposals',
+          label: 'Proposals',
           value: pendingProposalCount,
           accentWhenNonZero: true,
-          activeNote: 'Pending agent suggestions awaiting human review (description / relationship / merge).',
+          activeNote: 'Pending agent suggestions awaiting human review (description / relationship / merge / promotion).',
           idleNote: 'No agent proposals are waiting for a decision.',
           onClick: onOpenReview ? () => onOpenReview('proposals') : undefined,
         })}

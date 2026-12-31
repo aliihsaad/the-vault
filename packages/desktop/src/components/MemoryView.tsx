@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Archive, Clock3, Database, FileText, Filter, Link2, Pencil, RefreshCw, Save, Search, Sparkles, Tags, X } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
+import { matchesStatusFilter } from '../cockpit-metrics.js';
 import { DayGroupedList } from './DayGroupedList.js';
 
 const ROUTINE_TYPE_OPTIONS = [
@@ -82,7 +83,7 @@ export function MemoryView({
   const [message, setMessage] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [projectFilter, setProjectFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | VaultStatusValue>('all');
+  const [statusFilter, setStatusFilter] = useState<VaultStatusFilter>('all');
   const [activeMode, setActiveMode] = useState<MemoryViewMode>('browse');
   const [isEditing, setIsEditing] = useState(false);
 
@@ -322,11 +323,12 @@ export function MemoryView({
     }
   }
 
-  async function fetchMemoryDetail(uid: string) {
+  /** Only a memory the user picked counts as used, not one that is preselected or reloaded. */
+  async function fetchMemoryDetail(uid: string, { countUse = false } = {}) {
     setDetailLoading(true);
 
     try {
-      const response = await window.vaultAPI.getMemoryDetail(uid);
+      const response = await window.vaultAPI.getMemoryDetail(uid, { countUse });
       if (!response.success) {
         throw new Error(response.error || 'Failed to load memory detail');
       }
@@ -372,7 +374,7 @@ export function MemoryView({
     setSelectedUid(uid);
     setMessage(null);
     setError(null);
-    await fetchMemoryDetail(uid);
+    await fetchMemoryDetail(uid, { countUse: true });
   }
 
   async function handleSaveChanges() {
@@ -439,7 +441,7 @@ export function MemoryView({
   }
 
   async function handleDemote() {
-    if (!selectedDetail || !draft) {
+    if (!selectedDetail) {
       return;
     }
 
@@ -448,10 +450,7 @@ export function MemoryView({
     setMessage(null);
 
     try {
-      const response = await window.vaultAPI.updateMemory(selectedDetail.itemUid, {
-        promoted: false,
-        status: draft.status === 'promoted' ? 'active' : draft.status,
-      });
+      const response = await window.vaultAPI.updateMemory(selectedDetail.itemUid, { promoted: false });
 
       if (!response.success || !response.data) {
         throw new Error(response.error || 'Failed to demote memory');
@@ -576,7 +575,7 @@ export function MemoryView({
 
     const matchesSearch = !search.trim() || haystack.includes(search.trim().toLowerCase());
     const matchesProject = projectFilter === 'all' || memory.project === projectFilter;
-    const matchesStatus = statusFilter === 'all' || memory.status === statusFilter;
+    const matchesStatus = matchesStatusFilter(memory, statusFilter);
 
     return matchesSearch && matchesProject && matchesStatus;
   });
@@ -680,7 +679,6 @@ export function MemoryView({
                   <option value="resolved">resolved</option>
                   <option value="draft">draft</option>
                   <option value="archived">archived</option>
-                  <option value="promoted">promoted</option>
                 </select>
               </label>
 
@@ -991,7 +989,7 @@ export function MemoryView({
 
             <label className="mb-pill-select">
               <Database size={14} />
-              <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as 'all' | VaultStatusValue)}>
+              <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as VaultStatusFilter)}>
                 <option value="all">All states</option>
                 <option value="active">active</option>
                 <option value="resolved">resolved</option>
@@ -1162,7 +1160,6 @@ export function MemoryView({
                               <option value="resolved">resolved</option>
                               <option value="draft">draft</option>
                               <option value="archived">archived</option>
-                              <option value="promoted">promoted</option>
                             </select>
                           </label>
                           <label className="field-row">
@@ -1329,8 +1326,8 @@ export function MemoryView({
                           <span className="mb-meta-value">{formatDistanceToNow(new Date(selectedDetail.createdAt))} ago</span>
                         </div>
                         <div className="mb-meta-cell">
-                          <span className="mb-meta-label">Recalled</span>
-                          <span className="mb-meta-value">{selectedDetail.accessCount}×</span>
+                          <span className="mb-meta-label">Used</span>
+                          <span className="mb-meta-value">{selectedDetail.useCount}×</span>
                         </div>
                         <div className="mb-meta-cell" style={{ gridColumn: '1 / -1' }}>
                           <span className="mb-meta-label">Memory UID</span>

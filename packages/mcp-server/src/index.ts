@@ -7,7 +7,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { Vault, TaskExecutor, createProviderClient, FailoverEnrichmentClient, isProviderConfigUsable, getEnrichmentModelKey, portableDecrypt, slugify, MEMORY_TYPES, ROUTINE_TYPES, STATUS_VALUES, PRIORITY_VALUES, SOURCE_APPS, TASK_TYPES, TASK_STATUSES, TASK_PRIORITIES, PROPOSAL_STATUSES, PROPOSAL_TYPES, PROJECT_LINK_TYPES, OUTCOME_VALUES, MEMORY_CONTENT_MAX_CHARS, type AiProviderChain, type AiProviderConfig, type AiProviderId, type EnrichmentClient } from '@the-vault/core';
+import { Vault, TaskExecutor, createProviderClient, FailoverEnrichmentClient, isProviderConfigUsable, getEnrichmentModelKey, portableDecrypt, slugify, MEMORY_TYPES, ROUTINE_TYPES, STATUS_INPUT_VALUES, PRIORITY_VALUES, SOURCE_APPS, TASK_TYPES, TASK_STATUSES, TASK_PRIORITIES, PROPOSAL_STATUSES, PROPOSAL_TYPES, PROJECT_LINK_TYPES, OUTCOME_VALUES, MEMORY_CONTENT_MAX_CHARS, type AiProviderChain, type AiProviderConfig, type AiProviderId, type EnrichmentClient } from '@the-vault/core';
 import { registerGraphifyMcpTools } from './graphify-tools.js';
 import { registerOpenLoopsV2McpTools } from './open-loops-v2-tools.js';
 import { requireTypedProjectForAgentWrite } from './project-admission.js';
@@ -173,7 +173,7 @@ server.tool(
     keywords: z.array(z.string()).optional().describe('3-8 search-friendly terms'),
     tags: z.array(z.string()).optional().describe('Classification labels'),
     routine_type: z.enum(ROUTINE_TYPES).optional().describe('Type of work: debugging, planning, implementation, etc.'),
-    status: z.enum(STATUS_VALUES).optional().describe('Lifecycle state (default: active)'),
+    status: z.enum(STATUS_INPUT_VALUES).optional().describe('Lifecycle state (default: active). "promoted" saves an active memory with the promoted flag set; use it only when the user asked for that'),
     priority: z.enum(PRIORITY_VALUES).optional().describe('Importance level (default: normal)'),
     source_app: z.enum(SOURCE_APPS).optional().describe('Which client created this (auto-detected if omitted)'),
     source_session_id: z.string().optional().describe('Originating session ID'),
@@ -243,9 +243,9 @@ server.tool(
     subject: z.string().optional().describe('Filter by subject (partial match)'),
     keywords: z.array(z.string()).optional().describe('Search terms: matches items where ANY term appears (case-insensitive substring) in keywords, title, subject, summary or content'),
     tags: z.array(z.string()).optional().describe('Filter by tags (all listed tags must match)'),
-    status: z.enum(STATUS_VALUES).optional().describe('Filter by status'),
+    status: z.enum(STATUS_INPUT_VALUES).optional().describe('Filter by status. "promoted" finds memories with the promoted flag, whatever their status'),
     priority: z.enum(PRIORITY_VALUES).optional().describe('Filter by priority'),
-    promoted: z.boolean().optional().describe('Filter by promoted status'),
+    promoted: z.boolean().optional().describe('Filter by the promoted flag'),
     source_app: z.enum(SOURCE_APPS).optional().describe('Filter by source app'),
     limit: z.number().optional().describe('Max results (default: 20)'),
   },
@@ -404,7 +404,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_get_memory_detail',
-  'Get the full detail of a memory item by its UID, including file content and all metadata.',
+  'Get the full detail of a memory item by its UID, including file content and all metadata. Opening a memory counts as using it (useCount), and heavily used memories are suggested for promotion.',
   {
     item_uid: z.string().describe('The unique ID of the memory item'),
   },
@@ -446,7 +446,8 @@ server.tool(
     title: z.string().optional().describe('New title'),
     subject: z.string().optional().describe('New subject'),
     summary: z.string().optional().describe('New summary'),
-    status: z.enum(STATUS_VALUES).optional().describe('New status'),
+    status: z.enum(STATUS_INPUT_VALUES).optional().describe('New status. "active" reopens a closed loop and clears its outcome. "promoted" is short for promoted: true'),
+    promoted: z.boolean().optional().describe('Set or clear the promoted flag. false undoes a promotion; the status stays as it is'),
     priority: z.enum(PRIORITY_VALUES).optional().describe('New priority'),
     tags: z.array(z.string()).optional().describe('New tags'),
     keywords: z.array(z.string()).optional().describe('New keywords'),
@@ -459,6 +460,7 @@ server.tool(
         subject: args.subject,
         summary: args.summary,
         status: args.status,
+        promoted: args.promoted,
         priority: args.priority,
         tags: args.tags,
         keywords: args.keywords,
@@ -473,7 +475,13 @@ server.tool(
       return {
         content: [{
           type: 'text' as const,
-          text: JSON.stringify({ success: true, item_uid: updated.itemUid, message: `Updated: ${updated.title}` }, null, 2),
+          text: JSON.stringify({
+            success: true,
+            item_uid: updated.itemUid,
+            status: updated.status,
+            promoted: updated.promoted,
+            message: `Updated: ${updated.title}`,
+          }, null, 2),
         }],
       };
     } catch (error) {
@@ -490,7 +498,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_promote_memory',
-  'Promote a memory item to long-term/canonical memory. Promoted items get a strong boost in recall ranking.',
+  'Mark a memory as important for the long term. Call it only when the user asks for it or agrees. Promoted memories rank higher in recall and are never archived automatically. The status does not change, so an open loop stays open. Undo with vault_update_memory promoted: false.',
   {
     item_uid: z.string().describe('The unique ID of the memory item to promote'),
   },
@@ -506,7 +514,13 @@ server.tool(
       return {
         content: [{
           type: 'text' as const,
-          text: JSON.stringify({ success: true, item_uid: promoted.itemUid, message: `Promoted: ${promoted.title}` }, null, 2),
+          text: JSON.stringify({
+            success: true,
+            item_uid: promoted.itemUid,
+            status: promoted.status,
+            promoted: promoted.promoted,
+            message: `Promoted: ${promoted.title}`,
+          }, null, 2),
         }],
       };
     } catch (error) {
@@ -1213,7 +1227,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_list_project_proposals',
-  'List project proposals (description / relationship / merge) created by the project_review duty. Default returns pending proposals only — these are awaiting human approval before being applied.',
+  'List proposals awaiting the user\'s decision: description / relationship / merge from the project_review duty, and promotion for memories in heavy use (its rationale says how heavy). Default returns pending proposals only. Nothing is applied before it is accepted.',
   {
     project: z.string().optional().describe('Filter by project name'),
     status: z.enum(PROPOSAL_STATUSES).optional().describe('Filter by status (default: pending)'),
@@ -1251,7 +1265,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_decide_project_proposal',
-  'Accept or reject a pending project proposal. On accept, the apply path runs (e.g. set project description, add relationship, merge projects). If apply fails the proposal is reverted to pending.',
+  'Accept or reject a pending proposal. The decision is the user\'s: show them the proposal and call this only when the user has answered. On accept, the apply path runs (set the project description, add the relationship, merge the projects, or promote the memory). If apply fails the proposal is reverted to pending. A rejected promotion is not suggested again.',
   {
     proposal_uid: z.string().describe('The proposal UID (from vault_list_project_proposals)'),
     decision: z.enum(['accept', 'reject']).describe('accept = run the apply path; reject = mark rejected without applying'),

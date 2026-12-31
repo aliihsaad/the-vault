@@ -336,6 +336,15 @@ export function buildStatusMetrics(memories: VaultMemory[]): StatusMetric[] {
     .sort((left, right) => right.count - left.count || left.status.localeCompare(right.status));
 }
 
+/** Whether a memory belongs under a state filter, where "promoted" means the flag. */
+export function matchesStatusFilter(
+  memory: Pick<VaultMemory, 'status' | 'promoted'>,
+  filter: VaultStatusFilter,
+): boolean {
+  if (filter === 'all') return true;
+  return filter === 'promoted' ? memory.promoted : memory.status === filter;
+}
+
 export function buildMemoryWorkspaceSummary(
   memories: VaultMemory[],
   referenceDate: Date = new Date(),
