@@ -24,6 +24,27 @@ export function openSqlite(path: string): Database.Database {
   return nativeBinding ? new Database(path, { nativeBinding }) : new Database(path);
 }
 
+const BUSY_TIMEOUT_MS = 5000;
+const BUSY_RETRY_MS = 20;
+
+/**
+ * A new database is switched to WAL once. SQLite doesn't wait for another
+ * process that is writing then, not even with a busy timeout, so this does.
+ */
+function useWal(raw: Database.Database): void {
+  const giveUpAt = Date.now() + BUSY_TIMEOUT_MS;
+  for (;;) {
+    try {
+      raw.pragma('journal_mode = WAL');
+      return;
+    } catch (error) {
+      const isBusy = String((error as { code?: unknown }).code).startsWith('SQLITE_BUSY');
+      if (!isBusy || Date.now() >= giveUpAt) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, BUSY_RETRY_MS);
+    }
+  }
+}
+
 /**
  * Get or create the database connection.
  * The database file is stored at {vaultRoot}/registry/vault.db
@@ -39,11 +60,11 @@ export function getDatabase(dbPath: string): VaultDB {
 
   // Create SQLite connection with performance pragmas
   sqliteInstance = openSqlite(dbPath);
-  sqliteInstance.pragma('journal_mode = WAL');
+  useWal(sqliteInstance);
   // Wait for the disk: what Vault reports as saved must survive a power cut.
   sqliteInstance.pragma('synchronous = full');
   sqliteInstance.pragma('foreign_keys = ON');
-  sqliteInstance.pragma('busy_timeout = 5000');
+  sqliteInstance.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
 
   // Initialize Drizzle
   dbInstance = drizzle(sqliteInstance, { schema });

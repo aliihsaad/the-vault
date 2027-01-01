@@ -4,7 +4,7 @@
 
 import Database from 'better-sqlite3';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -73,6 +73,34 @@ describe('adding columns to an old vault', () => {
     expect(() => vault.initialize()).toThrow('migration_ledger');
 
     expect(countColumns()).toBe(0);
+  });
+});
+
+describe('creating a new vault', () => {
+  it('waits for another process that is creating it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vault-connection-'));
+    const dbPath = join(root, 'registry', 'vault.db');
+    mkdirSync(join(root, 'registry'));
+    const other = new Worker(`
+      const { parentPort, workerData } = require('node:worker_threads');
+      const db = new (require(workerData.driver))(workerData.dbPath);
+      db.exec('BEGIN IMMEDIATE; CREATE TABLE first (id INTEGER)');
+      parentPort.postMessage('writing, not committed');
+      setTimeout(() => { db.exec('COMMIT'); db.close(); }, 300);
+    `, { eval: true, workerData: { dbPath, driver: createRequire(import.meta.url).resolve('better-sqlite3') } });
+    const closed = once(other, 'exit');
+    await once(other, 'message');
+    const vault = new Vault(root);
+
+    expect(() => vault.initialize()).not.toThrow();
+
+    await closed;
+    vault.close();
+    const db = new Database(dbPath, { readonly: true });
+    expect(db.pragma('journal_mode', { simple: true })).toBe('wal');
+    db.close();
+    vault.reset();
+    rmSync(root, { recursive: true, force: true });
   });
 });
 
