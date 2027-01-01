@@ -73,32 +73,15 @@ export function getSetting(db: DB, key: string): unknown {
 }
 
 /**
- * Set a setting value by key.
+ * Set a setting value by key. It is one statement, because another Vault
+ * process can add the same key between a look and an insert.
  */
 export function setSetting(db: DB, key: string, value: unknown): void {
-  const existing = db
-    .select()
-    .from(settings)
-    .where(eq(settings.key, key))
-    .get();
-
-  if (existing) {
-    db.update(settings)
-      .set({
-        valueJson: JSON.stringify(value),
-        updatedAt: now(),
-      })
-      .where(eq(settings.key, key))
-      .run();
-  } else {
-    db.insert(settings)
-      .values({
-        key,
-        valueJson: JSON.stringify(value),
-        updatedAt: now(),
-      })
-      .run();
-  }
+  const changes = { valueJson: JSON.stringify(value), updatedAt: now() };
+  db.insert(settings)
+    .values({ key, ...changes })
+    .onConflictDoUpdate({ target: settings.key, set: changes })
+    .run();
 }
 
 /** Where versions that called AI models kept their keys. */
