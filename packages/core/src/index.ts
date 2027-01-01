@@ -57,7 +57,14 @@ export type {
   DecideProjectProposalInput,
   DecideProjectProposalResult,
   FindProjectProposalsQuery,
+  MergeProjectInput,
   MergeProjectResult,
+  ProjectMergePlan,
+  MemoryDeletionPlan,
+  DeleteMemoriesInput,
+  DeleteMemoriesResult,
+  PendingSnoozeRequest,
+  GateBypassPreview,
   ProjectReviewOptions,
   ProjectReviewResult,
   ProjectReviewSkipReason,
@@ -115,6 +122,9 @@ export {
 } from './services/open-loop-errors.js';
 export type { OpenLoopReasonCode } from './services/open-loop-errors.js';
 
+export { isDiscarded } from './services/discarded.js';
+export { describeProjectMerge } from './services/project-merge-summary.js';
+export { quote } from './utils/quote.js';
 export { closestProjectNames } from './services/project-lookup.service.js';
 export { closestMatches } from './utils/closest-match.js';
 export { InvalidDateError } from './utils/date-input.js';

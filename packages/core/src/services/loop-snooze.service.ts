@@ -2,7 +2,7 @@
 // Open-Loops v2 — authorized snooze request and decision lifecycle
 // ============================================================================
 
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import {
   approvalRecords,
   approvalRequests,
@@ -20,8 +20,9 @@ import {
   generateLoopEventUid,
 } from '../utils/uid.js';
 import { now } from '../utils/datetime.js';
+import { answerOrigin, requireUser } from './actor.service.js';
 import { getProject } from './project.service.js';
-import { getAuthorizationPolicy } from './open-loop-policy.service.js';
+import { getAuthorizationPolicy, getOpenLoopInstallationDefaults } from './open-loop-policy.service.js';
 import {
   authorizeProjectAction,
   isActorEligible,
@@ -36,6 +37,7 @@ import type {
   ApprovalRequest,
   DecideLoopSnoozeInput,
   DedicatedOpenLoop,
+  PendingSnoozeRequest,
   RequestLoopSnoozeInput,
   RequestLoopSnoozeResult,
   SnoozeDecisionResult,
@@ -135,11 +137,56 @@ export function requestLoopSnooze(
   });
 }
 
+/** Requests the user can still answer, oldest first. A newer one replaces the loop's older ones. */
+export function listSnoozeRequests(db: DB): PendingSnoozeRequest[] {
+  const rows = db
+    .select({ request: approvalRequests, loop: openLoops, project: projects.name })
+    .from(approvalRequests)
+    .innerJoin(openLoops, eq(openLoops.loopUid, approvalRequests.targetUid))
+    .innerJoin(projects, eq(projects.projectUid, openLoops.projectUid))
+    .where(eq(approvalRequests.action, 'decide_loop_snooze'))
+    .orderBy(desc(approvalRequests.id))
+    .all();
+  const seen = new Set<string>();
+  const owner = getOpenLoopInstallationDefaults(db).actor.actorUid;
+
+  return rows
+    .filter(({ loop }) => !seen.has(loop.loopUid) && seen.add(loop.loopUid))
+    .filter(({ request, loop }) =>
+      request.status === 'pending' && loop.state !== 'resolved' && !hasExpired(request.expiresAt)
+      && !isDecidedElsewhere(db, request.requestUid))
+    .reverse()
+    .map(({ request, loop, project }) => {
+      const scope = JSON.parse(request.scopeJson) as Record<string, unknown>;
+      return {
+        requestUid: request.requestUid,
+        loopUid: loop.loopUid,
+        loopVersion: loop.version,
+        loopTitle: loop.title,
+        project,
+        reason: request.reason,
+        snoozedUntil: readScopeString(scope, 'snoozedUntil'),
+        dependencyTrigger: readScopeString(scope, 'dependencyTrigger'),
+        requestedBy: request.requesterActorUid === owner ? null : request.requesterActorUid,
+        requestedAt: request.createdAt,
+      };
+    });
+}
+
+function hasExpired(expiresAt: string | null): boolean {
+  if (!expiresAt) return false;
+  const moment = Date.parse(expiresAt);
+  return !Number.isFinite(moment) || moment <= Date.now();
+}
+
 export function decideLoopSnooze(
   db: DB,
   input: DecideLoopSnoozeInput,
 ): SnoozeDecisionResult {
   const validated = DecideLoopSnoozeInputSchema.parse(input);
+  if (!isDecidedElsewhere(db, validated.requestUid)) {
+    requireUser(validated.approver, 'decide about snoozing a dedicated loop');
+  }
   const replay = getLoopEventReplay<SnoozeDecisionResult>(db, validated.idempotencyKey, 'snooze_decided', validated.loopUid, validated.requestUid);
   if (replay) return { ...replay, idempotentReplay: true };
   return db.transaction((tx) => {
@@ -150,11 +197,8 @@ export function decideLoopSnooze(
     if (!['pending', 'approved'].includes(request.status)) {
       throw new OpenLoopServiceError('APPROVAL_REQUEST_MISMATCH', `Snooze request is already ${request.status}`);
     }
-    if (request.expiresAt) {
-      const expiresAt = Date.parse(request.expiresAt);
-      if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-        throw new OpenLoopServiceError('APPROVAL_REQUEST_EXPIRED', 'The requested snooze expiry has already passed');
-      }
+    if (hasExpired(request.expiresAt)) {
+      throw new OpenLoopServiceError('APPROVAL_REQUEST_EXPIRED', 'The requested snooze expiry has already passed');
     }
     const loop = requireOpenLoop(transactionalDb, validated.loopUid);
     assertLoopVersion(loop, validated.expectedVersion);
@@ -303,6 +347,7 @@ export function decideLoopSnooze(
         decision: validated.decision,
         policySatisfied,
         reason: externalApproval?.reason || validated.reason,
+        ...answerOrigin(validated.approver),
       }),
       evidenceReferencesJson: '[]',
       resultJson: JSON.stringify(result),
@@ -311,6 +356,12 @@ export function decideLoopSnooze(
     }).run();
     return result;
   });
+}
+
+/** Under an external policy only the provider's stored decision counts, whoever passes it on. */
+function isDecidedElsewhere(db: DB, requestUid: string): boolean {
+  const request = getApprovalRequest(db, requestUid);
+  return Boolean(request) && getAuthorizationPolicy(db, request!.policyUid)?.mode === 'external';
 }
 
 function requireSnoozeRequest(db: DB, requestUid: string, loopUid: string): ApprovalRequest {

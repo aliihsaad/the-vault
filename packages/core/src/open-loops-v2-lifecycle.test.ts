@@ -28,7 +28,7 @@ describe.sequential('Open-Loops v2 Phases B-D lifecycle', () => {
     root = mkdtempSync(join(tmpdir(), 'vault-open-loops-v2-'));
     vault = new Vault(root);
     vault.initialize();
-    actor = vault.getOpenLoopInstallationDefaults().actor;
+    actor = vault.userActor('desktop');
   });
 
   afterEach(() => {
@@ -732,7 +732,7 @@ describe.sequential('Open-Loops v2 Phases B-D lifecycle', () => {
     const target = createWorkProject('Merge target');
     const created = vault.createOpenLoop(loopInput(source.projectUid!, 'merge-loop', 'merge-loop-create'));
 
-    const merged = vault.mergeProject(source.name, target.name, { relocateFiles: false });
+    const merged = vault.mergeProject({ sourceProject: source.name, targetProject: target.name, actor });
     expect(merged.movedLoopUids).toEqual([created.loop.loopUid]);
     expect(vault.getDedicatedOpenLoop(created.loop.loopUid)).toMatchObject({
       projectUid: target.projectUid,
@@ -745,8 +745,10 @@ describe.sequential('Open-Loops v2 Phases B-D lifecycle', () => {
     vault.createOpenLoop(loopInput(conflictingSource.projectUid!, 'same-active-key', 'merge-source-create'));
     vault.createOpenLoop(loopInput(conflictingTarget.projectUid!, 'same-active-key', 'merge-target-create'));
 
-    expect(() => vault.mergeProject(conflictingSource.name, conflictingTarget.name, { relocateFiles: false }))
-      .toThrow(/duplicate active loop dedupe key/i);
+    expect(() => vault.mergeProject({
+      sourceProject: conflictingSource.name, targetProject: conflictingTarget.name, actor,
+    }))
+      .toThrow(/same open loop.*same-active-key/);
     expect(vault.getProject(conflictingSource.name)).not.toBeNull();
     expect(vault.countDedicatedOpenLoops({ projectUid: conflictingSource.projectUid! }).total).toBe(1);
   });

@@ -16,7 +16,7 @@ describe.sequential('Open-Loops v2 Phase E enforcement', () => {
     root = mkdtempSync(join(tmpdir(), 'vault-phase-e-'));
     vault = new Vault(root);
     vault.initialize();
-    actor = vault.getOpenLoopInstallationDefaults().actor;
+    actor = vault.userActor('desktop');
   });
 
   afterEach(() => {

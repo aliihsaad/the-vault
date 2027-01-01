@@ -121,7 +121,8 @@ describe('snoozing', () => {
       expect(await server.refusal('vault_request_loop_snooze', request(past, past))).toContain('in the future');
     }
 
-    const { request: asked } = await server.call('vault_request_loop_snooze', request('2090-01-01T12:00:00+05:00', 'later'));
-    expect(asked.scope.snoozedUntil).toBe('2090-01-01T07:00:00.000Z');
+    server.answer('Yes, snooze it');
+    const { loop } = await server.call('vault_request_loop_snooze', request('2090-01-01T12:00:00+05:00', 'later'));
+    expect(loop.snoozedUntil).toBe('2090-01-01T07:00:00.000Z');
   });
 });

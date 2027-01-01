@@ -212,12 +212,13 @@ The Vault is:
 | CLI access | Command-line entry point over the same core APIs. |
 | Project hygiene | Project descriptions, project listing, naming drift handling, duplicate project merging, and relationship tracking. |
 | Lifecycle controls | Reversible memory states such as `active`, `stale`, `archived`, and `pending_delete` before deletion. |
+| Your yes | Vault asks you itself before an agent can delete a memory for good, merge projects, answer a suggestion, snooze a dedicated loop, or loosen a project's gate or type. The question opens in the client you are using. |
 | Promotion | A label for memories that matter long-term. It raises them in recall and keeps them from being archived automatically. Vault suggests memories in heavy use; you decide. |
 | Task records | Queued task metadata, model routing, executor status, task results, retries, and saved summaries. |
 | Project momentum | Per-project week-over-week activity delta (↑/↓/inactive) shown on the Overview to make stagnating projects visible. |
 | Open loops panel | Unfinished work of every kind in one list: memories with next steps, open debugging entries, and dedicated loops. Sorted by a derived priority (high/medium/low), with the number of snoozed ones. |
 | Close-the-loop on recall | `vault_recall_context` returns the most urgent open loops of both kinds, says how many there are in all, and names the tool that closes each. Other MCP tools list all of them, close many at once, or snooze one until a date. |
-| Dedicated loops and project gate | Commitments with their own record: strict admission and dedupe, explicit states, closing with evidence, governed snooze approvals (owner, role, quorum or external) and recovery, and append-only audit trails. Each work project has a gate, off by default: while it is on, Vault refuses new tasks until the loops that hold it are settled. |
+| Dedicated loops and project gate | Commitments with their own record: strict admission and dedupe, explicit states, closing with evidence, snoozing only with your yes (or an outside provider's, where a project is set up for one), recovery, and append-only audit trails. Each work project has a gate, off by default: while it is on, Vault refuses new tasks until the loops that hold it are settled. |
 | Provider failover observability | Primary/fallback AI provider roles with truthful cockpit labels, per-provider enrichment models, and recorded failover reasons (`primaryProviderError`, `providerAttempts`) in task results and executor events. |
 | Local privacy | SQLite database and memory files stay on the user's machine unless the user explicitly pushes or exports them. |
 
@@ -236,7 +237,7 @@ The desktop app currently includes:
 
 - **Overview**: local memory status, activity, recall, open loops, relationship graph, and project radar in one cockpit.
 - **Memories**: search, filter, inspect, edit, and save structured memory items.
-- **Projects**: searchable project directory with memory counts, descriptions, workspace signals, momentum, and delete/merge controls.
+- **Projects**: searchable project directory with memory counts, descriptions, workspace signals, and momentum. Deleting a project that holds something asks which project it moves to.
 - **Handoffs**: filtered workspace for transfer notes and preserved next actions.
 - **Decisions**: promoted project choices and rationale.
 - **Loops**: open-loop control surface with project/routine/tag filtering, snooze, open, and resolve actions, plus v2 shadow telemetry comparing legacy-derived and dedicated loop counts while enforcement stays off.
@@ -246,7 +247,7 @@ The desktop app currently includes:
 - **Vault Collab**: operator cockpit for the optional collaboration extension — Needs You plus Work, Agents, Events, Policy, and Registry tabs. Request agents for a selected project/workspace, approve or reject launch requests, and inspect role/session state.
 - **Agent**: inspect Vault's built-in task runtime, delegated task queue, executor events, and runtime controls.
 - **Settings**: configure runtime behavior, lifecycle policy, Graphify and Vault Collab extension detection/install, prompt guides, model routing, and client setup.
-- **Inspectors**: Activity, Files, and Reviews tabs for operational logs, vault files, project proposals, suggested promotions, and pending deletes.
+- **Inspectors**: Activity, Files, and Reviews tabs for operational logs, vault files, and everything that waits for your decision: suggestions, snooze requests and memories to delete.
 
 ### Operations Overview
 
@@ -519,7 +520,26 @@ The main tools:
 | `vault_update_memory` | Snoozes a memory loop with `snoozed_until`, or ends the snooze with `null`. |
 | `vault_create_open_loop` | Opens a dedicated loop. |
 | `vault_add_loop_evidence`, `vault_resolve_open_loop` | Record evidence for a dedicated loop, then close it. |
-| `vault_request_loop_snooze`, `vault_decide_loop_snooze` | Ask to snooze a dedicated loop, and record the user's decision. |
+| `vault_request_loop_snooze`, `vault_decide_loop_snooze` | Request a snooze for a dedicated loop, or ask again about one that is still waiting. Vault asks the user. |
+
+## What Only You Decide
+
+Agents work for you, but some changes can't be undone or loosen a rule you set. Vault asks you about these itself, and an agent can't answer in your place:
+
+| Change | Tool | If the client can't ask you |
+| --- | --- | --- |
+| Delete memories for good | `vault_confirm_delete` | They wait under Reviews, Pending deletes. |
+| Merge two projects | `vault_merge_project` | It becomes a suggestion under Reviews, Proposals. |
+| Accept or reject a suggestion | `vault_decide_project_proposal` | It keeps waiting under Reviews, Proposals. |
+| Snooze a dedicated loop | `vault_request_loop_snooze` | The request waits under Reviews, Proposals. |
+| Turn a project's gate off, or let urgent work past it | `vault_transition_project_lifecycle`, `vault_evaluate_project_gate` | Refused. Do it from a client that can ask, such as Claude Code or Codex. |
+| Turn a work project into a brain, or back | `vault_convert_project_type` | Refused, as above. |
+
+The question opens in the client you are using, if it supports MCP elicitation. Only an option you pick counts: a closed question or an empty answer changes nothing. If something changed while the question was open, Vault does nothing and says so.
+
+A merge needs two existing projects of the same kind. Vault shows what will move, and backs up its database first.
+
+This protects you from an agent that is mistaken or too eager. It can't stop one that has a terminal and sets out to change Vault's files directly.
 
 ## Project Hygiene
 
@@ -532,7 +552,7 @@ The Vault treats project identity as data, not just a folder name. It supports:
 - workspace registration
 - canonical naming decisions
 - merge workflows for duplicated project entries
-- desktop delete controls that confirm the action, merge memories into the fallback project, and remove the source project row
+- desktop delete controls that ask which project the contents move to, show what will happen, and remove an empty project directly
 
 This matters because long-running AI work often creates naming drift across sessions and clients.
 
@@ -544,7 +564,7 @@ The Vault avoids immediate destructive cleanup. Low-signal records can move thro
 active -> stale -> archived -> pending_delete -> deleted
 ```
 
-Deletion requires explicit confirmation. This keeps recall quality manageable without silently losing useful history.
+Recall leaves out `archived` and `pending_delete`. The last step always takes your yes and has no undo. This keeps recall quality manageable without silently losing useful history.
 
 ## Workspace Layout
 

@@ -8,21 +8,26 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { closestMatches } from '@the-vault/core';
 import { z } from 'zod';
+import type { CallContext } from './ask-user.js';
 
-type Handler = (args: Record<string, unknown>) => unknown;
+type Handler = (args: Record<string, unknown>, call: CallContext) => unknown;
+
+/** Per tool, the fields it no longer has and what to do instead. */
+export type RetiredFields = Record<string, Record<string, string>>;
 
 /**
  * Make every tool registered on the server from now on strict, and run
  * `prepare` before it. If `prepare` throws, the SDK reports the error as that
  * call's result and stays connected.
  */
-export function registerStrictly(server: McpServer, prepare: () => void): void {
-  const register = (name: string, description: string, shape: z.ZodRawShape, handler: Handler) => (
-    server.registerTool(name, { description, inputSchema: closed(z.object(shape)) }, async (args: Record<string, unknown>) => {
+export function registerStrictly(server: McpServer, prepare: () => void, retired: RetiredFields = {}): void {
+  const register = (name: string, description: string, shape: z.ZodRawShape, handler: Handler) => {
+    const inputSchema = closed(z.object(shape), retired[name]);
+    return server.registerTool(name, { description, inputSchema }, async (args: Record<string, unknown>, call: CallContext) => {
       prepare();
-      return await handler(args) as never;
-    })
-  );
+      return await handler(args, call) as never;
+    });
+  };
   server.tool = register as unknown as McpServer['tool'];
 }
 
@@ -30,7 +35,7 @@ export function registerStrictly(server: McpServer, prepare: () => void): void {
  * The same schema, with every object that lists its fields refusing others.
  * Free-form records stay free.
  */
-function closed<Schema extends z.core.$ZodType>(schema: Schema): Schema {
+function closed<Schema extends z.core.$ZodType>(schema: Schema, retired: Record<string, string> = {}): Schema {
   const { def } = schema._zod as unknown as { def: z.core.$ZodTypes['_zod']['def'] };
   const rebuilt = (changes: object) => (
     z.core.clone(schema, { ...def, ...changes } as Schema['_zod']['def'], { parent: true })
@@ -43,7 +48,7 @@ function closed<Schema extends z.core.$ZodType>(schema: Schema): Schema {
         shape: Object.fromEntries(Object.entries(def.shape).map(([name, field]) => [name, closed(field)])),
         catchall: z.never(),
         error: (issue: z.core.$ZodRawIssue) => (
-          issue.code === 'unrecognized_keys' ? describeUnknownFields(issue.keys as string[], fields) : undefined
+          issue.code === 'unrecognized_keys' ? describeUnknownFields(issue.keys as string[], fields, retired) : undefined
         ),
       });
     }
@@ -57,8 +62,9 @@ function closed<Schema extends z.core.$ZodType>(schema: Schema): Schema {
   }
 }
 
-function describeUnknownFields(unknown: string[], fields: string[]): string {
+function describeUnknownFields(unknown: string[], fields: string[], retired: Record<string, string>): string {
   const problems = unknown.map((name) => {
+    if (Object.hasOwn(retired, name)) return `\`${name}\` is gone. ${retired[name]}`;
     const [meant] = closestMatches(name, fields, 1);
     return `Unknown field \`${name}\`.${meant ? ` Did you mean \`${meant}\`?` : ''}`;
   });

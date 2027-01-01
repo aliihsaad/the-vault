@@ -3,8 +3,8 @@
 // Find, filter, recall, and get memory items.
 // ============================================================================
 
-import { eq, ne, and, like, desc, gte, lte, sql, or, inArray, notInArray } from 'drizzle-orm';
-import { existsSync, unlinkSync } from 'node:fs';
+import { eq, ne, and, like, desc, gte, lte, sql, or, inArray } from 'drizzle-orm';
+import { getRawDatabase } from '../database/connection.js';
 import { memoryItems } from '../database/schema.js';
 import { isClosedStatus } from '../rules/controlled-values.js';
 import {
@@ -28,6 +28,8 @@ import {
   rehomeMemoryFile,
 } from './file.service.js';
 import { mapMemoryRow, persistMemoryFile } from './memory-record.js';
+import { NOT_DISCARDED } from './discarded.js';
+import { queueFiles, runFileQueue, type FileJob } from './memory-file-queue.service.js';
 import { recordUse, resolvePromotion } from './promotion.service.js';
 import { logActivity } from './log.service.js';
 import { refuseNextStepsInBrain } from './brain-guard.js';
@@ -239,19 +241,10 @@ export async function recallContext(
       ? or(eq(memoryItems.project, projectName), inArray(memoryItems.itemUid, requestedItemUids))
       : eq(memoryItems.project, projectName));
   }
-  // Exclude terminal lifecycle states by default. Stale items still surface
-  // (they're a soft warning, not removal); promoted items always surface even
-  // when archived — but only within the project scope above. Composed with
-  // drizzle or() so the OR is parenthesized and can never escape the project
-  // filter (a raw sql fragment here previously leaked every promoted item
-  // from every project into every recall).
-  const recallableState = or(
-    notInArray(memoryItems.status, ['archived', 'pending_delete']),
-    eq(memoryItems.promoted, true),
-  );
+  // Stale items still surface: they're a soft warning, not removal.
   conditions.push(requestedItemUids.length > 0
-    ? or(recallableState, inArray(memoryItems.itemUid, requestedItemUids))
-    : recallableState);
+    ? or(NOT_DISCARDED, inArray(memoryItems.itemUid, requestedItemUids))
+    : NOT_DISCARDED);
 
   const candidates =
     conditions.length > 0
@@ -330,7 +323,7 @@ export async function recallContext(
     const foreignItems = db
       .select()
       .from(memoryItems)
-      .where(and(ne(memoryItems.project, projectName), recallableState))
+      .where(and(ne(memoryItems.project, projectName), NOT_DISCARDED))
       .all()
       .map(mapMemoryRow)
       .filter((item) => !shownUids.has(item.itemUid));
@@ -436,28 +429,15 @@ export function getLatest(
   project?: string,
   limit: number = 10,
 ): MemoryItem[] {
-  const conditions = [];
-  if (project) {
-    conditions.push(eq(memoryItems.project, resolveCanonicalProjectName(db, project)));
-  }
-
-  const rows =
-    conditions.length > 0
-      ? db
-          .select()
-          .from(memoryItems)
-          .where(and(...conditions))
-          .orderBy(desc(memoryItems.createdAt))
-          .limit(limit)
-          .all()
-      : db
-          .select()
-          .from(memoryItems)
-          .orderBy(desc(memoryItems.createdAt))
-          .limit(limit)
-          .all();
-
-  return rows.map(mapMemoryRow);
+  const inProject = project ? eq(memoryItems.project, resolveCanonicalProjectName(db, project)) : undefined;
+  return db
+    .select()
+    .from(memoryItems)
+    .where(and(NOT_DISCARDED, inProject))
+    .orderBy(desc(memoryItems.createdAt))
+    .limit(limit)
+    .all()
+    .map(mapMemoryRow);
 }
 
 // ---------------------------------------------------------------------------
@@ -664,103 +644,51 @@ export function archiveMemory(
  * used. Stays recallable (de-prioritized) so the user has a chance to reach
  * back for it. Promoted items are never marked stale.
  */
-export function markMemoryStale(
-  db: DB,
-  logsPath: string,
-  itemUid: string,
-): MemoryItem | null {
-  const row = db.select().from(memoryItems).where(eq(memoryItems.itemUid, itemUid)).get();
-  if (!row || row.promoted) return null;
-
-  db.update(memoryItems)
-    .set({ status: 'stale', updatedAt: now() })
-    .where(eq(memoryItems.itemUid, itemUid))
-    .run();
-
-  logActivity(db, logsPath, {
-    sourceClient: 'system',
-    actionType: 'update',
-    targetItemId: itemUid,
-    project: row.project,
-    status: 'success',
-    message: `Marked stale: ${row.title}`,
-    metadata: { lifecycleStage: 'stale' },
-  });
-
-  const updated = db.select().from(memoryItems).where(eq(memoryItems.itemUid, itemUid)).get();
-  return updated ? mapMemoryRow(updated) : null;
+export function markMemoryStale(db: DB, logsPath: string, itemUid: string): MemoryItem | null {
+  return moveDownLifecycle(db, logsPath, itemUid, 'stale', 'Marked stale');
 }
 
 /**
  * Flag an archived memory as 'pending_delete'. The agent never auto-deletes;
- * it just queues the candidate. Final removal requires confirmMemoryDelete
- * (driven by user action via the dashboard or an explicit MCP tool).
+ * it just queues the candidate. Only the user can delete it for good, see
+ * memory-deletion.service.ts.
  */
-export function markMemoryPendingDelete(
-  db: DB,
-  logsPath: string,
-  itemUid: string,
-): MemoryItem | null {
-  const row = db.select().from(memoryItems).where(eq(memoryItems.itemUid, itemUid)).get();
-  if (!row || row.promoted) return null;
-
-  db.update(memoryItems)
-    .set({ status: 'pending_delete', updatedAt: now() })
-    .where(eq(memoryItems.itemUid, itemUid))
-    .run();
-
-  logActivity(db, logsPath, {
-    sourceClient: 'system',
-    actionType: 'update',
-    targetItemId: itemUid,
-    project: row.project,
-    status: 'success',
-    message: `Pending delete: ${row.title}`,
-    metadata: { lifecycleStage: 'pending_delete' },
-  });
-
-  const updated = db.select().from(memoryItems).where(eq(memoryItems.itemUid, itemUid)).get();
-  return updated ? mapMemoryRow(updated) : null;
+export function markMemoryPendingDelete(db: DB, logsPath: string, itemUid: string): MemoryItem | null {
+  return moveDownLifecycle(db, logsPath, itemUid, 'pending_delete', 'Pending delete');
 }
 
-/**
- * Permanently delete a pending_delete (or archived) memory. Removes the DB
- * row and the Markdown file. Refuses unless the item is in pending_delete or
- * archived — so an active or stale item can never be lost by a stray call.
- */
-export function confirmMemoryDelete(
+function moveDownLifecycle(
   db: DB,
-  vaultRoot: string,
   logsPath: string,
   itemUid: string,
-): boolean {
-  const row = db.select().from(memoryItems).where(eq(memoryItems.itemUid, itemUid)).get();
-  if (!row) return false;
-  if (row.promoted) return false;
-  if (row.status !== 'pending_delete' && row.status !== 'archived') return false;
+  status: 'stale' | 'pending_delete',
+  label: string,
+): MemoryItem | null {
+  const jobs: FileJob[] = [{ kind: 'follow', itemUid }];
+  const updated = getRawDatabase()!.transaction(() => {
+    const row = db.update(memoryItems)
+      .set({ status, updatedAt: now() })
+      .where(and(eq(memoryItems.itemUid, itemUid), eq(memoryItems.promoted, false)))
+      .returning()
+      .get();
+    if (!row) return null;
 
-  if (row.vaultPath) {
-    try {
-      if (existsSync(row.vaultPath)) unlinkSync(row.vaultPath);
-    } catch {
-      // Filesystem failure must not block DB deletion: the row is source of
-      // truth and the file may have been moved or removed externally.
-    }
-  }
+    queueFiles(db, jobs);
+    logActivity(db, logsPath, {
+      sourceClient: 'system',
+      actionType: 'update',
+      targetItemId: itemUid,
+      project: row.project,
+      status: 'success',
+      message: `${label}: ${row.title}`,
+      metadata: { lifecycleStage: status },
+    });
+    return mapMemoryRow(row);
+  }).immediate();
 
-  db.delete(memoryItems).where(eq(memoryItems.itemUid, itemUid)).run();
-
-  logActivity(db, logsPath, {
-    sourceClient: 'system',
-    actionType: 'delete',
-    targetItemId: itemUid,
-    project: row.project,
-    status: 'success',
-    message: `Deleted: ${row.title}`,
-    metadata: { lifecycleStage: 'deleted', vaultRoot },
-  });
-
-  return true;
+  // A file that is in use must not stop the clean-up. The next start tries again.
+  if (updated) runFileQueue(db, jobs);
+  return updated;
 }
 
 // ---------------------------------------------------------------------------

@@ -25,7 +25,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'vault-open-loop-reader-'));
   vault = new Vault(root);
   vault.initialize();
-  actor = vault.getOpenLoopInstallationDefaults().actor;
+  actor = vault.userActor('desktop');
   shop = vault.createProject({
     name: 'Shop',
     projectType: 'work_project',

@@ -31,3 +31,9 @@ it('finds nothing similar in a project that does not exist yet, instead of faili
 it('compares with every project when none is named', () => {
   expect(similarMemoryCandidates(vault, '', 10)).toHaveLength(1);
 });
+
+it.each(['archived', 'pending_delete'] as const)('leaves out a memory that is %s', (status) => {
+  const [note] = vault.findMemory({ project: 'Shop' });
+  vault.updateMemory(note!.itemUid, { status });
+  expect(similarMemoryCandidates(vault, 'Shop', 10)).toEqual([]);
+});

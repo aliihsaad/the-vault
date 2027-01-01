@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { formatDistanceToNow } from 'date-fns';
+import type { PendingSnoozeRequest } from '@the-vault/core';
 import {
   AlertTriangle,
   Check,
@@ -16,6 +17,8 @@ import {
   buildPendingDeleteReviewQuery,
   describeProjectReviewResult,
 } from '../agent-review-query.js';
+import { MergePreview, useMergePreview } from './MergePreview.js';
+import { SnoozeRequestsList } from './SnoozeRequestsList.js';
 
 export type AgentReviewTab = 'proposals' | 'pending-deletes';
 
@@ -28,6 +31,7 @@ interface ProposalActionState {
   pending: boolean;
   rejectingNote: string;
   showRejectInput: boolean;
+  showMergePreview: boolean;
   expandedEvidence: boolean;
   evidenceTitles: Record<string, string>;
   errorMessage: string | null;
@@ -37,6 +41,7 @@ const DEFAULT_ACTION_STATE: ProposalActionState = {
   pending: false,
   rejectingNote: '',
   showRejectInput: false,
+  showMergePreview: false,
   expandedEvidence: false,
   evidenceTitles: {},
   errorMessage: null,
@@ -45,6 +50,7 @@ const DEFAULT_ACTION_STATE: ProposalActionState = {
 export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: AgentReviewPaneProps) {
   const [activeTab, setActiveTab] = useState<AgentReviewTab>(initialTab);
   const [proposals, setProposals] = useState<VaultProjectProposal[]>([]);
+  const [snoozeRequests, setSnoozeRequests] = useState<PendingSnoozeRequest[]>([]);
   const [pendingDeletes, setPendingDeletes] = useState<VaultMemory[]>([]);
   const [loadingProposals, setLoadingProposals] = useState(false);
   const [loadingPendingDeletes, setLoadingPendingDeletes] = useState(false);
@@ -58,6 +64,8 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
   const [deletingUid, setDeletingUid] = useState<string | null>(null);
   const [restoringUid, setRestoringUid] = useState<string | null>(null);
 
+  const proposalCount = proposals.length + snoozeRequests.length;
+
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
@@ -69,10 +77,10 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
 
   useEffect(() => {
     onCountsChanged?.({
-      proposals: proposals.length,
+      proposals: proposalCount,
       pendingDeletes: pendingDeletes.length,
     });
-  }, [proposals.length, pendingDeletes.length, onCountsChanged]);
+  }, [proposalCount, pendingDeletes.length, onCountsChanged]);
 
   async function refreshProposals() {
     setLoadingProposals(true);
@@ -91,6 +99,16 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
       setGlobalError(err instanceof Error ? err.message : 'Failed to load proposals');
     } finally {
       setLoadingProposals(false);
+    }
+  }
+
+  async function refreshSnoozeRequests() {
+    try {
+      const response = await window.vaultAPI.listSnoozeRequests();
+      if (!response.success) throw new Error(response.error);
+      setSnoozeRequests(response.data ?? []);
+    } catch (err) {
+      setGlobalError(err instanceof Error && err.message ? err.message : 'Failed to load snooze requests');
     }
   }
 
@@ -115,7 +133,7 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
   }
 
   async function refreshAll() {
-    await Promise.all([refreshProposals(), refreshPendingDeletes(), refreshReviewProjects()]);
+    await Promise.all([refreshProposals(), refreshSnoozeRequests(), refreshPendingDeletes(), refreshReviewProjects()]);
   }
 
   async function refreshReviewProjects() {
@@ -200,13 +218,14 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
     });
   }
 
-  async function acceptProposal(proposal: VaultProjectProposal) {
-    patchActionState(proposal.proposalUid, { pending: true, errorMessage: null });
+  /** `expected` is the fingerprint of the merge preview the user confirmed. */
+  async function acceptProposal(proposal: VaultProjectProposal, expected?: string) {
+    patchActionState(proposal.proposalUid, { pending: true, showMergePreview: false, errorMessage: null });
     try {
       const response = await window.vaultAPI.decideProjectProposal({
         proposalUid: proposal.proposalUid,
         decision: 'accept',
-        decidedBy: 'user',
+        expected,
       });
 
       if (!response.success) {
@@ -242,7 +261,6 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
       const response = await window.vaultAPI.decideProjectProposal({
         proposalUid: proposal.proposalUid,
         decision: 'reject',
-        decidedBy: 'user',
         decisionNote: state.rejectingNote.trim() || undefined,
       });
 
@@ -283,7 +301,7 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
   async function permanentlyDelete(item: VaultMemory) {
     setDeletingUid(item.itemUid);
     try {
-      const response = await window.vaultAPI.confirmMemoryDelete(item.itemUid);
+      const response = await window.vaultAPI.deleteMemories([item.itemUid]);
       if (!response.success) {
         setGlobalError(response.error ?? `Failed to delete ${item.itemUid}`);
         return;
@@ -297,7 +315,7 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
     }
   }
 
-  const proposalsTabLabel = useMemo(() => `Proposals${proposals.length ? ` (${proposals.length})` : ''}`, [proposals.length]);
+  const proposalsTabLabel = useMemo(() => `Proposals${proposalCount ? ` (${proposalCount})` : ''}`, [proposalCount]);
   const pendingDeletesTabLabel = useMemo(() => `Pending deletes${pendingDeletes.length ? ` (${pendingDeletes.length})` : ''}`, [pendingDeletes.length]);
 
   return (
@@ -305,8 +323,8 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
       <section className="section-intro">
         <div className="section-intro-copy">
           <span className="section-intro-eyebrow">Agent review</span>
-          <div className="section-intro-title">Decide what the lifecycle pipeline and review duty have queued for you</div>
-          <p className="section-intro-text">Project proposals come from the project_review duty, and promotions are suggested for memories in heavy use. Pending deletes come from the active &rarr; stale &rarr; archived &rarr; pending_delete pipeline. Nothing here is final until you act.</p>
+          <div className="section-intro-title">What needs your decision</div>
+          <p className="section-intro-text">Suggestions come from Vault's own review, and from agents whose client can't ask you directly. Memories waiting for deletion come from them too, and from the automatic clean-up. Nothing here happens until you decide.</p>
         </div>
         <div className="section-intro-meta">
           <button type="button" className="header-button" onClick={() => void refreshAll()}>
@@ -380,10 +398,13 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
         {activeTab === 'proposals' ? (
           <ProposalsList
             proposals={proposals}
+            snoozeRequests={snoozeRequests}
             loading={loadingProposals}
             getActionState={getActionState}
             onToggleEvidence={(proposal) => void toggleEvidence(proposal)}
-            onAccept={(proposal) => void acceptProposal(proposal)}
+            onAccept={(proposal, expected) => void acceptProposal(proposal, expected)}
+            onSnoozeDecided={refreshSnoozeRequests}
+            onShowMergePreview={(uid, show) => patchActionState(uid, { showMergePreview: show, showRejectInput: false, errorMessage: null })}
             onReject={(proposal) => void rejectProposal(proposal)}
             onRejectingNoteChange={(uid, value) => patchActionState(uid, { rejectingNote: value })}
             onShowRejectInput={(uid, show) => patchActionState(uid, { showRejectInput: show, errorMessage: null })}
@@ -408,28 +429,45 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
 
 interface ProposalsListProps {
   proposals: VaultProjectProposal[];
+  snoozeRequests: PendingSnoozeRequest[];
   loading: boolean;
   getActionState: (uid: string) => ProposalActionState;
   onToggleEvidence: (proposal: VaultProjectProposal) => void;
-  onAccept: (proposal: VaultProjectProposal) => void;
+  onAccept: (proposal: VaultProjectProposal, expected?: string) => void;
+  onSnoozeDecided: () => Promise<void>;
+  onShowMergePreview: (uid: string, show: boolean) => void;
   onReject: (proposal: VaultProjectProposal) => void;
   onRejectingNoteChange: (uid: string, value: string) => void;
   onShowRejectInput: (uid: string, show: boolean) => void;
 }
 
 function ProposalsList(props: ProposalsListProps) {
-  const { proposals, loading, getActionState, onToggleEvidence, onAccept, onReject, onRejectingNoteChange, onShowRejectInput } = props;
+  const {
+    proposals,
+    snoozeRequests,
+    loading,
+    getActionState,
+    onToggleEvidence,
+    onAccept,
+    onSnoozeDecided,
+    onShowMergePreview,
+    onReject,
+    onRejectingNoteChange,
+    onShowRejectInput,
+  } = props;
+  const isEmpty = proposals.length + snoozeRequests.length === 0;
 
-  if (loading && proposals.length === 0) {
+  if (loading && isEmpty) {
     return <div className="empty-state">Loading proposals...</div>;
   }
 
-  if (proposals.length === 0) {
-    return <div className="empty-state">No agent proposals are waiting for a decision.</div>;
+  if (isEmpty) {
+    return <div className="empty-state">Nothing is waiting for your decision.</div>;
   }
 
   return (
     <div className="agent-review-list">
+      <SnoozeRequestsList requests={snoozeRequests} onDecided={onSnoozeDecided} />
       {proposals.map((proposal) => {
         const state = getActionState(proposal.proposalUid);
         return (
@@ -443,7 +481,7 @@ function ProposalsList(props: ProposalsListProps) {
                     <span className="chip">confidence {proposal.confidence}</span>
                   ) : null}
                   <span className="agent-review-card-time">
-                    {formatDistanceToNow(new Date(proposal.createdAt))} ago
+                    suggested by {describeAuthor(proposal.createdBy)} {formatDistanceToNow(new Date(proposal.createdAt))} ago
                   </span>
                 </div>
               </div>
@@ -487,61 +525,97 @@ function ProposalsList(props: ProposalsListProps) {
               </div>
             ) : null}
 
-            <footer className="agent-review-card-actions">
-              <button
-                type="button"
-                className="primary-button"
-                disabled={state.pending}
-                onClick={() => onAccept(proposal)}
-              >
-                <Check size={16} />
-                <span>{state.pending ? 'Working...' : 'Accept'}</span>
-              </button>
+            {proposal.payload.type === 'merge' && state.showMergePreview ? (
+              <MergeConfirmation
+                payload={proposal.payload}
+                onConfirm={(fingerprint) => onAccept(proposal, fingerprint)}
+                onCancel={() => onShowMergePreview(proposal.proposalUid, false)}
+              />
+            ) : (
+              <footer className="agent-review-card-actions">
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={state.pending}
+                  onClick={() => (proposal.payload.type === 'merge' ? onShowMergePreview(proposal.proposalUid, true) : onAccept(proposal))}
+                >
+                  <Check size={16} />
+                  <span>{state.pending ? 'Working...' : 'Accept'}</span>
+                </button>
 
-              {state.showRejectInput ? (
-                <div className="agent-review-reject-row">
-                  <input
-                    type="text"
-                    className="agent-review-reject-note"
-                    placeholder="Optional note (why rejected)"
-                    value={state.rejectingNote}
-                    onChange={(event) => onRejectingNoteChange(proposal.proposalUid, event.target.value)}
-                    disabled={state.pending}
-                  />
-                  <button
-                    type="button"
-                    className="danger-button"
-                    disabled={state.pending}
-                    onClick={() => onReject(proposal)}
-                  >
-                    <span>{state.pending ? 'Rejecting...' : 'Confirm reject'}</span>
-                  </button>
+                {state.showRejectInput ? (
+                  <div className="agent-review-reject-row">
+                    <input
+                      type="text"
+                      className="agent-review-reject-note"
+                      placeholder="Optional note (why rejected)"
+                      value={state.rejectingNote}
+                      onChange={(event) => onRejectingNoteChange(proposal.proposalUid, event.target.value)}
+                      disabled={state.pending}
+                    />
+                    <button
+                      type="button"
+                      className="header-button danger-button"
+                      disabled={state.pending}
+                      onClick={() => onReject(proposal)}
+                    >
+                      <span>{state.pending ? 'Rejecting...' : 'Confirm reject'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="pill-button"
+                      disabled={state.pending}
+                      onClick={() => onShowRejectInput(proposal.proposalUid, false)}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                ) : (
                   <button
                     type="button"
                     className="pill-button"
                     disabled={state.pending}
-                    onClick={() => onShowRejectInput(proposal.proposalUid, false)}
+                    onClick={() => onShowRejectInput(proposal.proposalUid, true)}
                   >
-                    <X size={14} />
+                    <X size={16} />
+                    <span>Reject</span>
                   </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="pill-button"
-                  disabled={state.pending}
-                  onClick={() => onShowRejectInput(proposal.proposalUid, true)}
-                >
-                  <X size={16} />
-                  <span>Reject</span>
-                </button>
-              )}
-            </footer>
+                )}
+              </footer>
+            )}
           </article>
         );
       })}
     </div>
   );
+}
+
+/** A merge can't be undone, so the user sees what it does before they confirm it. */
+function MergeConfirmation({ payload, onConfirm, onCancel }: {
+  payload: Extract<VaultProposalPayload, { type: 'merge' }>;
+  onConfirm: (fingerprint: string) => void;
+  onCancel: () => void;
+}) {
+  const state = useMergePreview(payload.sourceProject, payload.targetProject);
+  const { preview } = state;
+  return (
+    <>
+      <MergePreview {...state} />
+      <footer className="agent-review-card-actions">
+        <button type="button" className="header-button danger-button" disabled={!preview} onClick={() => preview && onConfirm(preview.fingerprint)}>
+          <span>Yes, merge them</span>
+        </button>
+        <button type="button" className="pill-button" onClick={onCancel}>
+          <span>Cancel</span>
+        </button>
+      </footer>
+    </>
+  );
+}
+
+/** Vault signs its own suggestions as `agent` or `system`. */
+function describeAuthor(createdBy: string): string {
+  return ['agent', 'system'].includes(createdBy) ? 'Vault' : createdBy;
 }
 
 interface PendingDeletesListProps {
@@ -564,7 +638,7 @@ function PendingDeletesList(props: PendingDeletesListProps) {
   }
 
   if (items.length === 0) {
-    return <div className="empty-state">Lifecycle pipeline has nothing queued for delete review.</div>;
+    return <div className="empty-state">No memories are waiting to be deleted.</div>;
   }
 
   return (
@@ -618,7 +692,7 @@ function PendingDeletesList(props: PendingDeletesListProps) {
                   </span>
                   <button
                     type="button"
-                    className="danger-button"
+                    className="header-button danger-button"
                     disabled={isDeleting}
                     onClick={() => onConfirmDelete(item)}
                   >
@@ -636,7 +710,7 @@ function PendingDeletesList(props: PendingDeletesListProps) {
               ) : (
                 <button
                   type="button"
-                  className="danger-button"
+                  className="header-button danger-button"
                   disabled={isRestoring || isDeleting}
                   onClick={() => onRequestConfirm(item.itemUid)}
                 >
@@ -692,7 +766,6 @@ function PayloadPreview({ payload }: { payload: VaultProposalPayload }) {
       <span className="agent-review-payload-label">Proposed merge</span>
       <p>
         Merge <strong>{payload.sourceProject}</strong> into <strong>{payload.targetProject}</strong>
-        {payload.relocateFiles ? ' (relocate files)' : ' (registry only)'}
       </p>
     </div>
   );

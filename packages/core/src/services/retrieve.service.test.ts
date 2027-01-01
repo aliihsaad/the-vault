@@ -101,17 +101,14 @@ describe('recallContext candidate scoping', () => {
     expect(pack.topMatches).toHaveLength(0);
   });
 
-  it('still surfaces archived items within the project when they are promoted', async () => {
+  it('leaves out archived items, promoted or not', async () => {
     seedItem({ project: 'Vault Collab', title: 'Archived promoted', status: 'archived', promoted: true });
     seedItem({ project: 'Vault Collab', title: 'Archived plain', status: 'archived' });
     seedItem({ project: 'Vault Collab', title: 'Active plain' });
 
     const pack = await recallContext(db, logsPath, { project: 'Vault Collab' });
 
-    const titles = pack.topMatches.map((m) => m.item.title);
-    expect(pack.totalCandidates).toBe(2);
-    expect(titles).toContain('Archived promoted');
-    expect(titles).not.toContain('Archived plain');
+    expect(pack.topMatches.map((m) => m.item.title)).toEqual(['Active plain']);
   });
 
   it('still includes an explicitly requested memory UID from outside the project', async () => {

@@ -41,6 +41,12 @@ export function buildMemoryFilename(
   return `${datePrefix}-${slug}-${shortUid}.md`;
 }
 
+/** The ID at the end of a memory's file name, or null without one. It can hold dashes itself. */
+export function shortUidIn(path: string): string | null {
+  const match = /-([^/\\]{8})\.md$/.exec(path) ?? /-([^-/\\]+)\.md$/.exec(path);
+  return match?.[1] ?? null;
+}
+
 export function buildVaultRelativePath(
   project: string | undefined,
   memoryType: string,

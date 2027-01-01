@@ -3,7 +3,7 @@
 // A server with one work project, "Shop", and short ways to fill it.
 // ============================================================================
 
-import { startVaultServer, type VaultServer } from './vault-server.js';
+import { startVaultServer, type VaultServer, type VaultServerOptions } from './vault-server.js';
 
 export interface ShopServer extends VaultServer {
   save(title: string, extra?: Record<string, unknown>): Promise<any>;
@@ -11,8 +11,8 @@ export interface ShopServer extends VaultServer {
   activateGate(): Promise<void>;
 }
 
-export async function startShopServer(): Promise<ShopServer> {
-  const server = await startVaultServer();
+export async function startShopServer(options?: VaultServerOptions): Promise<ShopServer> {
+  const server = await startVaultServer(options);
   await server.call('vault_create_project', {
     name: 'Shop', project_type: 'work_project', description: 'Shop for tests.', canonical_root: server.home,
   });

@@ -384,6 +384,10 @@ export interface ActorContext {
   actorUid: string;
   actorKind: ActorKind;
   roles: string[];
+  /** For an agent: the installation whose user it works for. */
+  onBehalfOf?: string;
+  /** For the user: where they answered, such as `codex` or `desktop`. */
+  answeredIn?: string;
   externalProvider?: string;
   externalDecisionId?: string;
   externalApproved?: boolean;
@@ -814,6 +818,21 @@ export interface DecideLoopSnoozeInput {
   idempotencyKey: string;
 }
 
+/** A snooze of a dedicated loop that waits for the user's answer. */
+export interface PendingSnoozeRequest {
+  requestUid: string;
+  loopUid: string;
+  loopVersion: number;
+  loopTitle: string;
+  project: string;
+  reason: string;
+  snoozedUntil: string | null;
+  dependencyTrigger: string | null;
+  /** The agent that asked. Null for a request of v0.7 or older, which didn't record that. */
+  requestedBy: string | null;
+  requestedAt: string;
+}
+
 export interface RequestLoopSnoozeResult {
   request: ApprovalRequest;
   loop: DedicatedOpenLoop;
@@ -888,6 +907,14 @@ export interface EvaluateProjectGateInput {
   authorizationRequestUid?: string;
 }
 
+/** What bypassing a project's gate for an urgent safety fix would skip. */
+export interface GateBypassPreview {
+  /** False while the gate is off or nothing blocks it: then there is nothing to bypass. */
+  needed: boolean;
+  project: string;
+  blockers: Array<{ loopUid: string; title: string }>;
+}
+
 export interface ProjectGateResult {
   allowed: boolean;
   projectUid: string;
@@ -955,7 +982,8 @@ export interface AddProjectRelationshipInput {
   linkType: ProjectLinkType;
   note?: string;
   confidence?: number;
-  createdBy?: string;
+  /** Who adds it: `user`, or the name of the agent's client. */
+  createdBy: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -974,7 +1002,6 @@ export type ProjectProposalPayload =
       type: 'merge';
       sourceProject: string;
       targetProject: string;
-      relocateFiles: boolean;
     }
   | {
       type: 'promotion';
@@ -1011,14 +1038,18 @@ export interface CreateProjectProposalInput {
   confidence?: number;
   sourceTaskUid?: string;
   evidenceItemUids?: string[];
-  createdBy?: string;
+  /** Who suggests it: `user`, `system`, or the name of the agent's client. */
+  createdBy: string;
 }
 
 export interface DecideProjectProposalInput {
   proposalUid: string;
   decision: 'accept' | 'reject';
-  decidedBy?: string;
+  /** Has to be the user. */
+  actor: ActorContext;
   decisionNote?: string;
+  /** For a merge: the fingerprint of the plan the user saw. Nothing is merged if it no longer fits. */
+  expected?: string;
 }
 
 export interface FindProjectProposalsQuery {
@@ -1031,26 +1062,89 @@ export interface FindProjectProposalsQuery {
 export interface DecideProjectProposalResult {
   proposal: ProjectProposal;
   applied: boolean; // true if accepted and the apply path ran successfully
+  /** Why an accepted suggestion couldn't be applied. It keeps waiting. */
   error?: string;
+  /** What moved, when a merge was accepted. */
+  merge?: MergeProjectResult;
 }
 
 // ---------------------------------------------------------------------------
-// Project Merge Result
+// Deleting Memories, Merging Projects
 // ---------------------------------------------------------------------------
-export interface MergeProjectResult {
+
+/** What deleting would remove, for showing the user before they decide. */
+export interface MemoryDeletionPlan {
+  items: Array<Pick<MemoryItem, 'itemUid' | 'title' | 'memoryType' | 'project'> & {
+    status: string;
+    /** How many memories that stay refer to it. */
+    referencedBy: number;
+  }>;
+  /** Changes when anything above does. Pass it on as `expected`. */
+  fingerprint: string;
+}
+
+export interface DeleteMemoriesInput {
+  itemUids: string[];
+  /** Has to be the user. */
+  actor: ActorContext;
+  /** The fingerprint of the plan the user saw. Nothing is deleted if it no longer fits. */
+  expected?: string;
+}
+
+export interface DeleteMemoriesResult {
+  deleted: string[];
+  /** How many memories referred to a deleted one. */
+  referencesRemoved: number;
+  /** Files that couldn't be changed now. The next start tries again. */
+  filesWaiting: string[];
+}
+
+/** What a merge would do, for showing the user before they decide. */
+export interface ProjectMergePlan {
   sourceProject: string;
   targetProject: string;
+  projectType: 'work_project' | 'brain_context';
+  memories: number;
+  dedicatedLoops: number;
+  openDedicatedLoops: number;
+  tasks: number;
+  relationships: number;
+  /** The source's gate is on and the target's is off. */
+  losesGate: boolean;
+  /** The target's gate is on, and an open loop that moves there will block it. */
+  blocksTarget: boolean;
+  /** The source is held back from background tasks, so the target will be too. */
+  becomesHeldBack: boolean;
+  /** Source folders the target takes over, and those it doesn't because it has its own. */
+  folders: { moved: string[]; dropped: string[] };
+  /** Changes when anything above does. Pass it on as `expected`. */
+  fingerprint: string;
+}
+
+export interface MergeProjectInput {
+  sourceProject: string;
+  targetProject: string;
+  /** Has to be the user. */
+  actor: ActorContext;
+  /** The fingerprint of the plan the user saw. The merge is refused if it no longer fits. */
+  expected?: string;
+}
+
+export interface MergeProjectResult extends ProjectMergePlan {
   movedItemUids: string[];
   filesRelocated: number;
+  /** Files that were already gone before the merge. */
   filesMissing: number;
+  /** Where files are that couldn't move now. They follow at the next start. */
+  filesWaiting: string[];
   rewrittenRelationshipIds: number[];
   removedRelationshipIds: number[];
   rewrittenTaskUids: string[];
   rewrittenProposalUids: string[];
+  /** Waiting suggestions about the project that is gone. */
+  withdrawnProposalUids: string[];
   movedLoopUids: string[];
-  /** The source was held back from background tasks, so the target now is too. */
-  heldBack: boolean;
-  sourceProjectDeleted: boolean;
+  backupPath: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -1165,6 +1259,14 @@ export interface VaultTask {
   updatedAt: string;
 }
 
+/** Ask for a summary of several memories, as a task. */
+export interface ClusterSummaryInput {
+  itemUids: string[];
+  queryContext?: string;
+  project?: string;
+  createdBy: string;
+}
+
 // ---------------------------------------------------------------------------
 // Create Task Input
 // ---------------------------------------------------------------------------
@@ -1186,7 +1288,8 @@ export interface CreateTaskInput {
   authorizationRequestUid?: string;
   /** Durable task-creation idempotency key; exact replays return the original row. */
   idempotencyKey?: string;
-  createdBy?: string;
+  /** Who asks for it: `user`, `system`, or the name of the agent's client. */
+  createdBy: string;
 }
 
 // ---------------------------------------------------------------------------

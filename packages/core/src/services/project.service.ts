@@ -3,8 +3,6 @@
 // CRUD operations for projects.
 // ============================================================================
 
-import { existsSync, mkdirSync, renameSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { and, eq, or, sql } from 'drizzle-orm';
 import {
   projects,
@@ -17,7 +15,6 @@ import {
 import { now } from '../utils/datetime.js';
 import { generateProjectUid } from '../utils/uid.js';
 import { ensureProjectDirs } from '../config/vault-root.js';
-import { getHeldBackProjects, isProjectHeldBack, setSetting } from '../config/settings.js';
 import { slugify } from '../rules/naming.js';
 import { PROJECT_LINK_TYPES, type ProjectLinkType } from '../rules/controlled-values.js';
 import { CreateProjectInputSchema } from '../rules/validation.js';
@@ -31,7 +28,6 @@ import { findProjectRow, requireProjectRow, type ProjectRow } from './project-lo
 import type {
   AddProjectRelationshipInput,
   CreateProjectInput,
-  MergeProjectResult,
   Project,
   ProjectMomentum,
   ProjectMomentumDirection,
@@ -413,7 +409,7 @@ export function addProjectRelationship(
       linkType: input.linkType,
       note: input.note ?? null,
       confidence: input.confidence ?? null,
-      createdBy: input.createdBy ?? 'user',
+      createdBy: input.createdBy,
       createdAt: timestamp,
     })
     .run();
@@ -440,309 +436,6 @@ export function removeProjectRelationship(db: DB, id: number): boolean {
   if (!before) return false;
   db.delete(projectRelationships).where(eq(projectRelationships.id, id)).run();
   return true;
-}
-
-// ---------------------------------------------------------------------------
-// Project merge — collapses sourceProject into targetProject
-// ---------------------------------------------------------------------------
-
-/**
- * Merge `sourceName` into `targetName`. After this returns:
- *  - every memory_items row whose project matched sourceName has its project
- *    rewritten to the canonical target name and its vault_path rewritten to
- *    the target project's directory (files are relocated on disk when present);
- *  - every project_relationships row touching sourceName is rewired to target
- *    (self-loops / duplicates are dropped);
- *  - every tasks.project and project_proposals.project reference is rewritten;
- *  - the sourceName row in projects is deleted.
- *
- * Activity history (activity_logs) is intentionally left alone for audit fidelity.
- *
- * Both names are slug-resolved so casing variants collapse. Throws when source
- * and target slugify to the same value (you cannot merge a project into itself)
- * or when source does not exist.
- */
-export function mergeProject(
-  db: DB,
-  vaultRoot: string,
-  logsPath: string,
-  sourceName: string,
-  targetName: string,
-  options: { relocateFiles?: boolean; decidedBy?: string } = {},
-): MergeProjectResult {
-  const relocateFiles = options.relocateFiles !== false;
-  const decidedBy = options.decidedBy ?? 'system';
-
-  const sourceRow = findProjectRow(db, sourceName);
-  if (!sourceRow) {
-    throw new Error(`Source project not found: ${sourceName}`);
-  }
-  if (slugify(sourceRow.name) === slugify(targetName)) {
-    throw new Error(`Cannot merge a project into itself: ${sourceRow.name}`);
-  }
-
-  // Ensure target exists and resolve to its canonical name.
-  const targetCanonicalName = ensureProject(db, vaultRoot, targetName);
-  const targetRow = findProjectRow(db, targetCanonicalName)!;
-  const targetSlug = slugify(targetCanonicalName);
-  ensureProjectDirs(vaultRoot, targetSlug);
-
-  const sourceCanonicalName = sourceRow.name;
-  const sourceSlug = slugify(sourceCanonicalName);
-  const timestamp = now();
-
-  // Dedicated loops are keyed by immutable project UIDs rather than project
-  // names. Validate the move before touching files or legacy rows so a merge
-  // cannot strand a loop or violate active-loop deduplication.
-  const sourceLoops = sourceRow.projectUid
-    ? db.select().from(openLoops).where(eq(openLoops.projectUid, sourceRow.projectUid)).all()
-    : [];
-  if (sourceLoops.length > 0) {
-    if (targetRow.projectType !== 'work_project' || !targetRow.projectUid) {
-      throw new Error('Projects with dedicated open loops can only merge into a typed Work Project');
-    }
-    const targetActiveKeys = new Set(
-      db.select({ dedupeKey: openLoops.dedupeKey, state: openLoops.state })
-        .from(openLoops)
-        .where(eq(openLoops.projectUid, targetRow.projectUid))
-        .all()
-        .filter((loop) => loop.state !== 'resolved')
-        .map((loop) => loop.dedupeKey),
-    );
-    const conflict = sourceLoops.find(
-      (loop) => loop.state !== 'resolved' && targetActiveKeys.has(loop.dedupeKey),
-    );
-    if (conflict) {
-      throw new Error(`Cannot merge projects with duplicate active loop dedupe key: ${conflict.dedupeKey}`);
-    }
-  }
-
-  // -------- background work --------
-  // Before any row moves, or a task runner could pick up a moved task first.
-  // The old name stays listed, because a later save can bring that project back.
-  const heldBack = isProjectHeldBack(db, sourceCanonicalName);
-  if (heldBack && !isProjectHeldBack(db, targetCanonicalName)) {
-    setSetting(db, 'background_tasks_held_projects', [...getHeldBackProjects(db), targetCanonicalName]);
-  }
-
-  // -------- memory_items --------
-  const sourceItems = db
-    .select()
-    .from(memoryItems)
-    .where(eq(memoryItems.project, sourceCanonicalName))
-    .all();
-
-  const movedItemUids: string[] = [];
-  let filesRelocated = 0;
-  let filesMissing = 0;
-
-  for (const row of sourceItems) {
-    let nextPath = row.vaultPath;
-    if (row.vaultPath) {
-      const result = relocateProjectFile(
-        row.vaultPath,
-        sourceSlug,
-        targetSlug,
-        relocateFiles,
-      );
-      nextPath = result.newPath;
-      if (result.moved) filesRelocated += 1;
-      else if (relocateFiles) filesMissing += 1;
-    }
-
-    db.update(memoryItems)
-      .set({
-        project: targetCanonicalName,
-        vaultPath: nextPath,
-        updatedAt: timestamp,
-      })
-      .where(eq(memoryItems.id, row.id))
-      .run();
-    movedItemUids.push(row.itemUid);
-  }
-
-  // -------- project_relationships --------
-  const sourceRels = db
-    .select()
-    .from(projectRelationships)
-    .where(
-      or(
-        eq(projectRelationships.sourceProject, sourceCanonicalName),
-        eq(projectRelationships.targetProject, sourceCanonicalName),
-      ),
-    )
-    .all();
-
-  const rewrittenRelationshipIds: number[] = [];
-  const removedRelationshipIds: number[] = [];
-
-  for (const rel of sourceRels) {
-    const newSource = rel.sourceProject === sourceCanonicalName
-      ? targetCanonicalName
-      : rel.sourceProject;
-    const newTarget = rel.targetProject === sourceCanonicalName
-      ? targetCanonicalName
-      : rel.targetProject;
-
-    if (newSource === newTarget) {
-      db.delete(projectRelationships).where(eq(projectRelationships.id, rel.id)).run();
-      removedRelationshipIds.push(rel.id);
-      continue;
-    }
-
-    const duplicate = db
-      .select()
-      .from(projectRelationships)
-      .where(
-        and(
-          eq(projectRelationships.sourceProject, newSource),
-          eq(projectRelationships.targetProject, newTarget),
-          eq(projectRelationships.linkType, rel.linkType),
-        ),
-      )
-      .get();
-    if (duplicate && duplicate.id !== rel.id) {
-      db.delete(projectRelationships).where(eq(projectRelationships.id, rel.id)).run();
-      removedRelationshipIds.push(rel.id);
-      continue;
-    }
-
-    db.update(projectRelationships)
-      .set({ sourceProject: newSource, targetProject: newTarget })
-      .where(eq(projectRelationships.id, rel.id))
-      .run();
-    rewrittenRelationshipIds.push(rel.id);
-  }
-
-  // -------- tasks.project --------
-  const sourceTasks = db
-    .select()
-    .from(tasks)
-    .where(eq(tasks.project, sourceCanonicalName))
-    .all();
-  const rewrittenTaskUids: string[] = [];
-  for (const taskRow of sourceTasks) {
-    db.update(tasks)
-      .set({ project: targetCanonicalName, updatedAt: timestamp })
-      .where(eq(tasks.id, taskRow.id))
-      .run();
-    rewrittenTaskUids.push(taskRow.taskUid);
-  }
-
-  // -------- project_proposals.project --------
-  const sourceProposals = db
-    .select()
-    .from(projectProposals)
-    .where(eq(projectProposals.project, sourceCanonicalName))
-    .all();
-  const rewrittenProposalUids: string[] = [];
-  for (const prop of sourceProposals) {
-    db.update(projectProposals)
-      .set({ project: targetCanonicalName, updatedAt: timestamp })
-      .where(eq(projectProposals.id, prop.id))
-      .run();
-    rewrittenProposalUids.push(prop.proposalUid);
-  }
-
-  // -------- open_loops.project_uid --------
-  const movedLoopUids = sourceLoops.map((loop) => loop.loopUid);
-  if (movedLoopUids.length > 0) {
-    db.update(openLoops)
-      .set({ projectUid: targetRow.projectUid!, updatedAt: timestamp })
-      .where(eq(openLoops.projectUid, sourceRow.projectUid!))
-      .run();
-  }
-
-  // -------- delete source project row --------
-  db.delete(projects).where(eq(projects.id, sourceRow.id)).run();
-
-  logActivity(db, logsPath, {
-    timestamp,
-    sourceClient: decidedBy,
-    project: targetCanonicalName,
-    actionType: 'update',
-    status: 'success',
-    aiUsed: false,
-    message: `Merged project "${sourceCanonicalName}" into "${targetCanonicalName}"`
-      + (heldBack ? ', which is now held back from background tasks too' : ''),
-    metadata: {
-      mergeKind: 'project_merge',
-      sourceProject: sourceCanonicalName,
-      targetProject: targetCanonicalName,
-      movedItems: movedItemUids.length,
-      filesRelocated,
-      filesMissing,
-      rewrittenRelationships: rewrittenRelationshipIds.length,
-      removedRelationships: removedRelationshipIds.length,
-      rewrittenTasks: rewrittenTaskUids.length,
-      rewrittenProposals: rewrittenProposalUids.length,
-      movedLoops: movedLoopUids.length,
-    },
-  });
-
-  return {
-    sourceProject: sourceCanonicalName,
-    targetProject: targetCanonicalName,
-    movedItemUids,
-    filesRelocated,
-    filesMissing,
-    rewrittenRelationshipIds,
-    removedRelationshipIds,
-    rewrittenTaskUids,
-    rewrittenProposalUids,
-    movedLoopUids,
-    heldBack,
-    sourceProjectDeleted: true,
-  };
-}
-
-/**
- * Rewrite a vault path's project segment from sourceSlug to targetSlug, and
- * physically move the file when relocateFiles is true and the file exists.
- * Idempotent: if the file is already at the target path, returns moved=false
- * with the new path. Returns the original path unchanged if the source slug
- * marker is not present (e.g. shared/ items, custom paths).
- */
-function relocateProjectFile(
-  oldPath: string,
-  sourceSlug: string,
-  targetSlug: string,
-  relocateFiles: boolean,
-): { newPath: string; moved: boolean } {
-  const normalizedOld = oldPath.replace(/\\/g, '/');
-  const marker = `/projects/${sourceSlug}/`;
-  const idx = normalizedOld.indexOf(marker);
-  if (idx < 0) {
-    return { newPath: oldPath, moved: false };
-  }
-
-  const newNormalized =
-    normalizedOld.slice(0, idx)
-    + `/projects/${targetSlug}/`
-    + normalizedOld.slice(idx + marker.length);
-
-  if (!relocateFiles) {
-    return { newPath: newNormalized, moved: false };
-  }
-
-  if (!existsSync(normalizedOld)) {
-    // File never existed on disk; rewrite the path anyway so the row points
-    // into the merged project's tree.
-    return { newPath: newNormalized, moved: false };
-  }
-
-  if (existsSync(newNormalized)) {
-    // Don't overwrite a pre-existing file at the target. Keep the row pointing
-    // at the original location for safety; caller can audit via filesMissing.
-    return { newPath: oldPath, moved: false };
-  }
-
-  const targetDir = dirname(newNormalized);
-  if (!existsSync(targetDir)) {
-    mkdirSync(targetDir, { recursive: true });
-  }
-  renameSync(normalizedOld, newNormalized);
-  return { newPath: newNormalized, moved: true };
 }
 
 function mapProjectRow(row: typeof projects.$inferSelect): Project {

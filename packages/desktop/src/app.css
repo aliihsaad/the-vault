@@ -9017,9 +9017,24 @@ select.text-input optgroup {
   flex-direction: column;
   gap: 12px;
   padding: 14px;
+  overflow-y: auto;
   color: var(--text-secondary);
   font-size: 0.86rem;
   line-height: 1.5;
+}
+
+.merge-preview-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-primary);
+  font-size: 0.86rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.project-delete-target {
+  width: 100%;
+  max-width: none;
 }
 
 .ops-project-delete-warning {

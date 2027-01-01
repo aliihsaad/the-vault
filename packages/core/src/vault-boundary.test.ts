@@ -67,6 +67,7 @@ describe('project names', () => {
       payload: { type: 'description', description: 'A shop.' },
       evidenceItemUids: [itemUid],
       rationale: 'It sells things.',
+      createdBy: 'system',
     });
   });
 
@@ -81,12 +82,12 @@ describe('project names', () => {
     const itemUid = save('Another');
     expect(() => vault.suggestSavePath('Shpo', 'plan', 'Title')).toThrow(/Did you mean "Shop"/);
     expect(vault.suggestSavePath('shop', 'plan', 'Title')).toBe(vault.suggestSavePath('Shop', 'plan', 'Title'));
-    expect(() => vault.requestClusterSummary([itemUid], undefined, 'Shpo')).toThrow(/Did you mean "Shop"/);
-    expect(() => vault.createTask({ title: 'T', taskType: 'summarize', prompt: 'P', project: 'Shpo' }))
+    expect(() => vault.requestClusterSummary({ itemUids: [itemUid], project: 'Shpo', createdBy: 'test' })).toThrow(/Did you mean "Shop"/);
+    expect(() => vault.createTask({ createdBy: 'test', title: 'T', taskType: 'summarize', prompt: 'P', project: 'Shpo' }))
       .toThrow(/Did you mean "Shop"/);
-    expect(() => vault.addProjectRelationship({ sourceProject: 'Shop', targetProject: 'Blgo', linkType: 'related_to' }))
+    expect(() => vault.addProjectRelationship({ sourceProject: 'Shop', targetProject: 'Blgo', linkType: 'related_to', createdBy: 'user' }))
       .toThrow(/Did you mean "Blog"/);
-    expect(vault.addProjectRelationship({ sourceProject: 'shop', targetProject: 'BLOG', linkType: 'related_to' }))
+    expect(vault.addProjectRelationship({ sourceProject: 'shop', targetProject: 'BLOG', linkType: 'related_to', createdBy: 'user' }))
       .toMatchObject({ sourceProject: 'Shop', targetProject: 'Blog' });
   });
 

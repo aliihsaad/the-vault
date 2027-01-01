@@ -7,6 +7,7 @@
 import { eq, inArray, sql } from 'drizzle-orm';
 import { memoryItems } from '../database/schema.js';
 import { now } from '../utils/datetime.js';
+import { isDiscarded } from './discarded.js';
 import { refuseNextStepsInBrain } from './brain-guard.js';
 import { logActivity } from './log.service.js';
 import { mapMemoryRow, persistMemoryFile, type MemoryRow } from './memory-record.js';
@@ -23,7 +24,7 @@ const RESCUED_BY_PROMOTING = new Set(['stale', 'archived', 'pending_delete']);
 
 /** Whether suggesting a promotion makes sense: not promoted, and not discarded. */
 export function canBePromoted(row: Pick<MemoryRow, 'status' | 'promoted'>): boolean {
-  return !row.promoted && row.status !== 'archived' && row.status !== 'pending_delete';
+  return !row.promoted && !isDiscarded(row);
 }
 
 /**

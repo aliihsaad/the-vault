@@ -4,11 +4,11 @@
 // YAML frontmatter.
 // ============================================================================
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
 import matter from 'gray-matter';
 import type { MemoryItem } from '../types/index.js';
-import { generateVaultPath } from '../rules/naming.js';
+import { generateVaultPath, shortUidIn } from '../rules/naming.js';
 
 export function normalizeTagLikeValues(values: string[]): string[] {
   return [...new Set(
@@ -116,6 +116,38 @@ export function writeMemoryFile(vaultPath: string, item: MemoryItem): void {
 }
 
 /**
+ * Change fields in a file's frontmatter and leave the rest as it is, also text
+ * that someone added by hand. `undefined` removes a field. A file without a
+ * header that can be read stays untouched.
+ */
+export function updateMemoryFileHeader(vaultPath: string, changes: Record<string, unknown>): void {
+  const raw = readFileSync(vaultPath, 'utf-8');
+  let parsed: matter.GrayMatterFile<string>;
+  try {
+    // With options, because without them gray-matter hands out a cached object.
+    parsed = matter(raw, {});
+  } catch {
+    return;
+  }
+  if (Object.keys(parsed.data).length === 0) return;
+
+  const fields = Object.entries({ ...parsed.data, ...changes }).filter(([, value]) => value !== undefined);
+  const header = matter.stringify('', Object.fromEntries(fields)).trimEnd();
+  const updated = `${header}\n${parsed.content}`;
+  if (updated === raw) return;
+
+  // Never half a file: write a new one, then swap.
+  const temporary = `${vaultPath}.tmp`;
+  try {
+    writeFileSync(temporary, updated, 'utf-8');
+    renameSync(temporary, vaultPath);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+/**
  * Read a memory file and parse its frontmatter and content.
  */
 export function readMemoryFile(
@@ -161,12 +193,6 @@ export function archiveFile(vaultRoot: string, vaultPath: string): string | null
   return archivePath;
 }
 
-function extractShortUidFromPath(vaultPath: string): string {
-  const filename = basename(vaultPath, '.md');
-  const segments = filename.split('-').filter(Boolean);
-  return segments[segments.length - 1] || 'memory';
-}
-
 export function rehomeMemoryFile(
   vaultRoot: string,
   item: Pick<MemoryItem, 'vaultPath' | 'project' | 'memoryType' | 'title' | 'createdAt'>,
@@ -180,7 +206,7 @@ export function rehomeMemoryFile(
     item.project,
     item.memoryType,
     item.title,
-    extractShortUidFromPath(item.vaultPath),
+    shortUidIn(item.vaultPath) ?? 'memory',
     item.createdAt,
   );
 

@@ -23,6 +23,7 @@ import {
   getEvidencePolicy,
   getOpenLoopInstallationDefaults,
 } from './open-loop-policy.service.js';
+import { answerOrigin, requireUser } from './actor.service.js';
 import { assertAuthorized, authorizeProjectAction } from './authorization.service.js';
 import { recordInlineAuthorizationGrant } from './approval.service.js';
 import { OpenLoopServiceError } from './open-loop-errors.js';
@@ -90,7 +91,6 @@ export function classifyProject(
       validated.targetType,
       validated.config,
       defaults,
-      validated.actor.actorUid,
       timestamp,
       current,
     );
@@ -152,6 +152,7 @@ export function convertProjectType(
   const report = buildClassificationReport(db, validated, true);
   if (validated.dryRun) return { ...report, idempotentReplay: false, eventUid: null };
   assertClassificationAllowed(report);
+  requireUser(validated.actor, `convert ${report.project.name}`);
 
   return db.transaction((tx) => {
     const transactionalDb = tx as DB;
@@ -190,7 +191,6 @@ export function convertProjectType(
       validated.targetType,
       validated.config,
       defaults,
-      validated.actor.actorUid,
       timestamp,
       current,
     );
@@ -231,7 +231,7 @@ export function convertProjectType(
       actorKind: validated.actor.actorKind,
       authorizationPolicyUid: authorization.policy.policyUid,
       authorizationPolicyVersion: authorization.policy.version,
-      payloadJson: JSON.stringify({ previousType: current.projectType, nextType: validated.targetType, reason: validated.reason }),
+      payloadJson: JSON.stringify({ previousType: current.projectType, nextType: validated.targetType, reason: validated.reason, ...answerOrigin(validated.actor) }),
       resultJson: JSON.stringify(result),
       createdAt: timestamp,
     }).run();
@@ -308,7 +308,6 @@ function projectTypeValues(
   targetType: 'work_project' | 'brain_context',
   config: ProjectClassificationConfig,
   defaults: ReturnType<typeof getOpenLoopInstallationDefaults>,
-  actorUid: string,
   timestamp: string,
   current?: Project,
 ): Partial<typeof projects.$inferInsert> {
@@ -320,7 +319,7 @@ function projectTypeValues(
     repositoryUrl: targetType === 'work_project' ? config.repositoryUrl || null : null,
     defaultBranch: targetType === 'work_project' ? config.defaultBranch || null : null,
     memoryPurpose: targetType === 'brain_context' ? config.memoryPurpose! : null,
-    ownerActorUid: config.ownerActorUid || current?.ownerActorUid || actorUid || defaults.actor.actorUid,
+    ownerActorUid: config.ownerActorUid || current?.ownerActorUid || defaults.actor.actorUid,
     ownerRole: config.ownerRole || current?.ownerRole || null,
     authorizationPolicyId: config.authorizationPolicyId || current?.authorizationPolicyId || defaults.authorizationPolicyUid,
     evidencePolicyId: config.evidencePolicyId || current?.evidencePolicyId || defaults.evidencePolicyUid,

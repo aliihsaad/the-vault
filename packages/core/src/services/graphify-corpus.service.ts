@@ -14,6 +14,7 @@ import {
   createGraphifySourceFilter,
   isGraphifyExcludedSourcePath,
 } from '../rules/graphify.js';
+import { isDiscarded } from './discarded.js';
 import { getGraphifyRuntimeConfig } from './graphify-config.service.js';
 import { getGraphifyProjectStatus } from './graphify-project.service.js';
 import { getGraphifyProjectPaths } from './graphify-paths.service.js';
@@ -170,7 +171,7 @@ async function writeMemoryExport(
   hash: string;
 }> {
   const entries = findMemory(db, { project, limit: 1000 })
-    .filter((item) => item.status !== 'archived' && item.status !== 'pending_delete')
+    .filter((item) => !isDiscarded(item))
     .sort((left, right) => compareCodePoint(left.itemUid, right.itemUid))
     .map((item) => toMemoryExportEntry(item, contentExcerptMaxChars ?? DEFAULT_CONTENT_EXCERPT_CHARS));
   const ndjson = entries.map((entry) => JSON.stringify(entry)).join('\n') + (entries.length > 0 ? '\n' : '');

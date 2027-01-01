@@ -1,7 +1,9 @@
 /// <reference types="vite/client" />
 
+import type { ProjectMergePreview, SnoozeAnswer } from '../electron/user-actions.js';
 import type {
   AddLoopEvidenceInput,
+  AddProjectRelationshipInput,
   ClassifyProjectInput,
   ConvertProjectTypeInput,
   CountDedicatedOpenLoopsInput,
@@ -9,14 +11,13 @@ import type {
   CreateOpenLoopInput,
   CreateOpenLoopResult,
   CreateProjectInput,
-  DecideLoopSnoozeInput,
   CountOpenLoopsResult,
   DedicatedOpenLoop,
+  DeleteMemoriesResult,
   EvaluateProjectGateInput,
   TransitionProjectLifecycleInput,
   ProjectLifecycleTransitionResult,
   WorkIntent,
-  ActorContext,
   OpenLoop,
   GraphifyArtifactDiscoveryResult,
   GraphifyArtifactReportReadResult,
@@ -33,10 +34,14 @@ import type {
   LegacyLoopCandidateReport,
   ListDedicatedOpenLoopsInput,
   ListDedicatedOpenLoopsResult,
+  MergeProjectResult,
   OpenLoopMutationResult,
   OpenLoopShadowTelemetry,
+  PendingSnoozeRequest,
   ProjectClassificationResult,
   ProjectGateResult,
+  ProjectProposalPayload,
+  ProjectRelationship,
   RecoverOpenLoopInput,
   RequestLoopSnoozeInput,
   RequestLoopSnoozeResult,
@@ -215,30 +220,7 @@ declare global {
 
   type VaultProposalType = 'description' | 'relationship' | 'merge' | 'promotion';
   type VaultProposalStatus = 'pending' | 'accepted' | 'rejected' | 'superseded';
-  type VaultProjectLinkType = 'predecessor_of' | 'related_to' | 'merged_into' | 'fork_of';
-
-  type VaultProposalPayload =
-    | { type: 'description'; description: string }
-    | {
-        type: 'relationship';
-        sourceProject: string;
-        targetProject: string;
-        linkType: VaultProjectLinkType;
-        note?: string;
-      }
-    | {
-        type: 'merge';
-        sourceProject: string;
-        targetProject: string;
-        relocateFiles: boolean;
-      }
-    | {
-        type: 'promotion';
-        itemUid: string;
-        title: string;
-        useCount: number;
-        referenceCount: number;
-      };
+  type VaultProposalPayload = ProjectProposalPayload;
 
   interface VaultProjectProposal {
     id: number;
@@ -660,25 +642,27 @@ declare global {
     };
   }
 
+  /** The main process adds who acts: whoever uses this app owns the vault. */
   interface VaultAPI {
     status: () => Promise<VaultStatus>;
     getProjectsMomentum: () => Promise<VaultResponse<VaultProjectMomentum[]>>;
     getOpenLoops: (project?: string) => Promise<VaultResponse<VaultOpenLoop[]>>;
     countOpenLoops: (project?: string) => Promise<VaultResponse<CountOpenLoopsResult>>;
     createProject: (input: CreateProjectInput) => Promise<VaultResponse<VaultProject>>;
-    createOpenLoop: (input: CreateOpenLoopInput) => Promise<VaultResponse<CreateOpenLoopResult>>;
+    createOpenLoop: (input: Omit<CreateOpenLoopInput, 'creatingActor'>) => Promise<VaultResponse<CreateOpenLoopResult>>;
     getDedicatedOpenLoop: (loopUid: string) => Promise<VaultResponse<DedicatedOpenLoop | null>>;
     listDedicatedOpenLoops: (input?: ListDedicatedOpenLoopsInput) => Promise<VaultResponse<ListDedicatedOpenLoopsResult>>;
     countDedicatedOpenLoops: (input?: CountDedicatedOpenLoopsInput) => Promise<VaultResponse<CountDedicatedOpenLoopsResult>>;
-    addLoopEvidence: (input: AddLoopEvidenceInput) => Promise<VaultResponse<OpenLoopMutationResult>>;
-    evaluateProjectGate: (input: EvaluateProjectGateInput) => Promise<VaultResponse<ProjectGateResult>>;
-    transitionProjectLifecycle: (input: TransitionProjectLifecycleInput) => Promise<VaultResponse<ProjectLifecycleTransitionResult>>;
-    requestLoopSnooze: (input: RequestLoopSnoozeInput) => Promise<VaultResponse<RequestLoopSnoozeResult>>;
-    decideLoopSnooze: (input: DecideLoopSnoozeInput) => Promise<VaultResponse<SnoozeDecisionResult>>;
-    resolveOpenLoop: (input: ResolveOpenLoopInput) => Promise<VaultResponse<ResolveOpenLoopResult>>;
-    recoverOpenLoop: (input: RecoverOpenLoopInput) => Promise<VaultResponse<OpenLoopMutationResult>>;
+    addLoopEvidence: (input: Omit<AddLoopEvidenceInput, 'actor'>) => Promise<VaultResponse<OpenLoopMutationResult>>;
+    evaluateProjectGate: (input: Omit<EvaluateProjectGateInput, 'actor'>) => Promise<VaultResponse<ProjectGateResult>>;
+    transitionProjectLifecycle: (input: Omit<TransitionProjectLifecycleInput, 'actor'>) => Promise<VaultResponse<ProjectLifecycleTransitionResult>>;
+    requestLoopSnooze: (input: Omit<RequestLoopSnoozeInput, 'requester'>) => Promise<VaultResponse<RequestLoopSnoozeResult>>;
+    listSnoozeRequests: () => Promise<VaultResponse<PendingSnoozeRequest[]>>;
+    decideLoopSnooze: (input: SnoozeAnswer) => Promise<VaultResponse<SnoozeDecisionResult>>;
+    resolveOpenLoop: (input: Omit<ResolveOpenLoopInput, 'verifier'>) => Promise<VaultResponse<ResolveOpenLoopResult>>;
+    recoverOpenLoop: (input: Omit<RecoverOpenLoopInput, 'actor'>) => Promise<VaultResponse<OpenLoopMutationResult>>;
     classifyProject: (input: Omit<ClassifyProjectInput, 'actor'>) => Promise<VaultResponse<ProjectClassificationResult>>;
-    convertProjectType: (input: ConvertProjectTypeInput) => Promise<VaultResponse<ProjectClassificationResult>>;
+    convertProjectType: (input: Omit<ConvertProjectTypeInput, 'actor'>) => Promise<VaultResponse<ProjectClassificationResult>>;
     inventoryLegacyLoopCandidates: (project?: string) => Promise<VaultResponse<LegacyLoopCandidateReport>>;
     getOpenLoopShadowTelemetry: (project?: string) => Promise<VaultResponse<OpenLoopShadowTelemetry>>;
     saveMemory: (input: any) => Promise<VaultResponse<VaultSaveResult>>;
@@ -726,23 +710,17 @@ declare global {
     decideProjectProposal: (input: {
       proposalUid: string;
       decision: 'accept' | 'reject';
-      decidedBy?: string;
       decisionNote?: string;
+      /** For a merge: the fingerprint of the preview the user saw. */
+      expected?: string;
     }) => Promise<VaultResponse<VaultDecideProposalResult>>;
-    mergeProject: (
-      sourceName: string,
-      targetName: string,
-      options?: { relocateFiles?: boolean; decidedBy?: string },
-    ) => Promise<VaultResponse<unknown>>;
-    addProjectRelationship: (input: {
-      sourceProject: string;
-      targetProject: string;
-      linkType: string;
-      note?: string;
-      confidence?: number;
-      createdBy?: string;
-    }) => Promise<VaultResponse<unknown>>;
-    confirmMemoryDelete: (uid: string) => Promise<VaultResponse<boolean>>;
+    previewProjectMerge: (source: string, target: string) => Promise<VaultResponse<ProjectMergePreview>>;
+    mergeProject: (input: { sourceProject: string; targetProject: string; expected: string }) => Promise<VaultResponse<MergeProjectResult>>;
+    /** What keeps a project from being removed, such as "3 memories". */
+    getProjectContents: (name: string) => Promise<VaultResponse<string[]>>;
+    removeEmptyProject: (name: string) => Promise<VaultResponse<void>>;
+    addProjectRelationship: (input: Omit<AddProjectRelationshipInput, 'createdBy'>) => Promise<VaultResponse<ProjectRelationship>>;
+    deleteMemories: (itemUids: string[]) => Promise<VaultResponse<DeleteMemoriesResult>>;
     createTask: (input: {
       title: string;
       taskType: VaultTaskType;
@@ -756,10 +734,8 @@ declare global {
       targetMemoryUid?: string;
       workIntent?: WorkIntent;
       relatedLoopUid?: string;
-      actor?: ActorContext;
       authorizationRequestUid?: string;
       idempotencyKey?: string;
-      createdBy?: string;
     }) => Promise<VaultResponse<VaultTask>>;
     findTasks: (query?: {
       status?: VaultTaskStatus;

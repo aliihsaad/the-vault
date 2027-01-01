@@ -1,4 +1,4 @@
-import type { MemoryItem, Vault } from '@the-vault/core';
+import { isDiscarded, type MemoryItem, type Vault } from '@the-vault/core';
 
 /** Memories to compare a new one with. A project that doesn't exist yet has none. */
 export function similarMemoryCandidates(
@@ -12,5 +12,5 @@ export function similarMemoryCandidates(
 
   return vault
     .findMemory({ project: project || undefined, limit })
-    .filter((item) => item.status !== 'archived');
+    .filter((item) => !isDiscarded(item));
 }

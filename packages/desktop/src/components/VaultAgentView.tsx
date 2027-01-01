@@ -354,9 +354,7 @@ export function VaultAgentView() {
         project: normalizedProject || undefined,
         maxRetries: Math.max(0, Number(taskMaxRetries) || 0),
         workIntent: 'normal_work',
-        actor: { actorUid: 'desktop', actorKind: 'service', roles: [] },
         idempotencyKey: `desktop:${Date.now()}:${normalizedTitle}`,
-        createdBy: 'desktop',
       });
 
       if (!response.success || !response.data) {

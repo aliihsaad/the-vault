@@ -38,7 +38,7 @@ Dedicated loops, for commitments that are closed with evidence (see Dedicated Lo
 |---|---|
 | `vault_create_open_loop` | Open one, when the user asks for it or the work needs proof |
 | `vault_get_open_loop` | Read one, with its evidence and current `version` |
-| `vault_request_loop_snooze` / `vault_decide_loop_snooze` | Ask for a snooze, then record the user's decision |
+| `vault_request_loop_snooze` / `vault_decide_loop_snooze` | Request a snooze, or ask again about one that is still waiting. Vault asks the user |
 | `vault_add_loop_evidence` | Record proof, before closing |
 | `vault_resolve_open_loop` | Close one, when the evidence is there and the user confirms |
 | `vault_recover_open_loop` | Open a closed one again |
@@ -62,12 +62,12 @@ Project & lifecycle review tools:
 
 | Tool | When to Use |
 |---|---|
-| `vault_list_project_proposals` | Check the proposals that wait for the user: project changes and suggested promotions |
-| `vault_decide_project_proposal` | Record the user's answer to a proposal (description / relationship / merge / promotion). Accept runs the apply path. |
-| `vault_merge_project` | Collapse one project into another (slug-matched). Destructive on the source row — use with explicit user OK. |
+| `vault_list_project_proposals` | See the suggestions that wait for the user: project changes and promotions |
+| `vault_decide_project_proposal` | Let the user accept or reject a suggestion (description / relationship / merge / promotion). Vault asks them |
+| `vault_merge_project` | Move everything in one project into another, and remove the first. Vault asks the user |
 | `vault_add_project_relationship` | Manually add a typed link between two projects |
-| `vault_list_pending_deletes` | List items that the lifecycle pipeline has moved into pending_delete (excluded from recall, not yet removed) |
-| `vault_confirm_delete` | Permanently drop a pending_delete or archived item (DB row + .md file). No undo — only with explicit user OK. |
+| `vault_list_pending_deletes` | List the memories queued for deletion (left out of recall, not yet removed) |
+| `vault_confirm_delete` | Delete queued or archived memories for good, with their files. Vault asks the user |
 
 Project graph tools (Graphify) — code structure, dependencies, and impact:
 
@@ -268,7 +268,7 @@ vault_create_open_loop({
 
 Each change raises the loop's `version`, so read it before every call: `vault_get_open_loop({ loop_uid: "<loop ID>" })`.
 
-**Later:** ask for a snooze. The user decides, so ask them, and record exactly what they answered (`approved` or `denied`).
+**Later:** request a snooze. Vault asks the user, and the loop stays open until they say yes.
 
 ```js
 vault_request_loop_snooze({
@@ -278,16 +278,9 @@ vault_request_loop_snooze({
   expected_version: "<version>",
   idempotency_key: "<new unique text>"
 })
-
-vault_decide_loop_snooze({
-  request_uid: "<request ID>",
-  loop_uid: "<loop ID>",
-  decision: "approved",
-  reason: "The user agreed to wait.",
-  expected_version: "<version>",
-  idempotency_key: "<new unique text>"
-})
 ```
+
+Did they pick "later", or could the client not ask? Then the request keeps waiting. Bring it up again with `vault_decide_loop_snooze({ request_uid: "<request ID>", loop_uid: "<loop ID>" })`.
 
 **Done:** add the evidence, then close the loop once the user confirms.
 
@@ -311,6 +304,26 @@ vault_resolve_open_loop({
 ```
 
 **Closed by mistake?** `vault_recover_open_loop({ loop_uid: "<loop ID>", reason: "<why it isn't done>", expected_version: "<version>", idempotency_key: "<new unique text>" })` opens it again.
+
+---
+
+## What Only the User Decides
+
+Some changes can't be undone, or loosen a rule the user set. For these, Vault asks the user itself in the client they are using. You can't answer for them:
+
+- deleting a memory for good
+- merging two projects
+- accepting or rejecting a suggestion
+- snoozing a dedicated loop
+- turning a project's gate off, or letting urgent work past it
+- turning a work project into a brain, or back
+
+How to work with it:
+
+1. Say in one line what you are about to do and why, then call the tool. Don't ask for a yes first, or the user has to answer twice.
+2. Read the reply before you say that it's done. With `success: false` nothing changed, and `message` says why.
+3. `waiting_for_user: true` means that this client can't show questions. Tell the user that it waits for them in the Vault desktop app, under Reviews. A gate or a project's type can't wait there: the error says where to do it instead.
+4. After a no, leave it. Don't ask again unless the user brings it up, and don't look for another way to do it.
 
 ---
 
@@ -425,44 +438,44 @@ These are different and must not be confused:
 
 - **Promote** with `vault_promote_memory` only when the user asks or agrees. Offer it for lasting decisions, conventions and key project knowledge, not for session notes, handoffs or work in progress. Say which memory you promoted.
 - **Undo** with `vault_update_memory({ item_uid: "<memory ID>", promoted: false })`.
-- **Suggestions:** Vault never promotes by itself. When a memory is opened or matched often, or several others refer to it, Vault adds a `promotion` proposal. When you see one, show the user the memory's title and the `rationale`, ask, and then record the answer with `vault_decide_project_proposal`. A rejected memory isn't suggested again.
+- **Suggestions:** Vault never promotes by itself. When a memory is opened or matched often, or several others refer to it, Vault adds a `promotion` suggestion. Bring it up as described under Suggestions.
 
 ---
 
-## Reviewing Project Proposals
+## Suggestions
 
-The `project_review` agent duty inspects projects with enough memory and proposes changes (description, relationship, merge). Suggested promotions wait in the same queue. Proposals don't apply until the user accepts them. The decision is theirs, so never accept or reject one on your own.
+Vault and its clients can suggest a change: a description for a project, a link between two projects, a merge, or promoting a memory. Nothing happens until the user accepts it.
 
-**When to call `vault_list_project_proposals`:**
-- The user asks why dashboard descriptions are empty
-- The user asks "what does the agent want to do?"
-- You're starting a maintenance / review session
-- You see proposals mentioned in recent activity
-
-**Deciding a proposal:**
-1. Read the `payload` — the proposed description / relationship / merge target / memory to promote
-2. Check `evidence_item_uids` — sample one or two with `vault_get_memory_detail` if confidence is low
-3. Cross-check `rationale` against what you know, then show the user the proposal and ask
-4. **Accept** → `vault_decide_project_proposal({ proposal_uid: "<proposal ID>", decision: "accept" })` runs the apply path. If apply fails the proposal goes back to pending automatically.
-5. **Reject** → records the rejection without applying. Include a `decision_note` so the duty doesn't keep re-proposing the same thing.
-
-**Merge proposals are special:** `vault_merge_project` is destructive (deletes the source project row, rewrites every memory_items.project, relocates files). Always confirm with the user before approving a merge proposal, and prefer running it explicitly via `vault_merge_project` so they see the full diff.
+- **See what waits:** `vault_list_project_proposals()`. Look when the user asks what Vault suggests, or when you review or clean up a project.
+- **Bring one up:** `vault_decide_project_proposal({ proposal_uid: "<proposal ID>" })`. Vault shows it to the user, who accepts it, rejects it or decides later. If something speaks for or against it, say so first. `rationale` gives the reason, and `evidence_item_uids` the memories behind it.
+- An accepted suggestion is carried out at once. If that fails, it keeps waiting and the reply says why. A rejected one isn't suggested again.
 
 ---
 
-## Pending-Delete Review
+## Merging Projects
 
-The lifecycle pipeline (`agent.stale_archival`) demotes low-usage items through stages: `active → stale → archived → pending_delete`. Items in `pending_delete` are excluded from recall but **not** deleted.
+Offer a merge when two projects are the same thing under two names. Everything in the first one moves to the second, and the first is removed. Both have to exist, and be of the same kind.
 
-**Confirmation flow:**
-1. `vault_list_pending_deletes` to fetch the queue
-2. Present titles + summaries to the user
-3. Only on explicit user approval, call `vault_confirm_delete` per item
-4. `vault_confirm_delete` permanently removes the DB row and the .md file — there is no undo
+```js
+vault_merge_project({
+  source_project: "<project to remove>",
+  target_project: "<project to keep>"
+})
+```
 
-**If the user wants to keep an item:** call `vault_update_memory` to set status back to `active`, or `vault_promote_memory` if the user agrees that it matters long-term. Promoting takes it back too: a closed loop returns as `resolved`, anything else as `active`.
+Vault shows the user what will move, and asks them. To see the same preview without asking, add `dry_run: true`. If the client can't ask, the merge becomes a suggestion.
 
-**Lifecycle is reversible up until confirm_delete.** Status transitions (stale, archived, pending_delete) can all be reverted by `vault_update_memory`. Only `vault_confirm_delete` is final.
+---
+
+## Deleting for Good
+
+A memory that is no longer useful usually only needs `vault_archive_memory`. Deleting removes it and its file, and there is no undo.
+
+1. **Queue it:** `vault_update_memory({ item_uid: "<memory ID>", status: "pending_delete" })`. Recall leaves it out from then on. The automatic clean-up queues memories too, when the user has turned it on.
+2. **See the queue:** `vault_list_pending_deletes()`.
+3. **Delete:** `vault_confirm_delete({ item_uids: ["<memory ID>"] })`, with up to 20 IDs for one question. Vault shows the user the titles, and asks them. Archived memories can be deleted this way too.
+
+**The user wants to keep one?** Take it back with `vault_update_memory({ item_uid: "<memory ID>", status: "active" })`, or with `status: "resolved"` if it is a closed loop.
 
 ---
 

@@ -33,8 +33,9 @@ import {
 } from './services/open-loop.service.js';
 import { countOpenLoops, listOpenLoops, rankOpenLoops } from './services/open-loop-reader.service.js';
 import { closestProjectNames, requireProjectRow } from './services/project-lookup.service.js';
-import { decideLoopSnooze, requestLoopSnooze } from './services/loop-snooze.service.js';
-import { evaluateProjectGate } from './services/project-gate.service.js';
+import { agentActor, userActor } from './services/actor.service.js';
+import { decideLoopSnooze, listSnoozeRequests, requestLoopSnooze } from './services/loop-snooze.service.js';
+import { evaluateProjectGate, previewGateBypass } from './services/project-gate.service.js';
 import { transitionProjectLifecycle } from './services/project-lifecycle.service.js';
 import {
   getOpenLoopShadowTelemetry,
@@ -66,7 +67,6 @@ import {
   archiveMemory,
   markMemoryStale,
   markMemoryPendingDelete,
-  confirmMemoryDelete,
   resolveLoop,
   resolveLoopBatch,
 } from './services/retrieve.service.js';
@@ -74,6 +74,10 @@ import { getRecentLogs, logActivity } from './services/log.service.js';
 import { backupDatabaseIfDue } from './services/backup.service.js';
 import { promoteMemory } from './services/promotion.service.js';
 import { suggestPromotions } from './services/promotion-suggestion.service.js';
+import { listFileJobs, runFileQueue } from './services/memory-file-queue.service.js';
+import { deleteMemories, planMemoryDeletion } from './services/memory-deletion.service.js';
+import { getProjectContents, removeEmptyProject } from './services/project-removal.service.js';
+import { mergeProject, planProjectMerge } from './services/project-merge.service.js';
 import { listWaitingFiles, repairPromotions, writeWaitingFiles } from './services/promotion-repair.service.js';
 import { claimMemoryCleanUp, claimTaskRunner, releaseTaskRunner, type TaskRunnerClaim } from './services/task-runner.service.js';
 import {
@@ -113,7 +117,6 @@ import {
   listProjectRelationships,
   addProjectRelationship,
   removeProjectRelationship,
-  mergeProject,
 } from './services/project.service.js';
 import {
   createProjectProposal,
@@ -234,7 +237,10 @@ import type {
   RequestLoopSnoozeResult,
   DecideLoopSnoozeInput,
   SnoozeDecisionResult,
+  PendingSnoozeRequest,
+  ActorContext,
   EvaluateProjectGateInput,
+  GateBypassPreview,
   ProjectGateResult,
   LegacyLoopCandidateReport,
   OpenLoopShadowTelemetry,
@@ -263,7 +269,13 @@ import type {
   DecideProjectProposalInput,
   DecideProjectProposalResult,
   FindProjectProposalsQuery,
+  ClusterSummaryInput,
+  DeleteMemoriesInput,
+  DeleteMemoriesResult,
+  MemoryDeletionPlan,
+  MergeProjectInput,
   MergeProjectResult,
+  ProjectMergePlan,
   ProjectReviewOptions,
   ProjectReviewResult,
   ModelRoutingTable,
@@ -332,8 +344,8 @@ import type {
 } from './services/graphify-build.service.js';
 import type { GraphifyArtifactReadOptions } from './services/graphify-artifact.service.js';
 
-const REPAIRED_FILES_PER_BATCH = 25;
-const REPAIRED_FILES_PAUSE_MS = 50;
+const FILES_PER_BATCH = 25;
+const FILE_BATCH_PAUSE_MS = 50;
 
 export class Vault {
   private db!: VaultDB;
@@ -342,7 +354,7 @@ export class Vault {
   private logsPath: string;
   private initialized = false;
   private backupTimers: NodeJS.Timeout[] = [];
-  private repairTimer?: NodeJS.Timeout;
+  private readonly fileTimers = new Set<NodeJS.Timeout>();
 
   constructor(rootPath?: string) {
     this.vaultRoot = rootPath || DEFAULT_VAULT_ROOT;
@@ -368,8 +380,9 @@ export class Vault {
     seedDefaultSettings(this.db);
     seedOpenLoopPolicies(this.db);
 
-    // 4. Repair what older versions promoted
+    // 4. Repair what older versions promoted, and finish file work that was left
     this.repairPromotions();
+    this.finishFileJobs();
 
     this.initialized = true;
   }
@@ -382,22 +395,47 @@ export class Vault {
       this.logError(`Repairing promotions failed: ${error instanceof Error ? error.message : String(error)}`);
     }
 
-    this.writeRepairedFiles(listWaitingFiles(this.db));
+    this.inBackground('Updating repaired files', () => listWaitingFiles(this.db), (itemUids) => {
+      writeWaitingFiles(this.db, itemUids);
+    });
   }
 
-  /** A few files at a time, so that a large vault stays responsive. */
-  private writeRepairedFiles(itemUids: string[]): void {
-    if (itemUids.length === 0) return;
+  /** Files that couldn't move or be removed when their record did. */
+  private finishFileJobs(): void {
+    this.inBackground('Moving memory files', () => listFileJobs(this.db), (jobs) => {
+      runFileQueue(this.db, jobs);
+    });
+  }
 
-    this.repairTimer = setTimeout(() => {
+  /**
+   * Work through a saved list after the start, a few files at a time, so that a
+   * large vault stays responsive. What fails stays on the list for the next start.
+   */
+  private inBackground<Job>(what: string, listJobs: () => Job[], run: (batch: Job[]) => void): void {
+    const attempt = (work: () => void) => {
       try {
-        writeWaitingFiles(this.db, itemUids.slice(0, REPAIRED_FILES_PER_BATCH));
-        this.writeRepairedFiles(itemUids.slice(REPAIRED_FILES_PER_BATCH));
+        work();
       } catch (error) {
-        // The rest stays on the list for the next start.
-        this.logError(`Updating repaired files failed: ${error instanceof Error ? error.message : String(error)}`);
+        this.logError(`${what} failed: ${error instanceof Error ? error.message : String(error)}`);
       }
-    }, REPAIRED_FILES_PAUSE_MS).unref();
+    };
+    const schedule = (jobs: Job[]) => {
+      if (jobs.length === 0) return;
+      const timer = setTimeout(() => {
+        this.fileTimers.delete(timer);
+        attempt(() => {
+          run(jobs.slice(0, FILES_PER_BATCH));
+          schedule(jobs.slice(FILES_PER_BATCH));
+        });
+      }, FILE_BATCH_PAUSE_MS).unref();
+      this.fileTimers.add(timer);
+    };
+    attempt(() => schedule(listJobs()));
+  }
+
+  private stopFileTimers(): void {
+    this.fileTimers.forEach((timer) => clearTimeout(timer));
+    this.fileTimers.clear();
   }
 
   private logError(message: string): void {
@@ -413,7 +451,7 @@ export class Vault {
    */
   close(): void {
     this.stopAutomaticBackups();
-    clearTimeout(this.repairTimer);
+    this.stopFileTimers();
     closeDatabase();
     this.initialized = false;
   }
@@ -423,7 +461,7 @@ export class Vault {
    */
   reset(): void {
     this.stopAutomaticBackups();
-    clearTimeout(this.repairTimer);
+    this.stopFileTimers();
     resetConnection();
     this.initialized = false;
   }
@@ -592,20 +630,23 @@ export class Vault {
 
   /**
    * Mark a memory item as 'pending_delete'. The agent flags candidates here;
-   * actual deletion requires confirmMemoryDelete (user action).
+   * only the user can delete it, with deleteMemories.
    */
   markMemoryPendingDelete(itemUid: string): MemoryItem | null {
     this.ensureInitialized();
     return markMemoryPendingDelete(this.db, this.logsPath, itemUid);
   }
 
-  /**
-   * Permanently delete a memory item. Refuses unless the item is in
-   * 'pending_delete' or 'archived'. Removes the DB row and Markdown file.
-   */
-  confirmMemoryDelete(itemUid: string): boolean {
+  /** What deleting would remove, for asking the user. Throws when one of them can't be deleted. */
+  previewMemoryDeletion(itemUids: string[]): MemoryDeletionPlan {
     this.ensureInitialized();
-    return confirmMemoryDelete(this.db, this.vaultRoot, this.logsPath, itemUid);
+    return planMemoryDeletion(this.db, itemUids);
+  }
+
+  /** Delete archived or pending_delete memories for good, with their files and every reference to them. */
+  deleteMemories(input: DeleteMemoriesInput): DeleteMemoriesResult {
+    this.ensureInitialized();
+    return deleteMemories(this.db, this.logsPath, input);
   }
 
   /** Open loops of both kinds, most urgent first. Leaves out snoozed ones. */
@@ -1110,6 +1151,21 @@ export class Vault {
     return createProject(this.db, this.vaultRoot, input);
   }
 
+  /**
+   * The user, who has just answered in `answeredIn`, such as `codex` or
+   * `desktop`. Only for code that really asked them.
+   */
+  userActor(answeredIn: string): ActorContext {
+    this.ensureInitialized();
+    return userActor(this.db, answeredIn);
+  }
+
+  /** An agent working for the user, named after its client. */
+  agentActor(client: string): ActorContext {
+    this.ensureInitialized();
+    return agentActor(this.db, client);
+  }
+
   getOpenLoopInstallationDefaults(): OpenLoopInstallationDefaults {
     this.ensureInitialized();
     return getOpenLoopInstallationDefaults(this.db);
@@ -1196,9 +1252,21 @@ export class Vault {
     return evaluateProjectGate(this.db, input);
   }
 
+  /** What bypassing a project's gate for an urgent safety fix would skip. */
+  previewGateBypass(projectUid: string): GateBypassPreview {
+    this.ensureInitialized();
+    return previewGateBypass(this.db, projectUid);
+  }
+
   requestLoopSnooze(input: RequestLoopSnoozeInput): RequestLoopSnoozeResult {
     this.ensureInitialized();
     return requestLoopSnooze(this.db, input);
+  }
+
+  /** Snoozes of dedicated loops that wait for the user's answer. */
+  listSnoozeRequests(): PendingSnoozeRequest[] {
+    this.ensureInitialized();
+    return listSnoozeRequests(this.db);
   }
 
   decideLoopSnooze(input: DecideLoopSnoozeInput): SnoozeDecisionResult {
@@ -1281,26 +1349,28 @@ export class Vault {
     return removeProjectRelationship(this.db, id);
   }
 
-  /**
-   * Merge `sourceName` into `targetName`. Rewrites memory_items.project,
-   * relocates files on disk, rewires project_relationships, rewrites task and
-   * proposal project references, and deletes the source project row. Slug-
-   * matched on both sides so casing variants collapse.
-   */
-  mergeProject(
-    sourceName: string,
-    targetName: string,
-    options?: { relocateFiles?: boolean; decidedBy?: string },
-  ): MergeProjectResult {
+  /** What merging would do, for asking the user. Throws when it isn't possible. */
+  previewProjectMerge(sourceProject: string, targetProject: string): ProjectMergePlan {
     this.ensureInitialized();
-    return mergeProject(
-      this.db,
-      this.vaultRoot,
-      this.logsPath,
-      sourceName,
-      targetName,
-      options,
-    );
+    return planProjectMerge(this.db, sourceProject, targetProject);
+  }
+
+  /** Move everything from one project into another and remove the first. */
+  mergeProject(input: MergeProjectInput): MergeProjectResult {
+    this.ensureInitialized();
+    return mergeProject(this.db, this.vaultRoot, this.logsPath, input);
+  }
+
+  /** What keeps a project from being removed, such as "3 memories". Empty for an empty project. */
+  getProjectContents(name: string): string[] {
+    this.ensureInitialized();
+    return getProjectContents(this.db, name);
+  }
+
+  /** Remove a project without memories, tasks and dedicated loops. */
+  removeEmptyProject(name: string, actor: ActorContext): void {
+    this.ensureInitialized();
+    removeEmptyProject(this.db, this.vaultRoot, this.logsPath, name, actor);
   }
 
   // =========================================================================
@@ -1332,8 +1402,8 @@ export class Vault {
   }
 
   /**
-   * Decide a proposal (accept/reject). On accept, runs the apply path; on
-   * apply failure, the proposal is reverted to pending.
+   * Record what the user decided about a proposal and apply it. One that can't
+   * be applied keeps waiting, and `error` says why.
    */
   decideProjectProposal(input: DecideProjectProposalInput): DecideProjectProposalResult {
     this.ensureInitialized();
@@ -1572,9 +1642,9 @@ export class Vault {
     return briefing;
   }
 
-  requestClusterSummary(itemUids: string[], queryContext?: string, project?: string): VaultTask | null {
+  requestClusterSummary(input: ClusterSummaryInput): VaultTask | null {
     this.ensureInitialized();
-    return requestClusterSummaryService(this.db, this.logsPath, itemUids, queryContext, this.knownProjectName(project));
+    return requestClusterSummaryService(this.db, this.logsPath, this.inKnownProject(input));
   }
 
   // =========================================================================

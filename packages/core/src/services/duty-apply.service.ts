@@ -9,6 +9,7 @@
 import { z } from 'zod';
 import { eq } from 'drizzle-orm';
 import { tasks } from '../database/schema.js';
+import { isDiscarded } from './discarded.js';
 import { logActivity } from './log.service.js';
 import { updateMemory } from './retrieve.service.js';
 import { getMemoryItemSnapshot } from './agent-duties.service.js';
@@ -76,7 +77,7 @@ export function applyDutyTaskResult(
   }
 
   const item = getMemoryItemSnapshot(db, task.targetMemoryUid);
-  if (!item || item.status === 'archived' || item.status === 'pending_delete') {
+  if (!item || isDiscarded(item)) {
     return finish(db, logsPath, task, { applied: false, appliedFields: [], reason: 'target_memory_unavailable' });
   }
 

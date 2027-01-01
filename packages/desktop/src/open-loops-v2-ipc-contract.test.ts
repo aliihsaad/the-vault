@@ -23,6 +23,7 @@ const operationChannels = [
   ['evaluateProjectGate', 'vault:evaluateProjectGate'],
   ['transitionProjectLifecycle', 'vault:transitionProjectLifecycle'],
   ['requestLoopSnooze', 'vault:requestLoopSnooze'],
+  ['listSnoozeRequests', 'vault:listSnoozeRequests'],
   ['decideLoopSnooze', 'vault:decideLoopSnooze'],
   ['resolveOpenLoop', 'vault:resolveOpenLoop'],
   ['recoverOpenLoop', 'vault:recoverOpenLoop'],
@@ -30,6 +31,12 @@ const operationChannels = [
   ['convertProjectType', 'vault:convertProjectType'],
   ['inventoryLegacyLoopCandidates', 'vault:inventoryLegacyLoopCandidates'],
   ['getOpenLoopShadowTelemetry', 'vault:getOpenLoopShadowTelemetry'],
+  ['decideProjectProposal', 'vault:decideProjectProposal'],
+  ['previewProjectMerge', 'vault:previewProjectMerge'],
+  ['mergeProject', 'vault:mergeProject'],
+  ['getProjectContents', 'vault:getProjectContents'],
+  ['removeEmptyProject', 'vault:removeEmptyProject'],
+  ['deleteMemories', 'vault:deleteMemories'],
 ] as const;
 
 function readSource(relativeUrl: string): string {
@@ -54,10 +61,18 @@ describe('Open-Loops v2 desktop IPC contract', () => {
     }
   });
 
+  it('never lets the window say who acts', () => {
+    const mainSource = readSource('../electron/main.ts');
+    const actions = readSource('../electron/user-actions.ts').matchAll(/^    (\w+): \(/gm);
+    for (const [, action] of actions) {
+      expect(mainSource).toContain(`asUser.${action}(`);
+      expect(mainSource).not.toContain(`vault.${action}(`);
+    }
+  });
+
   it('passes governed admission metadata from the task UI to Core', () => {
     const viewSource = readSource('./components/VaultAgentView.tsx');
     expect(viewSource).toContain("workIntent: 'normal_work'");
-    expect(viewSource).toContain("actor: { actorUid: 'desktop', actorKind: 'service', roles: [] }");
     expect(viewSource).toContain('idempotencyKey:');
   });
 });

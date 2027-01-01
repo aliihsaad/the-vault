@@ -84,6 +84,7 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
         logsResponse,
         settingsResponse,
         proposalsResponse,
+        snoozesResponse,
         pendingDeleteResponse,
         momentumResponse,
         openLoopsResponse,
@@ -92,6 +93,7 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
         window.vaultAPI.getRecentLogs(240),
         window.vaultAPI.getAllSettings(),
         window.vaultAPI.listProjectProposals({ status: 'pending' }),
+        window.vaultAPI.listSnoozeRequests(),
         window.vaultAPI.findMemory(buildPendingDeleteReviewQuery()),
         window.vaultAPI.getProjectsMomentum(),
         window.vaultAPI.getOpenLoops(),
@@ -110,7 +112,7 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
       }
 
       if (proposalsResponse.success && Array.isArray(proposalsResponse.data)) {
-        setPendingProposalCount(proposalsResponse.data.length);
+        setPendingProposalCount(proposalsResponse.data.length + (snoozesResponse.data?.length ?? 0));
       }
 
       if (pendingDeleteResponse.success && Array.isArray(pendingDeleteResponse.data)) {
@@ -238,8 +240,8 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
           label: 'Proposals',
           value: pendingProposalCount,
           accentWhenNonZero: true,
-          activeNote: 'Pending agent suggestions awaiting human review (description / relationship / merge / promotion).',
-          idleNote: 'No agent proposals are waiting for a decision.',
+          activeNote: 'Suggestions and snooze requests that wait for your decision.',
+          idleNote: 'Nothing is waiting for your decision.',
           onClick: onOpenReview ? () => onOpenReview('proposals') : undefined,
         })}
 

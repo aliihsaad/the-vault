@@ -189,6 +189,8 @@ export const ActorContextSchema = z.object({
   actorUid: NonEmptyTrimmedString.max(200),
   actorKind: ActorKindSchema,
   roles: z.array(NonEmptyTrimmedString.max(100)).max(50).default([]),
+  onBehalfOf: z.string().trim().min(1).max(200).optional(),
+  answeredIn: z.string().trim().min(1).max(100).optional(),
   externalProvider: z.string().trim().max(200).optional(),
   externalDecisionId: z.string().trim().max(500).optional(),
   externalApproved: z.boolean().optional(),
@@ -423,7 +425,7 @@ export const CreateTaskInputSchema = z.object({
   actor: ActorContextSchema.optional(),
   authorizationRequestUid: z.string().trim().min(1).max(200).optional(),
   idempotencyKey: z.string().trim().min(1).max(200).optional(),
-  createdBy: z.string().max(50).optional().default('system'),
+  createdBy: z.string().trim().min(1).max(50),
 });
 
 export type ValidatedCreateTaskInput = z.infer<typeof CreateTaskInputSchema>;

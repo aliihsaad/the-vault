@@ -5,6 +5,7 @@
 import { eq } from 'drizzle-orm';
 import { approvalRecords, approvalRequests } from '../database/schema.js';
 import { now } from '../utils/datetime.js';
+import { answerOrigin } from './actor.service.js';
 import { generateApprovalRequestUid, generateApprovalUid } from '../utils/uid.js';
 import type {
   ActorContext,
@@ -36,7 +37,7 @@ export function recordInlineAuthorizationGrant(
   const requestUid = generateApprovalRequestUid();
   const approvalUid = generateApprovalUid();
   const timestamp = now();
-  const scope = input.scope || {};
+  const scope = { ...input.scope, ...answerOrigin(input.actor) };
   db.insert(approvalRequests).values({
     requestUid,
     action: input.action,

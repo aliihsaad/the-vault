@@ -10,6 +10,7 @@ import { now } from '../utils/datetime.js';
 import { findProjectRow } from './project-lookup.service.js';
 import { countOpenNextSteps } from './open-loop-reader.service.js';
 import { requireProject } from './project.service.js';
+import { answerOrigin, requireUser } from './actor.service.js';
 import { assertAuthorized, authorizeProjectAction } from './authorization.service.js';
 import { recordInlineAuthorizationGrant } from './approval.service.js';
 import { getEvidencePolicy } from './open-loop-policy.service.js';
@@ -90,6 +91,9 @@ export function transitionProjectLifecycle(
     if (validated.nextState === 'gate_active') {
       assertActivationEvidence(transactionalDb, current, validated.evidence || []);
     }
+    if (currentState === 'gate_active') {
+      requireUser(validated.actor, `turn off the gate of ${current.name}`);
+    }
     const authorizationScope = {
       previousState: currentState,
       nextState: validated.nextState,
@@ -150,6 +154,7 @@ export function transitionProjectLifecycle(
         nextState: validated.nextState,
         reason: validated.reason,
         evidence: validated.evidence || [],
+        ...answerOrigin(validated.actor),
       }),
       resultJson: JSON.stringify(result),
       createdAt: timestamp,

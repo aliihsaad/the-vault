@@ -29,7 +29,7 @@ Tests go in `packages/*/src/**/*.test.ts` or `tests/**/*.test.ts`. `tests/skills
 
 - **`packages/core`** (`@the-vault/core`) — The engine. All domain logic lives here. Other packages are thin wrappers.
 - **`packages/cli`** (`@the-vault/cli`) — Commander-based CLI test harness. Single file.
-- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server over stdio. `index.ts` has the memory, task and project tools, `open-loops-v2-tools.ts` the dedicated loops, `graphify-tools.ts` the project graph. Every tool is registered through `register-tool.ts`, which rejects unknown fields.
+- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server over stdio. `index.ts` has the memory, task and project tools, `open-loops-v2-tools.ts` the dedicated loops, `graphify-tools.ts` the project graph, `confirmed-tools.ts` deleting, merging and answering suggestions. Every tool is registered through `register-tool.ts`, which rejects unknown fields. What only the user may decide goes through `user-decision.ts`: it asks them a question from `questions.ts` with MCP elicitation (`ask-user.ts`).
 - **`packages/desktop`** (`@the-vault/desktop`) — Electron + React desktop app (Vite build).
 - **`skills/`** — Claude and Codex skill Markdown files (behavioral instructions for how agents should use Vault).
 - **`docs/`** — Planning and status docs. `plan.md` at root is the full master plan.
@@ -52,6 +52,13 @@ services/
   open-loop-reader.service.ts — The one list of open loops: memories with next steps, open debugging entries and dedicated loops. Recall, lists, counts and the desktop app all read it
   open-loop.service.ts — Dedicated loops: create, add evidence, resolve, recover
   dedicated-loop-closure.service.ts — What a dedicated loop still needs before it can be closed
+  actor.service.ts    — Who does something: the user or an agent. requireUser() refuses an agent where only the user may decide
+  proposal.service.ts — Suggestions that wait for the user, and carrying out the accepted ones
+  project-merge.service.ts — Previews and carries out a merge. project-merge-summary.ts puts it in the user's words
+  project-removal.service.ts — What a project holds, and what goes when it is removed
+  memory-deletion.service.ts — Deletes memories for good, with every reference to them
+  memory-file-queue.service.ts — Moves and removes files after the database change, and tries again at the next start
+  discarded.ts        — Archived or waiting for deletion: what recall and lists leave out
   brain-guard.ts      — Keeps open loops out of brain projects
   project.service.ts  — Project CRUD. A project has to exist before anything is saved to it
   project-lookup.service.ts — Finds a project in any casing, and suggests the closest name for an unknown one
@@ -71,6 +78,7 @@ utils/                — UID generation (nanoid), datetime helpers
 ### Desktop app architecture
 
 - **Electron main** (`packages/desktop/electron/main.ts`): Creates Vault instance, registers IPC handlers for vault operations, manages encrypted settings (Electron safeStorage or AES-256-GCM fallback), integrates OpenRouter API for enrichment models, and manages MCP client setup for external Codex/Claude clients.
+- **User actions** (`electron/user-actions.ts`): Everything the user does in the window that Vault records under their name. The window never says who acts.
 - **Preload** (`electron/preload.ts`): Exposes `window.vaultAPI` bridge via contextBridge.
 - **React renderer** (`src/`): Tab-based UI — Dashboard, Memory Bank, Recall Console (chat), Activity Logs, Settings. Uses lucide-react for icons.
 - External agents should connect through the `vault-memory` MCP server; Vault does not launch Codex or Claude CLI sessions itself.
@@ -90,6 +98,7 @@ utils/                — UID generation (nanoid), datetime helpers
 - **Controlled vocabulary** — memory types, statuses, priorities, etc. are enforced enums, not free-form.
 - **Memory layers**: raw sessions -> structured summaries/decisions -> promoted long-term -> canonical project knowledge.
 - **Skills decide, MCP executes** — agent behavior is defined in skill files; MCP tools are pure execution.
+- **The user decides what can't be undone** — deleting for good, merging, answering suggestions, snoozing dedicated loops, and loosening a gate or a project's type need `vault.userActor()`. Only code that really asked the user may use it: `user-decision.ts` in the MCP server and `electron/user-actions.ts` in the desktop app. Everything else acts as `vault.agentActor(client)`.
 
 ## Coding Conventions
 

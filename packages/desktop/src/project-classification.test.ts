@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Vault } from '@the-vault/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { userActions } from '../electron/user-actions.js';
 import { buildProjectCockpitRows } from './cockpit-metrics.js';
 import { buildClassifyInput, describeProjectType, emptyClassifyForm } from './project-classification.js';
 
@@ -88,7 +89,7 @@ describe('against the real vault', () => {
       targetType, description: 'A shop', canonicalRoot: root, memoryPurpose: 'What I learned',
     }, 'classify-old-shop');
     if (!('input' in result)) throw new Error(result.missing);
-    vault.classifyProject({ ...result.input, actor: vault.getOpenLoopInstallationDefaults().actor });
+    userActions(vault).classifyProject(result.input);
 
     expect(vault.getProject('Old shop')!.projectType).toBe(targetType);
   });

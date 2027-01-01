@@ -8,11 +8,14 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { Vault, TaskExecutor, createProviderClient, FailoverEnrichmentClient, isProviderConfigUsable, getEnrichmentModelKey, portableDecrypt, slugify, MEMORY_TYPES, ROUTINE_TYPES, STATUS_INPUT_VALUES, PRIORITY_VALUES, SOURCE_APPS, TASK_TYPES, TASK_STATUSES, TASK_PRIORITIES, PROPOSAL_STATUSES, PROPOSAL_TYPES, PROJECT_LINK_TYPES, OUTCOME_VALUES, MEMORY_CONTENT_MAX_CHARS, type AiProviderChain, type AiProviderConfig, type AiProviderId, type EnrichmentClient } from '@the-vault/core';
+import { clientName } from './actor.js';
+import { registerConfirmedTools } from './confirmed-tools.js';
 import { registerGraphifyMcpTools } from './graphify-tools.js';
 import { registerOpenLoopsV2McpTools } from './open-loops-v2-tools.js';
 import { closingStepsFrom, describeSavedLoop, howToCloseDedicatedLoop, loopIdentity, recallScope } from './loop-replies.js';
 import { requireTypedProjectForAgentWrite } from './project-admission.js';
 import { registerStrictly } from './register-tool.js';
+import { RETIRED_FIELDS } from './retired-fields.js';
 import { detectSourceApp } from './source-app.js';
 import { logProcessExit, logToStderr } from './startup.js';
 import { toolError } from './tool-errors.js';
@@ -158,7 +161,7 @@ const server = new McpServer({
   name: 'vault-memory',
   version: '0.7.0',
 });
-registerStrictly(server, openVault);
+registerStrictly(server, openVault, RETIRED_FIELDS);
 
 const CREATED_FROM = 'Only include items created from this date (2026-12-31, local time) or timestamp on';
 const CREATED_TO = 'Only include items created up to and including this date (2026-12-31, local time) or timestamp';
@@ -190,8 +193,6 @@ server.tool(
   async (args) => {
     try {
       const project = requireTypedProjectForAgentWrite(vault, args.project);
-      const clientName = server.server.getClientVersion()?.name;
-
       const result = vault.saveMemory({
         title: args.title,
         project: args.project,
@@ -205,7 +206,7 @@ server.tool(
         status: args.status,
         priority: args.priority,
         // Detected from the MCP initialize handshake when the caller omits it.
-        sourceApp: args.source_app ?? detectSourceApp(clientName),
+        sourceApp: args.source_app ?? detectSourceApp(server.server.getClientVersion()?.name),
         sourceSessionId: args.source_session_id,
         nextSteps: args.next_steps,
         relatedItemIds: args.related_item_ids,
@@ -840,6 +841,7 @@ server.tool(
         sourceMemoryUid: args.source_memory_uid,
         targetMemoryUid: args.target_memory_uid,
         idempotencyKey: args.idempotency_key,
+        createdBy: clientName(server),
       });
 
       return {
@@ -1143,7 +1145,12 @@ server.tool(
   },
   async (args) => {
     try {
-      const task = vault.requestClusterSummary(args.item_uids, args.query_context, args.project);
+      const task = vault.requestClusterSummary({
+        itemUids: args.item_uids,
+        queryContext: args.query_context,
+        project: args.project,
+        createdBy: clientName(server),
+      });
       if (!task) {
         return {
           content: [{ type: 'text' as const, text: 'No valid memory items found for the given UIDs.' }],
@@ -1172,7 +1179,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_list_project_proposals',
-  'List proposals awaiting the user\'s decision: description / relationship / merge from the project_review duty, and promotion for memories in heavy use (its rationale says how heavy). Default returns pending proposals only. Nothing is applied before it is accepted.',
+  'List proposals awaiting the user\'s decision: description, relationship and merge from the project review or a client that could not ask the user, and promotion for memories in heavy use. Default returns pending proposals only. Nothing is applied before the user accepts it with vault_decide_project_proposal or in the desktop app.',
   {
     project: z.string().optional().describe('Filter by project name'),
     status: z.enum(PROPOSAL_STATUSES).optional().describe('Filter by status (default: pending)'),
@@ -1203,99 +1210,17 @@ server.tool(
 );
 
 // ============================================================================
-// Tool: vault_decide_project_proposal
-// ============================================================================
-server.tool(
-  'vault_decide_project_proposal',
-  'Accept or reject a pending proposal. The decision is the user\'s: show them the proposal and call this only when the user has answered. On accept, the apply path runs (set the project description, add the relationship, merge the projects, or promote the memory). If apply fails the proposal is reverted to pending. A rejected promotion is not suggested again.',
-  {
-    proposal_uid: z.string().describe('The proposal UID (from vault_list_project_proposals)'),
-    decision: z.enum(['accept', 'reject']).describe('accept = run the apply path; reject = mark rejected without applying'),
-    decided_by: z.string().optional().describe('Who decided (default: current source app)'),
-    decision_note: z.string().optional().describe('Free-text note on the decision'),
-  },
-  async (args) => {
-    try {
-      const result = vault.decideProjectProposal({
-        proposalUid: args.proposal_uid,
-        decision: args.decision,
-        decidedBy: args.decided_by,
-        decisionNote: args.decision_note,
-      });
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({
-            success: true,
-            applied: result.applied,
-            error: result.error ?? null,
-            proposal: briefProposal(result.proposal),
-          }, null, 2),
-        }],
-      };
-    } catch (error) {
-      return toolError(error);
-    }
-  },
-);
-
-// ============================================================================
-// Tool: vault_merge_project
-// ============================================================================
-server.tool(
-  'vault_merge_project',
-  'Merge sourceProject into targetProject. Rewrites memory_items.project, relocates Markdown files on disk, rewires relationships, and rewrites task/proposal references. Slug-matched on both sides — collapses casing variants like "Whisphry" into "whisphry". Destructive on the source project row.',
-  {
-    source_project: z.string().describe('Project to merge FROM (will be deleted)'),
-    target_project: z.string().describe('Project to merge INTO (will absorb everything)'),
-    relocate_files: z.boolean().optional().describe('Whether to physically relocate .md files (default: true)'),
-    decided_by: z.string().optional().describe('Who initiated the merge (logged)'),
-  },
-  async (args) => {
-    try {
-      const result = vault.mergeProject(args.source_project, args.target_project, {
-        relocateFiles: args.relocate_files,
-        decidedBy: args.decided_by,
-      });
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({
-            success: true,
-            source_project: result.sourceProject,
-            target_project: result.targetProject,
-            moved_item_count: result.movedItemUids.length,
-            files_relocated: result.filesRelocated,
-            files_missing: result.filesMissing,
-            rewritten_relationship_ids: result.rewrittenRelationshipIds,
-            removed_relationship_ids: result.removedRelationshipIds,
-            rewritten_task_uids: result.rewrittenTaskUids,
-            rewritten_proposal_uids: result.rewrittenProposalUids,
-            moved_loop_uids: result.movedLoopUids,
-            held_back_from_background_tasks: result.heldBack,
-            source_project_deleted: result.sourceProjectDeleted,
-          }, null, 2),
-        }],
-      };
-    } catch (error) {
-      return toolError(error);
-    }
-  },
-);
-
-// ============================================================================
 // Tool: vault_add_project_relationship
 // ============================================================================
 server.tool(
   'vault_add_project_relationship',
-  'Add a typed relationship between two projects (e.g. depends_on, related_to, parent_of). Slug-resolved on both sides. Idempotent on (source, target, link_type).',
+  'Add a typed relationship between two existing projects. Adding the same one again changes nothing.',
   {
     source_project: z.string().describe('Source project name'),
     target_project: z.string().describe('Target project name'),
     link_type: z.enum(PROJECT_LINK_TYPES).describe('Relationship type'),
     note: z.string().optional().describe('Free-text note describing the relationship'),
     confidence: z.number().optional().describe('Confidence score (0–1) for proposal provenance'),
-    created_by: z.string().optional().describe('Who created (default: current source app)'),
   },
   async (args) => {
     try {
@@ -1305,7 +1230,7 @@ server.tool(
         linkType: args.link_type,
         note: args.note,
         confidence: args.confidence,
-        createdBy: args.created_by,
+        createdBy: clientName(server),
       });
       return {
         content: [{
@@ -1336,7 +1261,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_list_pending_deletes',
-  'List memory items in the pending_delete tier of the lifecycle pipeline. These items are excluded from recall but not yet removed — review them and confirm with vault_confirm_delete to drop the DB row + .md file.',
+  'List memory items in the pending_delete tier of the lifecycle pipeline. Recall leaves them out, but they still exist. vault_confirm_delete asks the user whether to delete them for good.',
   {
     project: z.string().optional().describe('Filter by project'),
     limit: z.number().optional().describe('Max results (default: 50)'),
@@ -1363,36 +1288,7 @@ server.tool(
   },
 );
 
-// ============================================================================
-// Tool: vault_confirm_delete
-// ============================================================================
-server.tool(
-  'vault_confirm_delete',
-  'PERMANENTLY delete a memory item. Only succeeds if the item is in pending_delete or archived status. Removes the DB row and the .md file from disk. Use only with explicit user approval — there is no undo.',
-  {
-    item_uid: z.string().describe('UID of the memory item to permanently delete'),
-  },
-  async (args) => {
-    try {
-      const ok = vault.confirmMemoryDelete(args.item_uid);
-      if (!ok) {
-        return {
-          content: [{ type: 'text' as const, text: `Cannot delete ${args.item_uid}: item not found or not in pending_delete/archived status.` }],
-          isError: true,
-        };
-      }
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({ success: true, item_uid: args.item_uid, message: `Permanently deleted: ${args.item_uid}` }, null, 2),
-        }],
-      };
-    } catch (error) {
-      return toolError(error);
-    }
-  },
-);
-
+registerConfirmedTools(server, vault, briefProposal);
 registerOpenLoopsV2McpTools(server, vault);
 registerGraphifyMcpTools(server, vault);
 
@@ -1472,15 +1368,17 @@ async function main() {
   logToStderr(`listening ${Math.round(performance.now())} ms after launch`);
 }
 
-// Its timers would otherwise keep the process alive after the client is gone.
-function stopTaskExecutor(reason: string): void {
+// Background work and an open question would otherwise keep the process alive
+// after the client is gone. The SDK doesn't notice by itself that it is.
+function shutDown(reason: string): void {
   logToStderr(reason);
   taskExecutor.stop();
+  void server.close();
 }
 
-process.stdin.once('end', () => stopTaskExecutor('client closed the connection'));
-process.once('SIGINT', () => stopTaskExecutor('received SIGINT'));
-process.once('SIGTERM', () => stopTaskExecutor('received SIGTERM'));
+process.stdin.once('end', () => shutDown('client closed the connection'));
+process.once('SIGINT', () => shutDown('received SIGINT'));
+process.once('SIGTERM', () => shutDown('received SIGTERM'));
 
 main().catch((error) => {
   console.error('Fatal MCP server error:', error);

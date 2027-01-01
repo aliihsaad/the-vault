@@ -64,6 +64,7 @@ import {
   type GraphifyArtifactUrlRequest,
 } from '../src/graphify-artifact-url.js';
 import { similarMemoryCandidates } from './similar-memories.js';
+import { userActions } from './user-actions.js';
 import { buildVaultCollabCommandContent } from './vault-collab-command.js';
 import {
   compareSkillReference,
@@ -103,6 +104,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // Initialize Vault
 const vault = new Vault();
+const asUser = userActions(vault);
 vault.initialize();
 vault.startAutomaticBackups((line) => console.log(`[vault] ${line}`));
 
@@ -2159,22 +2161,20 @@ app.whenReady().then(() => {
 
   // Dedicated open loops. In a project whose gate is active, core refuses new
   // tasks while one of them holds it.
-  ipcMain.handle('vault:createOpenLoop', (_, input) => runVaultOperation(() => vault.createOpenLoop(input)));
+  ipcMain.handle('vault:createOpenLoop', (_, input) => runVaultOperation(() => asUser.createOpenLoop(input)));
   ipcMain.handle('vault:getDedicatedOpenLoop', (_, loopUid) => runVaultOperation(() => vault.getDedicatedOpenLoop(loopUid)));
   ipcMain.handle('vault:listDedicatedOpenLoops', (_, input) => runVaultOperation(() => vault.listDedicatedOpenLoops(input)));
   ipcMain.handle('vault:countDedicatedOpenLoops', (_, input) => runVaultOperation(() => vault.countDedicatedOpenLoops(input)));
-  ipcMain.handle('vault:addLoopEvidence', (_, input) => runVaultOperation(() => vault.addLoopEvidence(input)));
-  ipcMain.handle('vault:evaluateProjectGate', (_, input) => runVaultOperation(() => vault.evaluateProjectGate(input)));
-  ipcMain.handle('vault:transitionProjectLifecycle', (_, input) => runVaultOperation(() => vault.transitionProjectLifecycle(input)));
-  ipcMain.handle('vault:requestLoopSnooze', (_, input) => runVaultOperation(() => vault.requestLoopSnooze(input)));
-  ipcMain.handle('vault:decideLoopSnooze', (_, input) => runVaultOperation(() => vault.decideLoopSnooze(input)));
-  ipcMain.handle('vault:resolveOpenLoop', (_, input) => runVaultOperation(() => vault.resolveOpenLoop(input)));
-  ipcMain.handle('vault:recoverOpenLoop', (_, input) => runVaultOperation(() => vault.recoverOpenLoop(input)));
-  // Whoever uses this app owns the vault, so the app decides as its owner.
-  ipcMain.handle('vault:classifyProject', (_, input) => runVaultOperation(
-    () => vault.classifyProject({ ...input, actor: vault.getOpenLoopInstallationDefaults().actor }),
-  ));
-  ipcMain.handle('vault:convertProjectType', (_, input) => runVaultOperation(() => vault.convertProjectType(input)));
+  ipcMain.handle('vault:addLoopEvidence', (_, input) => runVaultOperation(() => asUser.addLoopEvidence(input)));
+  ipcMain.handle('vault:evaluateProjectGate', (_, input) => runVaultOperation(() => asUser.evaluateProjectGate(input)));
+  ipcMain.handle('vault:transitionProjectLifecycle', (_, input) => runVaultOperation(() => asUser.transitionProjectLifecycle(input)));
+  ipcMain.handle('vault:requestLoopSnooze', (_, input) => runVaultOperation(() => asUser.requestLoopSnooze(input)));
+  ipcMain.handle('vault:decideLoopSnooze', (_, input) => runVaultOperation(() => asUser.decideLoopSnooze(input)));
+  ipcMain.handle('vault:resolveOpenLoop', (_, input) => runVaultOperation(() => asUser.resolveOpenLoop(input)));
+  ipcMain.handle('vault:recoverOpenLoop', (_, input) => runVaultOperation(() => asUser.recoverOpenLoop(input)));
+  ipcMain.handle('vault:listSnoozeRequests', () => runVaultOperation(() => vault.listSnoozeRequests()));
+  ipcMain.handle('vault:classifyProject', (_, input) => runVaultOperation(() => asUser.classifyProject(input)));
+  ipcMain.handle('vault:convertProjectType', (_, input) => runVaultOperation(() => asUser.convertProjectType(input)));
   ipcMain.handle('vault:inventoryLegacyLoopCandidates', (_, project) => runVaultOperation(() => vault.inventoryLegacyLoopCandidates(project)));
   ipcMain.handle('vault:getOpenLoopShadowTelemetry', (_, project) => runVaultOperation(() => vault.getOpenLoopShadowTelemetry(project)));
 
@@ -2401,41 +2401,17 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('vault:decideProjectProposal', (_, input) => {
-    try {
-      return { success: true, data: vault.decideProjectProposal(input) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:mergeProject', (_, sourceName, targetName, options) => {
-    try {
-      return { success: true, data: vault.mergeProject(sourceName, targetName, options) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:addProjectRelationship', (_, input) => {
-    try {
-      return { success: true, data: vault.addProjectRelationship(input) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:confirmMemoryDelete', (_, uid) => {
-    try {
-      return { success: true, data: vault.confirmMemoryDelete(uid) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
+  ipcMain.handle('vault:decideProjectProposal', (_, input) => runVaultOperation(() => asUser.decideProjectProposal(input)));
+  ipcMain.handle('vault:previewProjectMerge', (_, source, target) => runVaultOperation(() => asUser.previewProjectMerge(source, target)));
+  ipcMain.handle('vault:mergeProject', (_, input) => runVaultOperation(() => asUser.mergeProject(input)));
+  ipcMain.handle('vault:getProjectContents', (_, name) => runVaultOperation(() => vault.getProjectContents(name)));
+  ipcMain.handle('vault:removeEmptyProject', (_, name) => runVaultOperation(() => asUser.removeEmptyProject(name)));
+  ipcMain.handle('vault:addProjectRelationship', (_, input) => runVaultOperation(() => asUser.addProjectRelationship(input)));
+  ipcMain.handle('vault:deleteMemories', (_, itemUids) => runVaultOperation(() => asUser.deleteMemories(itemUids)));
 
   ipcMain.handle('vault:createTask', (_, input) => {
     try {
-      const task = vault.createTask(input);
+      const task = asUser.createTask(input);
       win?.webContents.send('vault:taskEvent', {
         type: 'task-created',
         taskUid: task.taskUid,

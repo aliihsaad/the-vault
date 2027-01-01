@@ -21,7 +21,7 @@ describe.sequential('v0.6.3 governance security regressions', () => {
     root = mkdtempSync(join(tmpdir(), 'vault-v063-security-'));
     vault = new Vault(root);
     vault.initialize();
-    actor = vault.getOpenLoopInstallationDefaults().actor;
+    actor = vault.userActor('desktop');
   });
 
   afterEach(() => {

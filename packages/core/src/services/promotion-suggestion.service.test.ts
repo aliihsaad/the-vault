@@ -136,7 +136,7 @@ describe('promotion suggestions', () => {
       vault.suggestPromotions();
       expect(waitingTitles()).toEqual([22, 21, 20, 19, 18, 17, 16, 15, 14, 13].map((uses) => `Used ${uses}`));
 
-      vault.decideProjectProposal({ proposalUid: waiting()[0].proposalUid, decision: 'reject' });
+      vault.decideProjectProposal({ proposalUid: waiting()[0].proposalUid, decision: 'reject', actor: vault.userActor('desktop') });
       vault.suggestPromotions();
       expect(waitingTitles()).toHaveLength(10);
       expect(waitingTitles()).toContain('Used 12');
@@ -145,7 +145,7 @@ describe('promotion suggestions', () => {
     it.each<[string, (uid: string) => void]>([
       ['promoted', (uid) => vault.promoteMemory(uid)],
       ['archived', (uid) => vault.archiveMemory(uid)],
-      ['deleted', (uid) => { vault.archiveMemory(uid); vault.confirmMemoryDelete(uid); }],
+      ['deleted', (uid) => { vault.archiveMemory(uid); vault.deleteMemories({ itemUids: [uid], actor: vault.userActor('desktop') }); }],
     ])('drops a suggestion at once when its memory is %s', (_name, change) => {
       const uid = saveUsed('Use Postgres', 10);
       vault.suggestPromotions();
@@ -154,7 +154,7 @@ describe('promotion suggestions', () => {
       change(uid);
 
       expect(waiting()).toEqual([]);
-      expect(() => vault.decideProjectProposal({ proposalUid, decision: 'accept' })).toThrow('superseded');
+      expect(() => vault.decideProjectProposal({ proposalUid, decision: 'accept', actor: vault.userActor('desktop') })).toThrow('superseded');
     });
 
     it('cannot be accepted for a memory that was archived since the list was shown', () => {
@@ -162,7 +162,7 @@ describe('promotion suggestions', () => {
       const [{ proposalUid }] = vault.suggestPromotions();
       vault.archiveMemory(uid);
 
-      expect(() => vault.decideProjectProposal({ proposalUid, decision: 'accept' })).toThrow('superseded');
+      expect(() => vault.decideProjectProposal({ proposalUid, decision: 'accept', actor: vault.userActor('desktop') })).toThrow('superseded');
       expect(read(uid)).toMatchObject({ status: 'archived', promoted: false });
     });
   });
@@ -172,7 +172,7 @@ describe('promotion suggestions', () => {
       const uid = saveUsed('Use Postgres', 10, { nextSteps: ['Migrate the old tables'] });
       const [{ proposalUid }] = vault.suggestPromotions();
 
-      expect(vault.decideProjectProposal({ proposalUid, decision: 'accept' })).toMatchObject({ applied: true });
+      expect(vault.decideProjectProposal({ proposalUid, decision: 'accept', actor: vault.userActor('desktop') })).toMatchObject({ applied: true });
 
       expect(read(uid)).toMatchObject({ promoted: true, status: 'active' });
       expect(vault.countOpenLoops({ project: 'Shop' }).total).toBe(1);
@@ -182,7 +182,7 @@ describe('promotion suggestions', () => {
       const uid = saveUsed('Use Postgres', 10);
       const [{ proposalUid }] = vault.suggestPromotions();
 
-      vault.decideProjectProposal({ proposalUid, decision: 'reject' });
+      vault.decideProjectProposal({ proposalUid, decision: 'reject', actor: vault.userActor('desktop') });
 
       expect(read(uid)).toMatchObject({ promoted: false, status: 'active' });
     });
@@ -192,7 +192,7 @@ describe('promotion suggestions', () => {
     it('does not return after a rejection', () => {
       saveUsed('Use Postgres', 10);
       const [{ proposalUid }] = vault.suggestPromotions();
-      vault.decideProjectProposal({ proposalUid, decision: 'reject' });
+      vault.decideProjectProposal({ proposalUid, decision: 'reject', actor: vault.userActor('desktop') });
 
       expect(vault.suggestPromotions()).toEqual([]);
     });
@@ -200,7 +200,7 @@ describe('promotion suggestions', () => {
     it('does not return after an accepted memory is demoted', () => {
       const uid = saveUsed('Use Postgres', 10);
       const [{ proposalUid }] = vault.suggestPromotions();
-      vault.decideProjectProposal({ proposalUid, decision: 'accept' });
+      vault.decideProjectProposal({ proposalUid, decision: 'accept', actor: vault.userActor('desktop') });
       vault.updateMemory(uid, { promoted: false });
 
       expect(vault.suggestPromotions()).toEqual([]);
@@ -231,6 +231,7 @@ describe('promotion suggestions', () => {
       const again = vault.createProjectProposal({
         project: 'Shop',
         payload: { type: 'promotion', itemUid: uid, title: 'Use Postgres', useCount: 11, referenceCount: 0 },
+        createdBy: 'system',
       });
 
       expect(again.proposalUid).toBe(first.proposalUid);

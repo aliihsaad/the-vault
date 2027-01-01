@@ -14,6 +14,8 @@ const WEEKLY_BACKUPS = 4;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A partial file this old was left behind by a process that was stopped. */
 const ABANDONED_AFTER_MS = 60 * 60 * 1000;
+const MERGE_BACKUPS = 5;
+const MERGE_BACKUP_NAME = /^before-merge-.*\.db$/;
 const BACKUP_NAME = /^vault-(\d{4}-\d{2}-\d{2})\.db$/;
 
 /**
@@ -48,6 +50,41 @@ export async function backupDatabaseIfDue(
     rmSync(join(folder, name), { force: true });
   }
   return target;
+}
+
+/**
+ * Copy the database right before projects are merged, to <vault>/backups/merges.
+ * The newest five are kept. Returns the path of the copy.
+ */
+export function backupBeforeMerge(vaultRoot: string): string {
+  const folder = join(vaultRoot, 'backups', 'merges');
+  mkdirSync(folder, { recursive: true });
+  const target = unusedMergeBackup(folder);
+  const partial = `${target}.partial`;
+
+  const source = openSqlite(getDatabasePath(vaultRoot));
+  try {
+    source.prepare('VACUUM INTO ?').run(partial);
+    verifyBackup(partial);
+    renameSync(partial, target);
+  } catch (error) {
+    rmSync(partial, { force: true });
+    throw error;
+  } finally {
+    source.close();
+  }
+
+  const older = readdirSync(folder).filter((name) => MERGE_BACKUP_NAME.test(name)).sort().slice(0, -MERGE_BACKUPS);
+  for (const name of older) rmSync(join(folder, name), { force: true });
+  return target;
+}
+
+/** Named after the moment, so that sorting by name sorts by age. */
+function unusedMergeBackup(folder: string): string {
+  for (let moment = Date.now(); ; moment += 1) {
+    const path = join(folder, `before-merge-${new Date(moment).toISOString().replace(/[:.]/g, '-')}.db`);
+    if (!existsSync(path)) return path;
+  }
 }
 
 /**

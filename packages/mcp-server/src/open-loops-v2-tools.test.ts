@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Vault } from '@the-vault/core';
 
@@ -36,32 +36,6 @@ describe('Open-Loops v2 MCP contract', () => {
     registerOpenLoopsV2McpTools(server, {} as Vault);
 
     expect(names).toEqual(DEDICATED_TOOL_NAMES);
-  });
-
-  it('derives governed actor identity from the trusted MCP server boundary', async () => {
-    const registrations = new Map<string, { schema: Record<string, unknown>; handler: (args: Record<string, unknown>) => Promise<unknown> }>();
-    const server = {
-      tool(name: string, _description: string, schema: Record<string, unknown>, handler: (args: Record<string, unknown>) => Promise<unknown>) {
-        registrations.set(name, { schema, handler });
-      },
-    } as unknown as McpServer;
-    const trustedActor = { actorUid: 'installation-owner', actorKind: 'installation' as const, roles: ['owner'] };
-    const vault = {
-      getOpenLoopInstallationDefaults: vi.fn(() => ({ actor: trustedActor })),
-      transitionProjectLifecycle: vi.fn(() => ({ eventUid: 'event-1' })),
-    } as unknown as Vault;
-
-    registerOpenLoopsV2McpTools(server, vault);
-    const transition = registrations.get('vault_transition_project_lifecycle')!;
-    expect(transition.schema).not.toHaveProperty('actor');
-    await transition.handler({
-      project: 'project-1',
-      next_state: 'shadow',
-      reason: 'Trusted-boundary fixture.',
-      expected_version: 1,
-      idempotency_key: 'trusted-boundary-fixture',
-    });
-    expect(vault.transitionProjectLifecycle).toHaveBeenCalledWith(expect.objectContaining({ actor: trustedActor }));
   });
 
   it('keeps public task admission ordinary, project-scoped, and identity-free', () => {

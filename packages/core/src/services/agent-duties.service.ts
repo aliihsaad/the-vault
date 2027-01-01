@@ -18,7 +18,8 @@ import { lifetimeUses, mapMemoryRow } from './memory-record.js';
 import { countReferences, MANY_REFERENCES } from './memory-references.js';
 import { openMemoryLoopUids } from './open-loop-reader.service.js';
 import { findProjectRow } from './project-lookup.service.js';
-import { createProjectProposal } from './proposal.service.js';
+import { isDiscarded } from './discarded.js';
+import { createProjectProposal, wasDescriptionRejected, isMergeSettledOrWaiting } from './proposal.service.js';
 import {
   scoreProjectSimilarity,
   type ProjectSimilarityDocument,
@@ -33,6 +34,7 @@ import {
 import { createTask, getRoutingTable as getProviderRoutingTable } from './task.service.js';
 import { now } from '../utils/datetime.js';
 import type {
+  ClusterSummaryInput,
   AgentDutyMaintenanceResult,
   AgentDutyScheduleResult,
   DuplicateDetectionResult,
@@ -207,7 +209,7 @@ export async function executeDuplicateDetection(
     .filter((item) =>
       item.itemUid !== sourceItemUid
       && item.project === source.project
-      && item.status !== 'archived',
+      && !isDiscarded(item),
     );
 
   if (!source.summary.trim() || candidates.length === 0) {
@@ -504,7 +506,7 @@ export function expandRecallWithRelated(
       }
 
       const relatedItem = getMemoryItemByUid(db, relatedUid);
-      if (!relatedItem || relatedItem.status === 'archived') {
+      if (!relatedItem || isDiscarded(relatedItem)) {
         continue;
       }
 
@@ -655,17 +657,10 @@ export function buildProjectBriefing(
   };
 }
 
-/** Archived or waiting for deletion: someone already set it aside. */
-function isDiscarded(item: MemoryItem): boolean {
-  return item.status === 'archived' || item.status === 'pending_delete';
-}
-
 export function requestClusterSummary(
   db: DB,
   logsPath: string,
-  itemUids: string[],
-  queryContext?: string,
-  project?: string,
+  { itemUids, queryContext, project, createdBy }: ClusterSummaryInput,
 ): VaultTask | null {
   const items = Array.from(new Set(itemUids))
     .map((itemUid) => getMemoryItemByUid(db, itemUid))
@@ -691,7 +686,7 @@ export function requestClusterSummary(
       query_context: queryContext,
       cluster_summary: true,
     },
-    createdBy: 'system',
+    createdBy,
   });
 }
 
@@ -704,7 +699,7 @@ export function getMemoryItemSnapshot(
 
 function shouldSkipPostSaveDuties(item: MemoryItem): boolean {
   return item.memoryType === 'artifact'
-    || item.status === 'archived'
+    || isDiscarded(item)
     || item.tags.includes('task-result');
 }
 
@@ -1043,7 +1038,7 @@ export async function executeProjectReview(
     .where(eq(memoryItems.project, canonicalName))
     .all()
     .map(mapMemoryRow);
-  const activeItems = projectItems.filter((item) => item.status !== 'archived');
+  const activeItems = projectItems.filter((item) => !isDiscarded(item));
   if (!force && activeItems.length < minItems) {
     return emptyReviewResult(canonicalName, 'below_item_threshold', reviewedAt);
   }
@@ -1052,7 +1047,8 @@ export async function executeProjectReview(
   let candidatesEvaluated = 0;
 
   // ---- Description proposal ----
-  if (!projectRow.description?.trim() && activeItems.length >= PROJECT_REVIEW_DESCRIPTION_MIN_ITEMS) {
+  const mayDescribe = force || !wasDescriptionRejected(db, canonicalName);
+  if (mayDescribe && !projectRow.description?.trim() && activeItems.length >= PROJECT_REVIEW_DESCRIPTION_MIN_ITEMS) {
     candidatesEvaluated += 1;
     const draft = await draftProjectDescription(canonicalName, activeItems);
     if (draft.description && !dryRun) {
@@ -1088,14 +1084,13 @@ export async function executeProjectReview(
   const mergeCandidates = findMergeCandidates(db, projectRow.id, canonicalName, mergeMaxItems);
   for (const candidate of mergeCandidates) {
     candidatesEvaluated += 1;
-    if (dryRun) continue;
+    if (dryRun || isMergeSettledOrWaiting(db, candidate.sourceProject, candidate.targetProject)) continue;
     const created = createProjectProposal(db, logsPath, {
       project: candidate.targetProject,
       payload: {
         type: 'merge',
         sourceProject: candidate.sourceProject,
         targetProject: candidate.targetProject,
-        relocateFiles: true,
       },
       rationale: candidate.rationale,
       confidence: candidate.confidence,
@@ -1164,7 +1159,7 @@ function findMergeCandidates(
 
   const activeItemsByProject = new Map<string, MemoryItem[]>();
   for (const item of db.select().from(memoryItems).all().map(mapMemoryRow)) {
-    if (item.status === 'archived') continue;
+    if (isDiscarded(item)) continue;
     const projectItems = activeItemsByProject.get(item.project) || [];
     projectItems.push(item);
     activeItemsByProject.set(item.project, projectItems);

@@ -25,7 +25,6 @@ import {
   Target,
   Trash2,
   Waypoints,
-  X,
 } from 'lucide-react';
 import {
   Area,
@@ -43,6 +42,7 @@ import {
 } from 'recharts';
 import { describeProjectType } from '../project-classification.js';
 import { ProjectClassifyModal } from './ProjectClassifyModal.js';
+import { ProjectDeleteModal } from './ProjectDeleteModal.js';
 import {
   NO_PROJECT_DESCRIPTION,
   buildActivitySeries,
@@ -104,8 +104,6 @@ export function ProjectsOperationsView({
   const [loading, setLoading] = useState(true);
   const [projectSearch, setProjectSearch] = useState('');
   const [deleteCandidate, setDeleteCandidate] = useState<ProjectCockpitRow | null>(null);
-  const [deletingProjectSlug, setDeletingProjectSlug] = useState<string | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [classifyCandidate, setClassifyCandidate] = useState<ProjectCockpitRow | null>(null);
 
   useEffect(() => {
@@ -138,32 +136,6 @@ export function ProjectsOperationsView({
       hydrate(),
       onStatusRefresh?.() ?? Promise.resolve(),
     ]);
-  }
-
-  async function confirmDeleteProject() {
-    if (!deleteCandidate) {
-      return;
-    }
-
-    setDeletingProjectSlug(deleteCandidate.slug);
-    setDeleteError(null);
-    try {
-      const response = await window.vaultAPI.mergeProject(deleteCandidate.slug, DELETE_PROJECT_TARGET_SLUG, {
-        decidedBy: 'desktop',
-        relocateFiles: true,
-      });
-      if (!response.success) {
-        setDeleteError(response.error ?? `Failed to delete ${deleteCandidate.name}`);
-        return;
-      }
-
-      setDeleteCandidate(null);
-      await refreshAll();
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : `Failed to delete ${deleteCandidate.name}`);
-    } finally {
-      setDeletingProjectSlug(null);
-    }
   }
 
   const rows = useMemo(
@@ -224,12 +196,8 @@ export function ProjectsOperationsView({
                   title="Unclassified"
                   description="From an older Vault. Agents can only save here once you choose a type."
                   rows={visibleGroups.unclassified}
-                  deletingProjectSlug={deletingProjectSlug}
                   onClassify={setClassifyCandidate}
-                  onDelete={(row) => {
-                    setDeleteError(null);
-                    setDeleteCandidate(row);
-                  }}
+                  onDelete={setDeleteCandidate}
                 />
               ) : null}
               <ProjectDirectoryGroup
@@ -238,11 +206,7 @@ export function ProjectsOperationsView({
                 title="Work projects"
                 description="Execution spaces for repositories, tasks, loops, and delivery."
                 rows={visibleGroups.workProjects}
-                deletingProjectSlug={deletingProjectSlug}
-                onDelete={(row) => {
-                  setDeleteError(null);
-                  setDeleteCandidate(row);
-                }}
+                onDelete={setDeleteCandidate}
               />
               <ProjectDirectoryGroup
                 kind="brain"
@@ -250,11 +214,7 @@ export function ProjectsOperationsView({
                 title="Brains"
                 description="Durable agent memory contexts; ordinary project work stays separate."
                 rows={visibleGroups.brains}
-                deletingProjectSlug={deletingProjectSlug}
-                onDelete={(row) => {
-                  setDeleteError(null);
-                  setDeleteCandidate(row);
-                }}
+                onDelete={setDeleteCandidate}
               />
             </div>
           )}
@@ -264,15 +224,12 @@ export function ProjectsOperationsView({
       {deleteCandidate ? (
         <ProjectDeleteModal
           project={deleteCandidate}
-          deleting={deletingProjectSlug === deleteCandidate.slug}
-          error={deleteError}
-          onCancel={() => {
-            if (!deletingProjectSlug) {
-              setDeleteCandidate(null);
-              setDeleteError(null);
-            }
+          projects={vaultStatus?.projects || []}
+          onClose={() => setDeleteCandidate(null)}
+          onDeleted={async () => {
+            setDeleteCandidate(null);
+            await refreshAll();
           }}
-          onConfirm={() => void confirmDeleteProject()}
         />
       ) : null}
 
@@ -1527,15 +1484,12 @@ function PanelHeader({ icon, title, subtitle }: { icon: ReactNode; title: string
   );
 }
 
-const DELETE_PROJECT_TARGET_SLUG = 'the-vault';
-
 function ProjectDirectoryGroup({
   kind,
   icon,
   title,
   description,
   rows,
-  deletingProjectSlug,
   onClassify,
   onDelete,
 }: {
@@ -1544,7 +1498,6 @@ function ProjectDirectoryGroup({
   title: string;
   description: string;
   rows: ProjectCockpitRow[];
-  deletingProjectSlug: string | null;
   onClassify?: (row: ProjectCockpitRow) => void;
   onDelete: (row: ProjectCockpitRow) => void;
 }) {
@@ -1576,7 +1529,6 @@ function ProjectDirectoryGroup({
               key={row.name}
               row={row}
               kind={kind}
-              deleting={deletingProjectSlug === row.slug}
               onClassify={onClassify ? () => onClassify(row) : undefined}
               onDelete={() => onDelete(row)}
             />
@@ -1590,18 +1542,14 @@ function ProjectDirectoryGroup({
 function ProjectOpsRow({
   row,
   kind,
-  deleting,
   onClassify,
   onDelete,
 }: {
   row: ProjectCockpitRow;
   kind: 'work' | 'brain' | 'unclassified';
-  deleting: boolean;
   onClassify?: () => void;
   onDelete: () => void;
 }) {
-  const isFallbackTarget = row.slug === DELETE_PROJECT_TARGET_SLUG;
-
   return (
     <div className={`ops-project-table-row ops-project-table-row-${kind}`} role="row">
       <div className="ops-project-name-cell" role="cell">
@@ -1624,81 +1572,12 @@ function ProjectOpsRow({
           type="button"
           className="header-button icon-only-button danger-button ops-project-delete-button"
           onClick={onDelete}
-          disabled={deleting || isFallbackTarget}
-          title={isFallbackTarget ? 'Cannot delete the fallback project' : `Delete ${row.name}`}
-          aria-label={isFallbackTarget ? 'Cannot delete the fallback project' : `Delete ${row.name}`}
+          title={`Delete ${row.name}`}
+          aria-label={`Delete ${row.name}`}
         >
           <Trash2 size={15} />
         </button>
       </span>
-    </div>
-  );
-}
-
-function ProjectDeleteModal({
-  project,
-  deleting,
-  error,
-  onCancel,
-  onConfirm,
-}: {
-  project: ProjectCockpitRow;
-  deleting: boolean;
-  error: string | null;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const titleId = `ops-project-delete-title-${project.slug}`;
-  const hasMemories = project.memoryCount > 0;
-
-  return (
-    <div className="ops-project-delete-modal-backdrop" onClick={onCancel}>
-      <section
-        className="ops-project-delete-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <header className="ops-project-delete-modal-header">
-          <div>
-            <span>Delete project</span>
-            <strong id={titleId}>{project.name}</strong>
-          </div>
-          <button
-            type="button"
-            className="header-button icon-only-button ops-project-delete-modal-close"
-            onClick={onCancel}
-            disabled={deleting}
-            aria-label="Close delete project dialog"
-          >
-            <X size={15} />
-          </button>
-        </header>
-
-        <div className="ops-project-delete-modal-body">
-          <div className="ops-project-delete-warning">
-            <AlertTriangle size={18} />
-            <p>Are you sure you want to delete {project.name}? This cannot be undone.</p>
-          </div>
-          {hasMemories ? (
-            <p>This project has {project.memoryCount} memories. Confirming will merge them into {DELETE_PROJECT_TARGET_SLUG} before removing the project.</p>
-          ) : (
-            <p>This empty project will be merged into {DELETE_PROJECT_TARGET_SLUG} and removed from the project list.</p>
-          )}
-          {error ? <div className="ops-project-delete-error">{error}</div> : null}
-        </div>
-
-        <footer className="ops-project-delete-modal-actions">
-          <button type="button" className="pill-button" onClick={onCancel} disabled={deleting}>
-            Cancel
-          </button>
-          <button type="button" className="danger-button" onClick={onConfirm} disabled={deleting}>
-            <Trash2 size={16} />
-            <span>{deleting ? 'Deleting...' : 'Delete project'}</span>
-          </button>
-        </footer>
-      </section>
     </div>
   );
 }

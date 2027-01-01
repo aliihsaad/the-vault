@@ -47,6 +47,7 @@ describe('TaskExecutor', () => {
 
   it('executes a claimed task and emits started/completed events', async () => {
     const task = createTask({
+      createdBy: 'test',
       taskUid: 'vt_success',
       title: 'Summarize notes',
       taskType: 'summarize',
@@ -120,6 +121,7 @@ describe('TaskExecutor', () => {
 
   it('tries the fallback model when the primary routed model fails', async () => {
     const task = createTask({
+      createdBy: 'test',
       taskUid: 'vt_fallback',
       title: 'Research adapters',
       taskType: 'research',
@@ -182,6 +184,7 @@ describe('TaskExecutor', () => {
 
   it('fails over from the primary provider to the fallback provider with its own routing table', async () => {
     const task = createTask({
+      createdBy: 'test',
       taskUid: 'vt_provider_failover',
       title: 'General delegated work',
       taskType: 'general',
@@ -286,6 +289,7 @@ describe('TaskExecutor', () => {
 
   it('keeps provider failure metadata absent when the primary provider succeeds', async () => {
     const task = createTask({
+      createdBy: 'test',
       taskUid: 'vt_primary_provider_success',
       title: 'Primary provider work',
       taskType: 'general',
@@ -343,6 +347,7 @@ describe('TaskExecutor', () => {
 
   it('annotates action-like text tasks so model output is not mistaken for applied Vault mutations', async () => {
     const task = createTask({
+      createdBy: 'test',
       taskUid: 'vt_organize_action',
       title: 'Merge duplicate SwiftFlow project',
       taskType: 'organize',
@@ -407,6 +412,7 @@ describe('TaskExecutor', () => {
 
   it('retries a failed task when retries remain and emits a retried event', async () => {
     const task = createTask({
+      createdBy: 'test',
       taskUid: 'vt_retry',
       title: 'System duty placeholder',
       taskType: 'analysis',
@@ -455,6 +461,7 @@ describe('TaskExecutor', () => {
 
   it('executes an image task, stores the generated asset, and completes the task', async () => {
     const task = createTask({
+      createdBy: 'test',
       taskUid: 'vt_image',
       title: 'Generate logo concept',
       taskType: 'image',
@@ -535,6 +542,7 @@ describe('TaskExecutor', () => {
 
   it('marks a task failed when retries are exhausted', async () => {
     const task = createTask({
+      createdBy: 'test',
       taskUid: 'vt_fail',
       title: 'Persistent upstream failure',
       taskType: 'analysis',

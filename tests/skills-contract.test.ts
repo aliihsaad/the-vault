@@ -35,21 +35,27 @@ const NOT_IN_SKILLS: Record<string, string> = {
   vault_list_dedicated_open_loops: 'vault_list_open_loops shows both kinds',
   vault_count_dedicated_open_loops: 'vault_count_open_loops counts both kinds',
   vault_evaluate_project_gate: 'Vault checks the gate itself when a task is created',
-  vault_transition_project_lifecycle: 'only the user turns a project gate on or off',
-  vault_convert_project_type: 'a rare repair that the user starts',
+  vault_transition_project_lifecycle: 'turning a project gate on or off is rare, and starts with the user',
+  vault_convert_project_type: 'a rare repair, and starts with the user',
   vault_inventory_legacy_loop_candidates: 'only needed before turning a gate on',
   vault_get_open_loop_shadow_telemetry: 'measures the gate, for whoever develops Vault',
 };
 
 let server: VaultServer;
+/** The same vault, from a client that can't show the user a question. */
+let mutedServer: VaultServer;
 let tools: Tool[];
 
 beforeAll(async () => {
   server = await startVaultServer();
+  mutedServer = await startVaultServer({ clientName: 'claude-desktop', canAsk: false, home: server.home });
   tools = (await server.client.listTools()).tools as Tool[];
 }, 30_000);
 
-afterAll(() => server.stop());
+afterAll(async () => {
+  await mutedServer.stop();
+  await server.stop();
+});
 
 /** Calls in prose, plus prompts written as { tool, args }. */
 function callsIn(name: string): ToolCall[] {
@@ -114,13 +120,25 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
   let count = 0;
 
   /** Make the call the section gives for this tool. */
-  async function follow(section: string, tool: string, values: Record<string, unknown> = {}, pick = 0) {
-    const call = findToolCalls(sectionOf(skill, section)).filter((found) => found.tool === tool)[pick];
+  async function follow(section: string, tool: string, values: Record<string, unknown> = {}, on = server) {
+    const call = findToolCalls(sectionOf(skill, section)).find((found) => found.tool === tool);
     if (!call) throw new Error(`"${section}" has no ${tool} call`);
     count += 1;
     const { args } = fillIn(call, { '<new unique text>': `${client}-${count}`, ...values });
-    return server.call(tool, args);
+    return on.call(tool, args);
   }
+
+  const save = (title: string, into = project, more: object = {}): Promise<{ item_uid: string }> => server.call('vault_save_memory', {
+    title, project: into, memory_type: 'session', subject: title, summary: title, ...more,
+  });
+
+  async function createProject(name: string) {
+    await follow('Projects', 'vault_create_project', {
+      '<project name>': name, '<what it is>': 'A shop.', '<absolute folder path>': join(server.home, name),
+    });
+  }
+
+  const projectNames = async (): Promise<string[]> => (await server.call('vault_list_projects')).projects.map(({ name }: { name: string }) => name);
 
   it('sets up its brain, and the briefing shows it', async () => {
     const { projects } = await follow('Client Brain Memory', 'vault_list_projects');
@@ -135,10 +153,8 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
   });
 
   it('creates a project', async () => {
-    await follow('Projects', 'vault_create_project', {
-      '<project name>': project, '<what it is>': 'A shop.', '<absolute folder path>': server.home,
-    });
-    expect(JSON.stringify(await server.call('vault_list_projects'))).toContain(project);
+    await createProject(project);
+    expect(await projectNames()).toContain(project);
   });
 
   it('gives an old project its type, so it can be saved to', async () => {
@@ -151,9 +167,7 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
     await follow('Projects', 'vault_classify_project', {
       '<project name>': oldProject, '<what it is>': 'An old shop.', '<absolute folder path>': server.home, '<version>': version,
     });
-    await server.call('vault_save_memory', {
-      title: 'Note', project: oldProject, memory_type: 'session', subject: 'note', summary: 'Works again.',
-    });
+    await save('Works again', oldProject);
   });
 
   it('saves a finished fix without opening a loop', async () => {
@@ -162,9 +176,7 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
   });
 
   it('snoozes and closes a memory loop', async () => {
-    const { item_uid } = await server.call('vault_save_memory', {
-      title: 'Next', project, memory_type: 'session', subject: 'next', summary: 'More to do.', next_steps: ['Do it'],
-    });
+    const { item_uid } = await save('Next', project, { next_steps: ['Do it'] });
     const values = { '<loop ID>': item_uid, '<future date>': '2090-01-01', '<what settled it>': 'Done.' };
 
     await follow('Closing Open Loops', 'vault_update_memory', values);
@@ -175,18 +187,88 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
   });
 
   it('opens, snoozes and closes a dedicated loop', async () => {
-    const { projects } = await server.call('vault_list_projects');
-    const { project_uid } = projects.find((known: { name: string }) => known.name === project);
-    const { loop } = await follow('Dedicated Loops', 'vault_create_open_loop', { '<project_uid>': project_uid });
+    const { loop } = await openDedicatedLoop();
     const values = { '<loop ID>': loop.loopUid, '<future date>': '2090-01-01' };
     const version = async () => (await follow('Dedicated Loops', 'vault_get_open_loop', values)).item.version;
 
-    const { request } = await follow('Dedicated Loops', 'vault_request_loop_snooze', { ...values, '<version>': await version() });
-    await follow('Dedicated Loops', 'vault_decide_loop_snooze', { ...values, '<request ID>': request.requestUid, '<version>': await version() });
+    server.answer('Yes, snooze it');
+    await follow('Dedicated Loops', 'vault_request_loop_snooze', { ...values, '<version>': await version() });
     expect(await server.call('vault_count_open_loops', { project })).toMatchObject({ total: 0, snoozed: 1 });
 
     await follow('Dedicated Loops', 'vault_add_loop_evidence', { ...values, '<version>': await version() });
     await follow('Dedicated Loops', 'vault_resolve_open_loop', { ...values, '<version>': await version() });
     expect(await server.call('vault_count_open_loops', { project })).toMatchObject({ total: 0, snoozed: 0 });
   });
+
+  it('asks again about a snooze that is still waiting', async () => {
+    const { loop } = await openDedicatedLoop();
+    const values = { '<loop ID>': loop.loopUid, '<future date>': '2090-01-01', '<version>': loop.version };
+
+    const waiting = await follow('Dedicated Loops', 'vault_request_loop_snooze', values, mutedServer);
+    expect(waiting).toMatchObject({ success: false, waiting_for_user: true });
+    expect(await server.call('vault_count_open_loops', { project })).toMatchObject({ total: 1, snoozed: 0 });
+
+    server.answer('Yes, snooze it');
+    await follow('Dedicated Loops', 'vault_decide_loop_snooze', { ...values, '<request ID>': waiting.request_uid });
+    expect(await server.call('vault_count_open_loops', { project })).toMatchObject({ total: 0, snoozed: 1 });
+  });
+
+  it('deletes a memory for good once the user says yes', async () => {
+    const values = { '<memory ID>': (await save('Outdated')).item_uid };
+    await follow('Deleting for Good', 'vault_update_memory', values);
+    server.answer('No, keep it');
+    expect(await follow('Deleting for Good', 'vault_confirm_delete', values)).toMatchObject({ success: false });
+    expect(await queuedForDeletion()).toContain(values['<memory ID>']);
+
+    server.answer('Yes, delete it');
+    expect(await follow('Deleting for Good', 'vault_confirm_delete', values)).toMatchObject({ success: true });
+    expect(await queuedForDeletion()).not.toContain(values['<memory ID>']);
+  });
+
+  it('leaves a delete to the desktop app when the client can\'t ask', async () => {
+    const values = { '<memory ID>': (await save('Outdated too')).item_uid };
+    await follow('Deleting for Good', 'vault_update_memory', values, mutedServer);
+    expect(await follow('Deleting for Good', 'vault_confirm_delete', values, mutedServer))
+      .toMatchObject({ success: false, waiting_for_user: true });
+    expect(await queuedForDeletion()).toContain(values['<memory ID>']);
+  });
+
+  it('merges two projects once the user says yes', async () => {
+    const copy = `Copy of ${project}`;
+    await createProject(copy);
+    const { item_uid } = await save('In the copy', copy);
+
+    server.answer('Yes, merge them');
+    await follow('Merging Projects', 'vault_merge_project', { '<project to remove>': copy, '<project to keep>': project });
+    expect(await projectNames()).not.toContain(copy);
+    expect(await server.call('vault_get_memory_detail', { item_uid })).toMatchObject({ project });
+  });
+
+  it('turns a merge into a suggestion when the client can\'t ask, and lets the user answer it', async () => {
+    const copy = `Second copy of ${project}`;
+    await createProject(copy);
+    const waiting = await follow(
+      'Merging Projects', 'vault_merge_project', { '<project to remove>': copy, '<project to keep>': project }, mutedServer,
+    );
+    expect(waiting).toMatchObject({ success: false, waiting_for_user: true });
+    expect(await projectNames()).toContain(copy);
+
+    const { proposals } = await follow('Suggestions', 'vault_list_project_proposals');
+    expect(proposals).toMatchObject([{ proposal_uid: waiting.proposal_uid }]);
+    const values = { '<proposal ID>': waiting.proposal_uid };
+    server.answer('Accept it');
+    expect(await follow('Suggestions', 'vault_decide_project_proposal', values)).toMatchObject({ success: true, applied: true });
+    expect(await projectNames()).not.toContain(copy);
+  });
+
+  async function queuedForDeletion(): Promise<string[]> {
+    const { items } = await follow('Deleting for Good', 'vault_list_pending_deletes');
+    return items.map(({ item_uid }: { item_uid: string }) => item_uid);
+  }
+
+  async function openDedicatedLoop() {
+    const { projects } = await server.call('vault_list_projects');
+    const { project_uid } = projects.find((known: { name: string }) => known.name === project);
+    return follow('Dedicated Loops', 'vault_create_open_loop', { '<project_uid>': project_uid });
+  }
 });

@@ -100,6 +100,7 @@ export function OverviewCockpitView({
         recallLogsResponse,
         settingsResponse,
         proposalsResponse,
+        snoozesResponse,
         pendingDeleteResponse,
         momentumResponse,
         openLoopsResponse,
@@ -111,6 +112,7 @@ export function OverviewCockpitView({
         window.vaultAPI.getRecentLogs(RECALL_ANALYTICS_LOG_LIMIT, { actionType: 'recall', dateFrom: getRecallAnalyticsDateFrom() }),
         window.vaultAPI.getAllSettings(),
         window.vaultAPI.listProjectProposals({ status: 'pending' }),
+        window.vaultAPI.listSnoozeRequests(),
         window.vaultAPI.findMemory(buildPendingDeleteReviewQuery()),
         window.vaultAPI.getProjectsMomentum(),
         window.vaultAPI.getOpenLoops(),
@@ -122,7 +124,7 @@ export function OverviewCockpitView({
       if (logsResponse.success) setLogs(logsResponse.data || []);
       if (recallLogsResponse.success) setRecallLogs(recallLogsResponse.data || []);
       if (settingsResponse.success) setSettings(settingsResponse.data || null);
-      if (proposalsResponse.success) setPendingProposalCount(proposalsResponse.data?.length || 0);
+      if (proposalsResponse.success) setPendingProposalCount((proposalsResponse.data?.length ?? 0) + (snoozesResponse.data?.length ?? 0));
       if (pendingDeleteResponse.success) setPendingDeleteCount(pendingDeleteResponse.data?.length || 0);
       if (momentumResponse.success) setMomentum(momentumResponse.data || []);
       if (openLoopsResponse.success) setOpenLoops(openLoopsResponse.data || []);

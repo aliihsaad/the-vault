@@ -10,11 +10,13 @@ import { generateGateEventUid } from '../utils/uid.js';
 import { now } from '../utils/datetime.js';
 import { getProject } from './project.service.js';
 import { getAuthorizationPolicy } from './open-loop-policy.service.js';
+import { requireUser } from './actor.service.js';
 import { assertAuthorized, authorizeProjectAction } from './authorization.service.js';
 import { recordInlineAuthorizationGrant } from './approval.service.js';
 import { OpenLoopServiceError } from './open-loop-errors.js';
 import type {
   EvaluateProjectGateInput,
+  GateBypassPreview,
   Project,
   ProjectGateResult,
 } from '../types/index.js';
@@ -36,6 +38,9 @@ export function evaluateProjectGate(
   input: EvaluateProjectGateInput,
 ): ProjectGateResult {
   const validated = EvaluateProjectGateInputSchema.parse(input);
+  // Before a repeated request is answered from the record: the gate may have
+  // been off, or the user may have said yes to someone else, at the time.
+  requireUserForBypass(db, validated);
   const replay = getGateReplay(db, validated);
   if (replay) return { ...replay, idempotentReplay: true };
   return db.transaction((tx) => {
@@ -84,6 +89,33 @@ export function evaluateProjectGate(
   });
 }
 
+/** Shows what an urgent safety bypass would skip, for asking the user. */
+export function previewGateBypass(db: DB, projectUid: string): GateBypassPreview {
+  const project = requireProject(db, projectUid);
+  const blockers = listBlockers(db, projectUid);
+  return {
+    needed: project.lifecycleState === 'gate_active' && blockers.length > 0,
+    project: project.name,
+    blockers,
+  };
+}
+
+function requireUserForBypass(db: DB, input: EvaluateProjectGateInput): void {
+  if (input.workIntent !== 'urgent_safety') return;
+  const { needed, project } = previewGateBypass(db, input.projectUid);
+  if (needed) requireUser(input.actor, `bypass the gate of ${project}`);
+}
+
+function listBlockers(db: DB, projectUid: string): GateBypassPreview['blockers'] {
+  return db.select({ loopUid: openLoops.loopUid, title: openLoops.title })
+    .from(openLoops)
+    .where(and(
+      eq(openLoops.projectUid, projectUid),
+      ne(openLoops.state, 'resolved'),
+      ne(openLoops.state, 'snoozed'),
+    )).all();
+}
+
 export function evaluateProjectGateSnapshot(
   db: DB,
   input: EvaluateProjectGateInput,
@@ -118,13 +150,7 @@ export function evaluateProjectGateSnapshot(
     );
   }
 
-  const blockers = db.select({ loopUid: openLoops.loopUid })
-    .from(openLoops)
-    .where(and(
-      eq(openLoops.projectUid, project.projectUid!),
-      ne(openLoops.state, 'resolved'),
-      ne(openLoops.state, 'snoozed'),
-    )).all().map((row) => row.loopUid);
+  const blockers = listBlockers(db, project.projectUid!).map(({ loopUid }) => loopUid);
   const allowedIntents: WorkIntent[] = blockers.length > 0
     ? ['close_loop', 'gather_evidence', 'request_decision', 'request_snooze', 'urgent_safety', 'memory_maintenance']
     : [...WORK_INTENTS];

@@ -353,7 +353,9 @@ export function isActorEligible(
 ): boolean {
   if (policy.mode === 'owner') {
     const ownerActorUid = projectOwnerActorUid || policy.ownerActorUid;
-    return Boolean(ownerActorUid && actor.actorUid === ownerActorUid);
+    if (!ownerActorUid) return false;
+    return actor.actorUid === ownerActorUid
+      || (actor.actorKind === 'agent' && actor.onBehalfOf === ownerActorUid);
   }
   if (policy.mode === 'role' || policy.mode === 'quorum') {
     return actor.roles.some((role) => policy.allowedRoles.includes(role));

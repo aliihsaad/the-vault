@@ -1286,7 +1286,6 @@ describe('task delegation system', () => {
       type: 'merge',
       sourceProject: 'Talabie AI Waiter',
       targetProject: 'Dining Concierge Console',
-      relocateFiles: true,
     });
     expect(proposal?.confidence).toBeGreaterThanOrEqual(80);
     expect(proposal?.rationale).toMatch(/memory-topic overlap|shared file evidence/);
@@ -1328,11 +1327,12 @@ describe('task delegation system', () => {
     expect(briefing.recentHandoffs.map((item) => item.itemUid)).toContain(first.item.itemUid);
     expect(briefing.recentSummaries.map((item) => item.itemUid)).toContain(second.item.itemUid);
 
-    const task = vault.requestClusterSummary(
-      [first.item.itemUid, second.item.itemUid],
-      'Focus on the current project state',
-      'Vault',
-    );
+    const task = vault.requestClusterSummary({
+      itemUids: [first.item.itemUid, second.item.itemUid],
+      queryContext: 'Focus on the current project state',
+      project: 'Vault',
+      createdBy: 'test',
+    });
     expect(task).not.toBeNull();
     expect(task?.taskType).toBe('summarize');
     expect(task?.project).toBe('Vault');

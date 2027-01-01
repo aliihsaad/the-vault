@@ -644,6 +644,11 @@ function createOpenLoopsTriggers(raw: Database.Database): void {
     -- Up to v0.7 these also refused next steps that were already closed.
     DROP TRIGGER IF EXISTS trg_memory_items_brain_next_steps_update;
     DROP TRIGGER IF EXISTS trg_projects_brain_zero_next_steps;
+    -- And these kept a project with any history from being merged or removed.
+    DROP TRIGGER IF EXISTS trg_project_events_append_only_update;
+    DROP TRIGGER IF EXISTS trg_project_events_append_only_delete;
+    DROP TRIGGER IF EXISTS trg_gate_events_append_only_update;
+    DROP TRIGGER IF EXISTS trg_gate_events_append_only_delete;
 
     CREATE TRIGGER IF NOT EXISTS trg_open_loops_work_project_insert
     BEFORE INSERT ON open_loops
@@ -773,26 +778,34 @@ function createOpenLoopsTriggers(raw: Database.Database): void {
       SELECT RAISE(ABORT, 'APPROVAL_RECORDS_APPEND_ONLY');
     END;
 
-    CREATE TRIGGER IF NOT EXISTS trg_project_events_append_only_update
-    BEFORE UPDATE ON project_events
+    -- History can't be rewritten. Only its project may change, when that one is merged,
+    -- and it can go only when its project is gone.
+    CREATE TRIGGER IF NOT EXISTS trg_project_events_append_only
+    BEFORE UPDATE OF id, event_uid, idempotency_key, event_type, actor_uid, actor_kind,
+      authorization_policy_uid, authorization_policy_version, payload_json, result_json, created_at
+    ON project_events
     BEGIN
       SELECT RAISE(ABORT, 'PROJECT_EVENTS_APPEND_ONLY');
     END;
 
-    CREATE TRIGGER IF NOT EXISTS trg_project_events_append_only_delete
+    CREATE TRIGGER IF NOT EXISTS trg_project_events_kept_with_project
     BEFORE DELETE ON project_events
+    WHEN EXISTS (SELECT 1 FROM projects WHERE project_uid = OLD.project_uid)
     BEGIN
       SELECT RAISE(ABORT, 'PROJECT_EVENTS_APPEND_ONLY');
     END;
 
-    CREATE TRIGGER IF NOT EXISTS trg_gate_events_append_only_update
-    BEFORE UPDATE ON gate_events
+    CREATE TRIGGER IF NOT EXISTS trg_gate_events_append_only
+    BEFORE UPDATE OF id, event_uid, related_loop_uid, idempotency_key, work_intent, actor_uid, actor_kind,
+      decision, reason_code, blocker_uids_json, result_json, created_at
+    ON gate_events
     BEGIN
       SELECT RAISE(ABORT, 'GATE_EVENTS_APPEND_ONLY');
     END;
 
-    CREATE TRIGGER IF NOT EXISTS trg_gate_events_append_only_delete
+    CREATE TRIGGER IF NOT EXISTS trg_gate_events_kept_with_project
     BEFORE DELETE ON gate_events
+    WHEN EXISTS (SELECT 1 FROM projects WHERE project_uid = OLD.project_uid)
     BEGIN
       SELECT RAISE(ABORT, 'GATE_EVENTS_APPEND_ONLY');
     END;

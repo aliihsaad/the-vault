@@ -52,6 +52,21 @@ describe('the refusal', () => {
     expect(text).toMatch(/Valid fields: .*`item_uid`.*`next_steps`/);
   });
 
+  it.each([
+    ['vault_confirm_delete', 'item_uid', 'Pass `item_uids`'],
+    ['vault_merge_project', 'relocate_files', 'always move'],
+    ['vault_merge_project', 'decided_by', 'Vault records who did it'],
+    ['vault_decide_project_proposal', 'decision', 'Vault asks the user itself now'],
+    ['vault_decide_project_proposal', 'decided_by', 'Vault records who did it'],
+    ['vault_decide_loop_snooze', 'decision', 'Vault asks the user itself now'],
+    ['vault_add_project_relationship', 'created_by', 'Vault records who did it'],
+    ['vault_graphify_build_project_graph', 'graphify_command', 'desktop app'],
+  ])('tells an old skill what became of %s %s', async (tool, field, hint) => {
+    const text = await server.refusal(tool, { [field]: 'x' });
+    expect(text).toContain(`\`${field}\` is gone.`);
+    expect(text).toContain(hint);
+  });
+
   it('covers fields inside lists and objects', async () => {
     expect(await server.refusal('vault_resolve_loop_batch', {
       items: [{ item_uid: 'vm_x', outcome: 'fixed', resolutionNote: 'Done' }],

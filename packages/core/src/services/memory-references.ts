@@ -13,18 +13,22 @@ type DB = BetterSQLite3Database<typeof schema>;
 /** From this many references on, a memory counts as one that others rely on. */
 export const MANY_REFERENCES = 3;
 
-interface Reference {
+export interface Reference {
   source: string;
   target: string;
 }
 
 /** Every reference, however it was made. */
 export function countReferences(db: DB): Map<string, number> {
+  return countSources(listReferences(db));
+}
+
+export function listReferences(db: DB): Reference[] {
   const links = db
     .select({ source: memoryLinks.sourceItemId, target: memoryLinks.targetItemId })
     .from(memoryLinks)
     .all();
-  return countSources([...listRelated(db), ...links]);
+  return [...listRelated(db), ...links];
 }
 
 /** Only references an author made, not the ones duplicate detection adds between look-alikes. */

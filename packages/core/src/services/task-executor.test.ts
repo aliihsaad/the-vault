@@ -31,7 +31,7 @@ describe('background task runner', () => {
   });
 
   function queueTask(title = 'Summarize'): VaultTask {
-    return vault.createTask({ title, taskType: 'summarize', project: 'Runner', prompt: 'Summarize this.' });
+    return vault.createTask({ createdBy: 'test', title, taskType: 'summarize', project: 'Runner', prompt: 'Summarize this.' });
   }
 
   function createExecutor(options: Partial<TaskExecutorOptions> = {}, reply: () => string | Promise<string> = () => 'done'): TaskExecutor {
@@ -72,7 +72,7 @@ describe('background task runner', () => {
   it('leaves the tasks of held-back projects waiting, whatever the case of the name', async () => {
     vault.createProject({ name: 'Client Work', projectType: 'work_project', description: 'Private', canonicalRoot: root });
     vault.setSetting('background_tasks_held_projects', ['client work']);
-    const held = vault.createTask({ title: 'Held', taskType: 'summarize', project: 'Client Work', prompt: 'Private text.', priority: 'urgent' });
+    const held = vault.createTask({ createdBy: 'test', title: 'Held', taskType: 'summarize', project: 'Client Work', prompt: 'Private text.', priority: 'urgent' });
     const other = queueTask();
     createExecutor().start();
 
@@ -136,6 +136,7 @@ describe('background task runner', () => {
 
   it('works through the other tasks while one keeps failing, and tries that one again later', async () => {
     const bad = vault.createTask({
+      createdBy: 'test',
       title: 'Bad', taskType: 'summarize', project: 'Runner', prompt: 'BAD', priority: 'urgent', maxRetries: 10,
     });
     const others = [queueTask('One'), queueTask('Two'), queueTask('Three')];
@@ -255,8 +256,8 @@ describe('background task runner', () => {
     it('are recognised in any case, with accents and umlauts too', async () => {
       vault.createProject({ name: 'Büro Équipe Straße', projectType: 'work_project', description: 'Private', canonicalRoot: root });
       const secret = saveNote('Büro Équipe Straße', 'Payroll', 'SECRETMARK numbers.');
-      const held = vault.createTask({ title: 'Held', taskType: 'summarize', project: 'Büro Équipe Straße', prompt: 'SECRETMARK' });
-      const naming = vault.createTask({ title: 'Check', taskType: 'summarize', project: 'Runner', prompt: `Summarize ${secret}.` });
+      const held = vault.createTask({ createdBy: 'test', title: 'Held', taskType: 'summarize', project: 'Büro Équipe Straße', prompt: 'SECRETMARK' });
+      const naming = vault.createTask({ createdBy: 'test', title: 'Check', taskType: 'summarize', project: 'Runner', prompt: `Summarize ${secret}.` });
       const allowed = queueTask();
       // The second name spells its accents as separate characters, as macOS does.
       vault.setSetting('background_tasks_held_projects', ['BÜRO ÉQUIPE STRASSE'.normalize('NFD')]);
@@ -272,7 +273,7 @@ describe('background task runner', () => {
     it('are recognised when a task writes the UID in another case', async () => {
       const secret = saveNote('Private', 'Payroll', 'SECRETMARK numbers.');
       vault.setSetting('background_tasks_held_projects', ['Private']);
-      const naming = vault.createTask({ title: 'Check', taskType: 'summarize', project: 'Runner', prompt: `Summarize ${secret.toLowerCase()}.` });
+      const naming = vault.createTask({ createdBy: 'test', title: 'Check', taskType: 'summarize', project: 'Runner', prompt: `Summarize ${secret.toLowerCase()}.` });
       const allowed = queueTask();
       startRecording();
 
@@ -286,8 +287,8 @@ describe('background task runner', () => {
       const open = saveNote('Runner', 'Public note', 'Nothing special.');
       const secret = saveNote('Private', 'Payroll', 'SECRETMARK numbers.');
       vault.setSetting('background_tasks_held_projects', ['private']);
-      const mixed = vault.requestClusterSummary([open, secret])!;
-      const allowed = vault.requestClusterSummary([open])!;
+      const mixed = vault.requestClusterSummary({ itemUids: [open, secret], createdBy: 'test' })!;
+      const allowed = vault.requestClusterSummary({ itemUids: [open], createdBy: 'test' })!;
       startRecording();
 
       await vi.waitFor(() => expect(vault.getTask(allowed.taskUid)?.status).toBe('completed'));
@@ -300,7 +301,7 @@ describe('background task runner', () => {
     it('keeps a task waiting whose prompt names one of their memories', async () => {
       const secret = saveNote('Private', 'Payroll', 'SECRETMARK numbers.');
       vault.setSetting('background_tasks_held_projects', ['Private']);
-      const naming = vault.createTask({ title: 'Check', taskType: 'summarize', project: 'Runner', prompt: `Summarize ${secret}.` });
+      const naming = vault.createTask({ createdBy: 'test', title: 'Check', taskType: 'summarize', project: 'Runner', prompt: `Summarize ${secret}.` });
       const allowed = queueTask();
       startRecording();
 
@@ -313,14 +314,14 @@ describe('background task runner', () => {
     it('leaves their memories out of the context of other tasks that link to them', async () => {
       const secret = saveNote('Private', 'Payroll', 'SECRETMARK numbers.');
       saveNote('Runner', 'Rocket schedule', 'LINKMARK rocket schedule.', [secret]);
-      const before = vault.createTask({ title: 'Rocket schedule', taskType: 'summarize', project: 'Runner', prompt: 'Explain the rocket schedule.' });
+      const before = vault.createTask({ createdBy: 'test', title: 'Rocket schedule', taskType: 'summarize', project: 'Runner', prompt: 'Explain the rocket schedule.' });
       startRecording();
       await vi.waitFor(() => expect(vault.getTask(before.taskUid)?.status).toBe('completed'));
       expect(prompts).toContain('SECRETMARK');
 
       vault.setSetting('background_tasks_held_projects', ['Private']);
       prompts = '';
-      const after = vault.createTask({ title: 'Rocket schedule', taskType: 'summarize', project: 'Runner', prompt: 'Explain the rocket schedule.' });
+      const after = vault.createTask({ createdBy: 'test', title: 'Rocket schedule', taskType: 'summarize', project: 'Runner', prompt: 'Explain the rocket schedule.' });
       await vi.waitFor(() => expect(vault.getTask(after.taskUid)?.status).toBe('completed'));
       expect(prompts).toContain('LINKMARK');
       expect(prompts).not.toContain('SECRETMARK');
@@ -328,12 +329,12 @@ describe('background task runner', () => {
 
     it('stay held back when merged into another project', async () => {
       vault.setSetting('background_tasks_held_projects', ['private']);
-      const held = vault.createTask({ title: 'Held', taskType: 'summarize', project: 'Private', prompt: 'SECRETMARK numbers.' });
-      const merged = vault.mergeProject('Private', 'Runner', { relocateFiles: false });
+      const held = vault.createTask({ createdBy: 'test', title: 'Held', taskType: 'summarize', project: 'Private', prompt: 'SECRETMARK numbers.' });
+      const merged = vault.mergeProject({ sourceProject: 'Private', targetProject: 'Runner', actor: vault.userActor('desktop') });
       startRecording();
       await wait(80);
 
-      expect(merged.heldBack).toBe(true);
+      expect(merged.becomesHeldBack).toBe(true);
       expect(vault.getSetting('background_tasks_held_projects')).toEqual(['private', 'Runner']);
       expect(vault.getTask(held.taskUid)).toMatchObject({ status: 'pending', project: 'Runner' });
       expect(prompts).toBe('');
@@ -342,7 +343,7 @@ describe('background task runner', () => {
     it('do not hold back anything else when other projects are merged', () => {
       vault.setSetting('background_tasks_held_projects', ['Private']);
       vault.createProject({ name: 'Third', projectType: 'work_project', description: 'Third', canonicalRoot: root });
-      expect(vault.mergeProject('Third', 'Runner', { relocateFiles: false }).heldBack).toBe(false);
+      expect(vault.mergeProject({ sourceProject: 'Third', targetProject: 'Runner', actor: vault.userActor('desktop') }).becomesHeldBack).toBe(false);
       expect(vault.getSetting('background_tasks_held_projects')).toEqual(['Private']);
     });
   });
@@ -353,6 +354,7 @@ describe('background task runner', () => {
       summary: 'Steps for a release.', tags: ['release', 'checklist', 'steps'], keywords: ['release', 'checklist', 'steps'], sourceApp: 'codex',
     }).item;
     const task = vault.createTask({
+      createdBy: 'test',
       title: 'Organize: Release checklist', taskType: 'organize', project: 'Runner',
       prompt: 'Suggest tags for the release checklist.', context: { dutyType: 'post_save_organize' },
     });

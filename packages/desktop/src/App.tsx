@@ -154,7 +154,7 @@ const TAB_META: Record<AppTab, { title: string; description: string }> = {
   },
   reviews: {
     title: 'Reviews',
-    description: 'Decide project proposals, suggested promotions, and pending deletes queued by Vault duties.',
+    description: 'Answer suggestions and snooze requests, and decide which memories are deleted for good.',
   },
 };
 

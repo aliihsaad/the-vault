@@ -169,7 +169,6 @@ export function registerGraphifyMcpTools(
       project: z.string().describe('Project name'),
       build_id: z.string().optional().describe('Optional deterministic build id for tests or manual correlation'),
       build_mode: z.enum(['fast', 'full', 'semantic']).optional().describe('Graphify build mode (default: project setting)'),
-      graphify_command: z.string().optional().describe('Optional graphify executable path or command'),
     },
     async (args) => {
       const projectForActivity = readOptionalString(args.project);
@@ -179,7 +178,6 @@ export function registerGraphifyMcpTools(
         commandRunner: buildRunner,
         buildId: readOptionalString(args.build_id),
         buildMode: readOptionalBuildMode(args.build_mode),
-        graphifyCommand: readOptionalString(args.graphify_command),
       });
       return {
         success: build.status === 'fresh',
