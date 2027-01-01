@@ -30,7 +30,8 @@ import {
   markMemoryPendingDelete,
   markMemoryStale,
   updateMemory,
-} from './retrieve.service.js';
+} from './memory-update.service.js';
+import { writeMemories } from './memory-write.service.js';
 import { createTask, getRoutingTable as getProviderRoutingTable } from './task.service.js';
 import { now } from '../utils/datetime.js';
 import type {
@@ -252,21 +253,15 @@ export async function executeDuplicateDetection(
       linkedItemUids.push(candidate.itemUid);
     }
 
-    const candidateRelated = new Set(candidate.relatedItemIds);
-    if (!candidateRelated.has(source.itemUid)) {
-      candidateRelated.add(source.itemUid);
-      updateMemory(db, getVaultRootFromPath(source.vaultPath), logsPath, candidate.itemUid, {
-        relatedItemIds: Array.from(candidateRelated),
-      });
+    if (!candidate.relatedItemIds.includes(source.itemUid)) {
+      relateTo(db, logsPath, candidate.itemUid, [source.itemUid]);
     }
 
     ensureMemoryLink(db, source.itemUid, candidate.itemUid, 'related');
   }
 
   if (linkedItemUids.length > 0) {
-    updateMemory(db, getVaultRootFromPath(source.vaultPath), logsPath, source.itemUid, {
-      relatedItemIds: Array.from(sourceRelated),
-    });
+    relateTo(db, logsPath, source.itemUid, linkedItemUids);
 
     logActivity(db, logsPath, {
       sourceClient: 'system',
@@ -290,7 +285,6 @@ export async function executeDuplicateDetection(
 
 export function mergeMemoryItems(
   db: DB,
-  vaultRoot: string,
   logsPath: string,
   keepUid: string,
   mergeUid: string,
@@ -298,7 +292,15 @@ export function mergeMemoryItems(
   if (keepUid === mergeUid) {
     return null;
   }
+  return writeMemories(db, () => mergeRecords(db, logsPath, keepUid, mergeUid)).result;
+}
 
+function mergeRecords(
+  db: DB,
+  logsPath: string,
+  keepUid: string,
+  mergeUid: string,
+): MergeMemoryItemsResult | null {
   const keepItem = getMemoryItemByUid(db, keepUid);
   const mergeItem = getMemoryItemByUid(db, mergeUid);
   if (!keepItem || !mergeItem) {
@@ -310,7 +312,7 @@ export function mergeMemoryItems(
   const mergedPriority = pickHigherPriority(keepItem.priority, mergeItem.priority);
   const mergedPromoted = keepItem.promoted || mergeItem.promoted;
 
-  const updatedKeep = updateMemory(db, vaultRoot, logsPath, keepUid, {
+  const updatedKeep = updateMemory(db, logsPath, keepUid, {
     summary: mergedSummary,
     content: mergedContent,
     keywords: Array.from(new Set([...keepItem.keywords, ...mergeItem.keywords])),
@@ -329,9 +331,9 @@ export function mergeMemoryItems(
     return null;
   }
 
-  const updatedReferenceItemUids = replaceMergedReferences(db, vaultRoot, logsPath, keepUid, mergeUid);
+  const updatedReferenceItemUids = replaceMergedReferences(db, logsPath, keepUid, mergeUid);
   ensureMemoryLink(db, keepUid, mergeUid, 'supersedes');
-  const archivedItem = archiveMemory(db, vaultRoot, logsPath, mergeUid);
+  const archivedItem = archiveMemory(db, logsPath, mergeUid);
 
   logActivity(db, logsPath, {
     sourceClient: 'system',
@@ -371,7 +373,6 @@ export function mergeMemoryItems(
  */
 export function executeStaleArchival(
   db: DB,
-  vaultRoot: string,
   logsPath: string,
   optionsOrDays?: StaleArchivalOptions | number,
 ): AgentDutyMaintenanceResult {
@@ -410,7 +411,7 @@ export function executeStaleArchival(
     }
 
     if (item.status === 'stale' && hasRestedSince(item, staleCutoff)) {
-      if (archiveMemory(db, vaultRoot, logsPath, item.itemUid)) {
+      if (archiveMemory(db, logsPath, item.itemUid)) {
         archivedItemUids.push(item.itemUid);
       }
       continue;
@@ -863,7 +864,6 @@ function ensureMemoryLink(
 
 function replaceMergedReferences(
   db: DB,
-  vaultRoot: string,
   logsPath: string,
   keepUid: string,
   mergeUid: string,
@@ -884,7 +884,7 @@ function replaceMergedReferences(
       relatedUid === mergeUid ? keepUid : relatedUid,
     );
 
-    updateMemory(db, vaultRoot, logsPath, item.itemUid, {
+    updateMemory(db, logsPath, item.itemUid, {
       relatedItemIds: Array.from(new Set(nextRelated)).filter((uid) => uid !== item.itemUid),
     });
     updatedReferenceItemUids.push(item.itemUid);
@@ -948,15 +948,11 @@ function getMemoryItemByUid(db: DB, itemUid: string): MemoryItem | null {
   return row ? mapMemoryRow(row) : null;
 }
 
-function getVaultRootFromPath(vaultPath: string | null): string {
-  if (!vaultPath) {
-    return '';
-  }
-
-  const normalizedPath = vaultPath.replace(/\\/g, '/');
-  const marker = '/projects/';
-  const markerIndex = normalizedPath.indexOf(marker);
-  return markerIndex >= 0 ? normalizedPath.slice(0, markerIndex) : '';
+/** Adds to the related memories it has by now. */
+function relateTo(db: DB, logsPath: string, itemUid: string, related: string[]): void {
+  updateMemory(db, logsPath, itemUid, ({ relatedItemIdsJson }) => ({
+    relatedItemIds: [...JSON.parse(relatedItemIdsJson) as string[], ...related],
+  }));
 }
 
 function sortNewestFirst(left: MemoryItem, right: MemoryItem): number {

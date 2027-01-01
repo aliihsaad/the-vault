@@ -14,7 +14,8 @@ import { memoryItems, migrationLedger } from '../database/schema.js';
 import { now } from '../utils/datetime.js';
 import { isLightlyUsed } from './agent-duties.service.js';
 import { logActivity } from './log.service.js';
-import { mapMemoryRow, persistMemoryFile } from './memory-record.js';
+import { queueFiles } from './memory-file-queue.service.js';
+import { mapMemoryRow } from './memory-record.js';
 import { countReferences } from './memory-references.js';
 import type { MemoryItem } from '../types/index.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -24,8 +25,6 @@ type DB = BetterSQLite3Database<typeof schema>;
 
 /** The last activity-log row a repair has seen. Later automatic runs are new. */
 const REPAIRED_UP_TO = 'promotion_repaired_up_to';
-/** Memories whose Markdown file still shows the old values. */
-const FILES_WAITING = 'promotion_files_waiting';
 
 interface Change {
   item: MemoryItem;
@@ -57,9 +56,8 @@ export function repairPromotions(db: DB, dbPath: string, logsPath: string): bool
 
     recordOldValues(db, upTo, plan);
     for (const change of plan.changes) applyChange(db, change);
-    setSetting(db, FILES_WAITING, [
-      ...new Set([...listWaitingFiles(db), ...plan.changes.map(({ item }) => item.itemUid)]),
-    ]);
+    // Written after the start, so that they don't delay it.
+    queueFiles(db, plan.changes.map(({ item }) => ({ kind: 'write', itemUid: item.itemUid })));
     logRepair(db, logsPath, plan, backupPath);
     return true;
   }).immediate();
@@ -279,34 +277,4 @@ function logRepair(db: DB, logsPath: string, plan: Plan, backupPath: string): vo
 
 function count(amount: number, one: string, many = `${one}s`): string {
   return `${amount} ${amount === 1 ? one : many}`;
-}
-
-// ---------------------------------------------------------------------------
-// Markdown files, written after the start so that they don't delay it
-// ---------------------------------------------------------------------------
-
-export function listWaitingFiles(db: DB): string[] {
-  return (getSetting(db, FILES_WAITING) as string[] | undefined) ?? [];
-}
-
-/**
- * Bring these memories' files in line with the database. A file that can't be
- * written now stays on the list for the next start.
- */
-export function writeWaitingFiles(db: DB, itemUids: string[]): void {
-  const done = new Set(itemUids.filter((itemUid) => {
-    const row = db.select().from(memoryItems).where(eq(memoryItems.itemUid, itemUid)).get();
-    // Only existing files: the path may be from another computer.
-    if (!row?.vaultPath || !existsSync(row.vaultPath)) return true;
-    try {
-      persistMemoryFile(mapMemoryRow(row));
-      return true;
-    } catch {
-      return false;
-    }
-  }));
-
-  getRawDatabase()!.transaction(() => {
-    setSetting(db, FILES_WAITING, listWaitingFiles(db).filter((itemUid) => !done.has(itemUid)));
-  }).immediate();
 }

@@ -29,7 +29,7 @@ Tests go in `packages/*/src/**/*.test.ts` or `tests/**/*.test.ts`. `tests/skills
 
 - **`packages/core`** (`@the-vault/core`) — The engine. All domain logic lives here. Other packages are thin wrappers.
 - **`packages/cli`** (`@the-vault/cli`) — Commander-based CLI test harness. Single file.
-- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server over stdio. `index.ts` has the memory, task and project tools, `open-loops-v2-tools.ts` the dedicated loops, `graphify-tools.ts` the project graph, `confirmed-tools.ts` deleting, merging and answering suggestions. Every tool is registered through `register-tool.ts`, which rejects unknown fields. What only the user may decide goes through `user-decision.ts`: it asks them a question from `questions.ts` with MCP elicitation (`ask-user.ts`).
+- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server over stdio. `index.ts` has the memory, task and project tools, `open-loops-v2-tools.ts` the dedicated loops, `graphify-tools.ts` the project graph, `history-tools.ts` the older versions of a memory, `confirmed-tools.ts` deleting, merging and answering suggestions. Every tool is registered through `register-tool.ts`, which rejects unknown fields. What only the user may decide goes through `user-decision.ts`: it asks them a question from `questions.ts` with MCP elicitation (`ask-user.ts`).
 - **`packages/desktop`** (`@the-vault/desktop`) — Electron + React desktop app (Vite build).
 - **`skills/`** — Claude and Codex skill Markdown files (behavioral instructions for how agents should use Vault).
 - **`docs/`** — Planning and status docs. `plan.md` at root is the full master plan.
@@ -42,13 +42,18 @@ database/
   schema.ts           — Drizzle ORM table definitions (memory_items, projects, tags, memory_links, activity_logs, settings)
   connection.ts       — SQLite via better-sqlite3 + Drizzle. Singleton pattern. WAL mode.
 services/
-  save.service.ts     — Full save protocol: validate -> generate UID -> normalize tags -> write .md file -> insert DB -> register tags -> log
-  retrieve.service.ts — findMemory (filter), recallContext (ranked recall), getLatest, getMemoryDetail, updateMemory, archiveMemory
+  memory-write.service.ts — The one way to change a memory: record, tags, log and file job in one transaction, the file afterwards
+  save.service.ts     — Validates and saves a new memory. An exact repeat returns the one that is there
+  memory-update.service.ts — Editing, archiving, and putting an older version back
+  loop-resolution.service.ts — Closing memory loops, one or many
+  memory-history.service.ts — Reads the older versions. A trigger in connection.ts writes them, so no code can skip it
+  retrieve.service.ts — findMemory (filter), recallContext (ranked recall), getLatest, getMemoryDetail
   promotion.service.ts — The promoted flag: what promoting does to a memory, and counting real use
   promotion-suggestion.service.ts — Proposes promoting memories in heavy use. Only an accepted proposal promotes
   promotion-repair.service.ts — Runs at every start. Restores what v0.7 and older did to promoted memories
   ranking.service.ts  — Deterministic scoring engine for recall. Weighted signals: project match, subject/title match, keyword/tag overlap, promoted boost, recency, type priority, etc.
-  file.service.ts     — Write/move/read Markdown memory files with frontmatter
+  file.service.ts     — What a memory's Markdown file says, and reading one back
+  memory-path.ts      — Where a memory's file is, whatever computer its path was written on
   open-loop-reader.service.ts — The one list of open loops: memories with next steps, open debugging entries and dedicated loops. Recall, lists, counts and the desktop app all read it
   open-loop.service.ts — Dedicated loops: create, add evidence, resolve, recover
   dedicated-loop-closure.service.ts — What a dedicated loop still needs before it can be closed
@@ -57,7 +62,9 @@ services/
   project-merge.service.ts — Previews and carries out a merge. project-merge-summary.ts puts it in the user's words
   project-removal.service.ts — What a project holds, and what goes when it is removed
   memory-deletion.service.ts — Deletes memories for good, with every reference to them
-  memory-file-queue.service.ts — Moves and removes files after the database change, and tries again at the next start
+  memory-file-queue.service.ts — Writes, moves and removes files after the database change, and tries again at the next start
+  memory-file-check.service.ts — Once a day: compares every memory with its file, and repairs without deleting
+  replaced-files.ts   — Keeps a copy of a file whose text Vault doesn't know before it is replaced
   discarded.ts        — Archived or waiting for deletion: what recall and lists leave out
   brain-guard.ts      — Keeps open loops out of brain projects
   project.service.ts  — Project CRUD. A project has to exist before anything is saved to it
@@ -93,7 +100,8 @@ utils/                — UID generation (nanoid), datetime helpers
 
 ### Key design decisions
 
-- **Registry is source of truth**, not the filesystem. DB for fast retrieval, Markdown files for portability.
+- **Registry is source of truth**, not the filesystem. DB for fast retrieval, Markdown files for portability. Only Vault writes those files.
+- **"Saved" means saved, "failed" means nothing happened** — change a memory only through `memory-write.service.ts`. A file or log file that can't be written never fails a change that was made.
 - **Deterministic ranking** — recall scoring uses weighted signals (see `ranking.service.ts` WEIGHTS object), no vector DB.
 - **Controlled vocabulary** — memory types, statuses, priorities, etc. are enforced enums, not free-form.
 - **Memory layers**: raw sessions -> structured summaries/decisions -> promoted long-term -> canonical project knowledge.

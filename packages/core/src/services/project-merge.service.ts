@@ -70,7 +70,7 @@ export function mergeProject(
 
     const moved = moveRecords(db, merge);
     moveFolders(db, merge);
-    const jobs: FileJob[] = merge.itemUids.map((itemUid) => ({ kind: 'follow', itemUid }));
+    const jobs: FileJob[] = merge.itemUids.map((itemUid) => ({ kind: 'write', itemUid }));
     queueFiles(db, jobs);
     db.delete(projects).where(eq(projects.id, merge.source.id)).run();
     recordMerge(db, logsPath, merge, input, backupPath);

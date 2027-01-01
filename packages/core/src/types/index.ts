@@ -118,6 +118,12 @@ export interface SaveMemoryResult {
   projectSuggestion?: string | null;
   /** Why the saved memory now counts as an open loop, or null when it doesn't. */
   openLoop: MemoryOpenLoopReason | null;
+  /** The same memory was there, and nothing was saved again. `item` is the one that was there. */
+  alreadySaved: boolean;
+  /** With `alreadySaved`: fields of the input that the memory doesn't have. They were not added. */
+  notApplied: Array<'tags' | 'keywords' | 'relatedFiles' | 'relatedItemIds' | 'priority' | 'routineType' | 'status'>;
+  /** The memory is saved, but its Markdown file couldn't be written yet. Vault tries again at its next start. */
+  filePending: boolean;
   message: string;
 }
 
@@ -176,6 +182,8 @@ export interface MemoryPack {
   totalCandidates: number;
   topScore: number;
   contextSummary?: string;
+  /** Set when AI is on but couldn't help with this recall: what it didn't do. */
+  aiNote?: string;
   /**
    * Strong query matches from OTHER projects when recall is project-scoped.
    * Kept apart from topMatches so project results are never diluted.
@@ -334,11 +342,78 @@ export interface ResolveLoopBatchResult {
   generatedAt: string;
 }
 
+/** A memory right after it was changed. */
+export interface WrittenMemory extends MemoryItem {
+  /** The change is saved, but its Markdown file couldn't be written yet. Vault tries again at its next start. */
+  filePending: boolean;
+}
+
 // ---------------------------------------------------------------------------
-// Memory Item Detail (includes file content)
+// File Check
+// ---------------------------------------------------------------------------
+
+export interface FileCheckResult {
+  /** How many memories were compared with their file. */
+  checked: number;
+  /** Memories whose file was somewhere else in the vault. */
+  found: string[];
+  /** Memories whose file was gone, behind or changed, and is written again. */
+  written: string[];
+  /** Copies of files with text that Vault didn't know, made before they were overwritten. */
+  setAside: string[];
+  /** Memories whose file was newer, and that say now what it says. */
+  takenIn: string[];
+  /** Memories that were only there as a file. */
+  added: string[];
+  /** Files that were not touched, and why. */
+  left: Array<{ path: string; reason: string }>;
+  /** Files that can't be written now. Vault tries again at its next start. */
+  waiting: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Memory History
+// ---------------------------------------------------------------------------
+/** What a memory says. Changing any of it keeps the version before. */
+export type MemoryText = Pick<
+  MemoryItem,
+  'title' | 'subject' | 'summary' | 'content' | 'nextSteps' | 'keywords' | 'tags' | 'relatedFiles'
+>;
+
+export interface MemoryVersionSummary {
+  versionId: number;
+  replacedAt: string;
+  /** `user`, a client such as `codex`, `system` for Vault itself, or null when a Vault process from before the history did it. */
+  replacedBy: string | null;
+  /** What the change that replaced this version altered. */
+  changed: Array<keyof MemoryText>;
+}
+
+export interface MemoryVersion extends MemoryVersionSummary {
+  /** The whole text as it was. */
+  text: MemoryText;
+}
+
+export interface MemoryHistory {
+  itemUid: string;
+  /** The title it has now. */
+  title: string;
+  /** The newest first. */
+  versions: MemoryVersionSummary[];
+}
+
+/** A memory right after an old version was put back. */
+export interface RestoredMemory extends WrittenMemory {
+  /** What that changed. Empty when the memory said the same already. */
+  restored: Array<keyof MemoryText>;
+}
+
+// ---------------------------------------------------------------------------
+// Memory Item Detail
 // ---------------------------------------------------------------------------
 export interface MemoryItemDetail extends MemoryItem {
-  fileContent: string | null;
+  /** How many versions the history has. */
+  olderVersions: number;
 }
 
 // ---------------------------------------------------------------------------

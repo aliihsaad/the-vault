@@ -4,14 +4,10 @@
 // ============================================================================
 
 import { eq, ne, and, like, desc, gte, lte, sql, or, inArray } from 'drizzle-orm';
-import { getRawDatabase } from '../database/connection.js';
 import { memoryItems } from '../database/schema.js';
-import { isClosedStatus } from '../rules/controlled-values.js';
 import {
   FindMemoryQuerySchema,
   RecallQuerySchema,
-  ResolveLoopBatchInputSchema,
-  ResolveLoopInputSchema,
 } from '../rules/validation.js';
 import {
   phraseRelevanceScore,
@@ -19,42 +15,24 @@ import {
   rankCandidates,
   relevanceScore,
 } from './ranking.service.js';
-import {
-  readMemoryFile,
-  archiveFile,
-  normalizeOrderedValues,
-  normalizeRelatedFiles,
-  normalizeTagLikeValues,
-  rehomeMemoryFile,
-} from './file.service.js';
-import { mapMemoryRow, persistMemoryFile } from './memory-record.js';
+import { countMemoryVersions } from './memory-history.service.js';
+import { mapMemoryRow } from './memory-record.js';
 import { NOT_DISCARDED } from './discarded.js';
-import { queueFiles, runFileQueue, type FileJob } from './memory-file-queue.service.js';
-import { recordUse, resolvePromotion } from './promotion.service.js';
+import { recordUse } from './promotion.service.js';
 import { logActivity } from './log.service.js';
-import { refuseNextStepsInBrain } from './brain-guard.js';
-import { isDedicatedLoop, refuseClosingWithoutEvidence } from './dedicated-loop-closure.service.js';
-import { isOpenLoopServiceError } from './open-loop-errors.js';
-import { openLoopReasonForRow, parseNextSteps, rankOpenLoops } from './open-loop-reader.service.js';
+import { rankOpenLoops } from './open-loop-reader.service.js';
 import { closestProjectNames, findProjectRow } from './project-lookup.service.js';
-import { getProject, resolveCanonicalProjectName } from './project.service.js';
-import { isEnrichmentAvailable, reRankWithLLM, generateContextSummary } from './enrichment.service.js';
+import { resolveCanonicalProjectName } from './project.service.js';
+import { describeAiError, isEnrichmentAvailable, reRankWithLLM, generateContextSummary } from './enrichment.service.js';
 import { expandRecallWithRelated, surfaceProactiveContext } from './agent-duties.service.js';
-import { futureMoment } from '../utils/date-input.js';
-import { now } from '../utils/datetime.js';
 import { extractMemoryUidTokens, pickMentionedUids } from '../utils/memory-uid.js';
 import type {
-  DedicatedLoopClosure,
   MemoryItem,
   MemoryItemDetail,
-  MemoryUpdates,
   RecallMatch,
   MemoryPack,
   FindMemoryQuery,
   RecallQuery,
-  ResolveLoopInput,
-  ResolveLoopBatchResult,
-  ResolveLoopBatchInput,
 } from '../types/index.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type * as schema from '../database/schema.js';
@@ -270,14 +248,9 @@ export async function recallContext(
     toRecallMatch(score, signals, item),
   );
 
-  // Step 4b: AI re-ranking (if enrichment is available and we have 3-15 candidates)
-  if (isEnrichmentAvailable()) {
-    try {
-      topMatches = await reRankWithLLM(validated, topMatches);
-    } catch {
-      // Silent fallback — keep deterministic ranking
-    }
-  }
+  // Step 4b: AI re-ranking. Without it, Vault's own order stays.
+  const ai = new AiHelp();
+  topMatches = await ai.try('re-rank', () => reRankWithLLM(validated, topMatches)) ?? topMatches;
 
   // Step 5: Build memory pack
   const pack: MemoryPack = {
@@ -379,13 +352,11 @@ export async function recallContext(
   const groundingItems = expandedPack.topMatches
     .map((match) => match.item)
     .filter((item) => strongUids.has(item.itemUid));
-  if (isEnrichmentAvailable() && groundingItems.length > 0) {
-    try {
-      expandedPack.contextSummary = await generateContextSummary(validated, groundingItems) ?? undefined;
-    } catch {
-      // Silent fallback
-    }
+  if (groundingItems.length > 0) {
+    expandedPack.contextSummary = await ai.try('summarize', () =>
+      generateContextSummary(validated, groundingItems)) ?? undefined;
   }
+  expandedPack.aiNote = ai.describeFailures();
 
   // Step 5c: Count the real matches as used. Being in the same project, promoted,
   // recent, or linked to a match says nothing about the question.
@@ -400,14 +371,15 @@ export async function recallContext(
     actionType: 'recall',
     status: 'success',
     latencyMs,
-    aiUsed: isEnrichmentAvailable(),
+    aiUsed: ai.wasUsed,
     message: `Recalled ${expandedPack.topMatches.length} items from ${candidates.length} candidates`,
     metadata: {
       query: validated,
       totalCandidates: candidates.length,
       topScore: expandedPack.topScore,
       resultCount: expandedPack.topMatches.length,
-      enriched: isEnrichmentAvailable(),
+      enriched: ai.wasUsed,
+      ...(ai.errors.length > 0 ? { aiErrors: ai.errors } : {}),
       relatedCount: expandedPack.related.length,
       proactiveCount: expandedPack.proactive.length,
       topMatches: expandedPack.topMatches.map((match) => ({
@@ -419,6 +391,36 @@ export async function recallContext(
   });
 
   return expandedPack;
+}
+
+/** Keeps track of what AI did for one recall, so that Vault can say when it didn't help. */
+class AiHelp {
+  wasUsed = false;
+  readonly errors: string[] = [];
+  private readonly failedTo: string[] = [];
+
+  /** Returns null when AI is off, has nothing to say, or fails. */
+  async try<T>(task: 're-rank' | 'summarize', work: () => Promise<T | null>): Promise<T | null> {
+    if (!isEnrichmentAvailable()) return null;
+    try {
+      const answer = await work();
+      // The order is the only thing that isn't always asked for.
+      if (answer !== null || task === 'summarize') this.wasUsed = true;
+      return answer;
+    } catch (error) {
+      this.failedTo.push(task);
+      this.errors.push(describeAiError(error));
+      return null;
+    }
+  }
+
+  /** One line for whoever asked. */
+  describeFailures(): string | undefined {
+    if (this.failedTo.length === 0) return undefined;
+    const order = this.failedTo.includes('re-rank') ? " They are in Vault's own order." : '';
+    const reasons = [...new Set(this.errors)].join('; ');
+    return `AI could not ${this.failedTo.join(' or ')} these results.${order} Reason: ${reasons}`;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -441,7 +443,7 @@ export function getLatest(
 }
 
 // ---------------------------------------------------------------------------
-// getMemoryDetail — Full item with file content. Opening a memory is using it.
+// getMemoryDetail — The full item. Opening a memory is using it.
 // ---------------------------------------------------------------------------
 export function getMemoryDetail(
   db: DB,
@@ -458,406 +460,5 @@ export function getMemoryDetail(
 
   if (!row) return null;
 
-  const item = mapMemoryRow(row);
-
-  // Read file content if vault path exists
-  let fileContent: string | null = null;
-  if (item.vaultPath) {
-    const parsed = readMemoryFile(item.vaultPath);
-    if (parsed) {
-      fileContent = parsed.content;
-    }
-  }
-
-  return { ...item, fileContent };
-}
-
-// ---------------------------------------------------------------------------
-// updateMemory — Partial update of a memory item
-// ---------------------------------------------------------------------------
-export function updateMemory(
-  db: DB,
-  vaultRoot: string,
-  logsPath: string,
-  itemUid: string,
-  updates: MemoryUpdates,
-): MemoryItem | null {
-  const row = db
-    .select()
-    .from(memoryItems)
-    .where(eq(memoryItems.itemUid, itemUid))
-    .get();
-
-  if (!row) return null;
-
-  const promotion = resolvePromotion(row, updates);
-  const reopens = promotion.status !== undefined && !isClosedStatus(promotion.status);
-  if (updates.nextSteps !== undefined || reopens) {
-    const nextSteps = updates.nextSteps ? normalizeOrderedValues(updates.nextSteps) : parseNextSteps(row.nextStepsJson);
-    refuseNextStepsInBrain(getProject(db, row.project), nextSteps);
-  }
-
-  const setValues: Record<string, unknown> = {
-    updatedAt: now(),
-  };
-
-  const nextTitle = updates.title !== undefined ? updates.title.trim() : row.title;
-
-  if (updates.title !== undefined) setValues.title = nextTitle;
-  if (updates.subject !== undefined) setValues.subject = updates.subject.trim();
-  if (updates.summary !== undefined) setValues.summary = updates.summary.trim();
-  if (updates.content !== undefined) setValues.content = updates.content?.trim() || null;
-  Object.assign(setValues, promotion);
-  if (updates.priority !== undefined) setValues.priority = updates.priority;
-  if (updates.routineType !== undefined)
-    setValues.routineType = updates.routineType?.trim() || null;
-  if (updates.keywords !== undefined)
-    setValues.keywordsJson = JSON.stringify(normalizeTagLikeValues(updates.keywords));
-  if (updates.tags !== undefined)
-    setValues.tagsJson = JSON.stringify(normalizeTagLikeValues(updates.tags));
-  if (updates.nextSteps !== undefined)
-    setValues.nextStepsJson = JSON.stringify(normalizeOrderedValues(updates.nextSteps));
-  if (updates.relatedItemIds !== undefined)
-    setValues.relatedItemIdsJson = JSON.stringify(normalizeOrderedValues(updates.relatedItemIds));
-  if (updates.relatedFiles !== undefined)
-    setValues.relatedFilesJson = JSON.stringify(normalizeRelatedFiles(updates.relatedFiles));
-  if (updates.snoozedUntil !== undefined)
-    setValues.snoozedUntil = updates.snoozedUntil === null ? null : futureMoment(updates.snoozedUntil, 'snoozedUntil');
-  if (updates.outcome !== undefined)
-    setValues.outcome = updates.outcome ?? null;
-
-  if (updates.title !== undefined && nextTitle !== row.title && row.vaultPath) {
-    const nextVaultPath = rehomeMemoryFile(vaultRoot, {
-      vaultPath: row.vaultPath,
-      project: row.project,
-      memoryType: row.memoryType as MemoryItem['memoryType'],
-      title: nextTitle,
-      createdAt: row.createdAt,
-    });
-
-    if (nextVaultPath) {
-      setValues.vaultPath = nextVaultPath;
-    }
-  }
-
-  db.update(memoryItems)
-    .set(setValues)
-    .where(eq(memoryItems.itemUid, itemUid))
-    .run();
-
-  // Log the update
-  logActivity(db, logsPath, {
-    sourceClient: 'system',
-    actionType: 'update',
-    targetItemId: itemUid,
-    status: 'success',
-    message: `Updated: ${Object.keys(setValues).join(', ')}`,
-  });
-
-  if (row.promoted && setValues.promoted === false) {
-    logActivity(db, logsPath, {
-      sourceClient: 'system',
-      actionType: 'demote',
-      targetItemId: itemUid,
-      project: row.project,
-      status: 'success',
-      message: `Demoted: ${row.title}`,
-    });
-  }
-
-  // Return updated item
-  const updated = db
-    .select()
-    .from(memoryItems)
-    .where(eq(memoryItems.itemUid, itemUid))
-    .get();
-  if (!updated) return null;
-
-  const updatedItem = mapMemoryRow(updated);
-  persistMemoryFile(updatedItem);
-  return updatedItem;
-}
-
-// ---------------------------------------------------------------------------
-// archiveMemory — Archive an item
-// ---------------------------------------------------------------------------
-export function archiveMemory(
-  db: DB,
-  vaultRoot: string,
-  logsPath: string,
-  itemUid: string,
-): MemoryItem | null {
-  const row = db
-    .select()
-    .from(memoryItems)
-    .where(eq(memoryItems.itemUid, itemUid))
-    .get();
-
-  if (!row) return null;
-
-  // Archive the file
-  if (row.vaultPath) {
-    const newPath = archiveFile(vaultRoot, row.vaultPath);
-    if (newPath) {
-      db.update(memoryItems)
-        .set({ vaultPath: newPath })
-        .where(eq(memoryItems.itemUid, itemUid))
-        .run();
-    }
-  }
-
-  db.update(memoryItems)
-    .set({
-      status: 'archived',
-      updatedAt: now(),
-    })
-    .where(eq(memoryItems.itemUid, itemUid))
-    .run();
-
-  logActivity(db, logsPath, {
-    sourceClient: 'system',
-    actionType: 'archive',
-    targetItemId: itemUid,
-    project: row.project,
-    status: 'success',
-    message: `Archived: ${row.title}`,
-  });
-
-  const updated = db
-    .select()
-    .from(memoryItems)
-    .where(eq(memoryItems.itemUid, itemUid))
-    .get();
-  if (!updated) return null;
-
-  const updatedItem = mapMemoryRow(updated);
-  persistMemoryFile(updatedItem);
-  return updatedItem;
-}
-
-// ---------------------------------------------------------------------------
-// Lifecycle transitions: active → stale → archived → pending_delete → deleted
-// ---------------------------------------------------------------------------
-
-/**
- * Flag a memory as 'stale' — soft warning that it has been idle and lightly
- * used. Stays recallable (de-prioritized) so the user has a chance to reach
- * back for it. Promoted items are never marked stale.
- */
-export function markMemoryStale(db: DB, logsPath: string, itemUid: string): MemoryItem | null {
-  return moveDownLifecycle(db, logsPath, itemUid, 'stale', 'Marked stale');
-}
-
-/**
- * Flag an archived memory as 'pending_delete'. The agent never auto-deletes;
- * it just queues the candidate. Only the user can delete it for good, see
- * memory-deletion.service.ts.
- */
-export function markMemoryPendingDelete(db: DB, logsPath: string, itemUid: string): MemoryItem | null {
-  return moveDownLifecycle(db, logsPath, itemUid, 'pending_delete', 'Pending delete');
-}
-
-function moveDownLifecycle(
-  db: DB,
-  logsPath: string,
-  itemUid: string,
-  status: 'stale' | 'pending_delete',
-  label: string,
-): MemoryItem | null {
-  const jobs: FileJob[] = [{ kind: 'follow', itemUid }];
-  const updated = getRawDatabase()!.transaction(() => {
-    const row = db.update(memoryItems)
-      .set({ status, updatedAt: now() })
-      .where(and(eq(memoryItems.itemUid, itemUid), eq(memoryItems.promoted, false)))
-      .returning()
-      .get();
-    if (!row) return null;
-
-    queueFiles(db, jobs);
-    logActivity(db, logsPath, {
-      sourceClient: 'system',
-      actionType: 'update',
-      targetItemId: itemUid,
-      project: row.project,
-      status: 'success',
-      message: `${label}: ${row.title}`,
-      metadata: { lifecycleStage: status },
-    });
-    return mapMemoryRow(row);
-  }).immediate();
-
-  // A file that is in use must not stop the clean-up. The next start tries again.
-  if (updated) runFileQueue(db, jobs);
-  return updated;
-}
-
-// ---------------------------------------------------------------------------
-// resolveLoop — Close an open loop with an outcome.
-//
-// Atomic single-call close: sets status='resolved', stores the outcome enum
-// value, optionally appends a resolution note to content, and logs a
-// dedicated `resolve_loop` activity row so adoption (close-rate) is
-// queryable from activity_logs. See plan vm_-wkwx67j33XDx2aE Step 3.
-// ---------------------------------------------------------------------------
-export function resolveLoop(
-  db: DB,
-  logsPath: string,
-  input: ResolveLoopInput,
-): MemoryItem | null {
-  const validated = ResolveLoopInputSchema.parse(input);
-
-  const row = db
-    .select()
-    .from(memoryItems)
-    .where(eq(memoryItems.itemUid, validated.itemUid))
-    .get();
-  if (!row) {
-    if (isDedicatedLoop(db, validated.itemUid)) refuseClosingWithoutEvidence(db, validated.itemUid, validated.outcome);
-    return null;
-  }
-
-  const timestamp = now();
-  const note = validated.resolutionNote?.trim();
-  const nextContent = note
-    ? appendResolutionNote(row.content, note, validated.outcome, timestamp)
-    : row.content;
-
-  db.update(memoryItems)
-    .set({
-      status: 'resolved',
-      outcome: validated.outcome,
-      content: nextContent,
-      snoozedUntil: null,
-      updatedAt: timestamp,
-    })
-    .where(eq(memoryItems.itemUid, validated.itemUid))
-    .run();
-
-  logActivity(db, logsPath, {
-    sourceClient: 'system',
-    project: row.project,
-    actionType: 'resolve_loop',
-    targetItemId: validated.itemUid,
-    status: 'success',
-    message: `Resolved loop (${validated.outcome}): ${row.title}`,
-    metadata: {
-      outcome: validated.outcome,
-      hasNote: Boolean(note),
-    },
-  });
-
-  const updated = db
-    .select()
-    .from(memoryItems)
-    .where(eq(memoryItems.itemUid, validated.itemUid))
-    .get();
-  if (!updated) return null;
-
-  const updatedItem = mapMemoryRow(updated);
-  persistMemoryFile(updatedItem);
-  return updatedItem;
-}
-
-export function resolveLoopBatch(
-  db: DB,
-  logsPath: string,
-  input: ResolveLoopBatchInput,
-): ResolveLoopBatchResult & { resolvedItems: MemoryItem[] } {
-  const validated = ResolveLoopBatchInputSchema.parse(input);
-  const seen = new Set<string>();
-  const resolved: string[] = [];
-  const resolvedItems: MemoryItem[] = [];
-  const failed: ResolveLoopBatchResult['failed'] = [];
-
-  for (const item of validated.items) {
-    if (seen.has(item.itemUid)) {
-      failed.push({
-        itemUid: item.itemUid,
-        reason: 'duplicate_item_uid',
-        message: 'Duplicate item_uid in batch request.',
-      });
-      continue;
-    }
-    seen.add(item.itemUid);
-
-    const row = db
-      .select()
-      .from(memoryItems)
-      .where(eq(memoryItems.itemUid, item.itemUid))
-      .get();
-
-    if (!row && !isDedicatedLoop(db, item.itemUid)) {
-      failed.push({
-        itemUid: item.itemUid,
-        reason: 'not_found',
-        message: 'Memory item not found.',
-      });
-      continue;
-    }
-
-    if (row && !openLoopReasonForRow(db, row)) {
-      failed.push({
-        itemUid: item.itemUid,
-        reason: 'not_open_loop',
-        message: 'This memory is not an open loop. Nothing was changed.',
-      });
-      continue;
-    }
-
-    try {
-      const updated = resolveLoop(db, logsPath, {
-        itemUid: item.itemUid,
-        outcome: item.outcome,
-        resolutionNote: item.resolutionNote,
-      });
-
-      if (!updated) {
-        failed.push({
-          itemUid: item.itemUid,
-          reason: 'internal_error',
-          message: 'Memory item could not be resolved after preflight.',
-        });
-        continue;
-      }
-
-      resolved.push(item.itemUid);
-      resolvedItems.push(updated);
-    } catch (error) {
-      if (isOpenLoopServiceError(error)) {
-        const closure = error.details['closure'] as DedicatedLoopClosure | undefined;
-        failed.push({
-          itemUid: item.itemUid,
-          reason: closure ? 'dedicated_loop' : 'not_open_loop',
-          message: error.message,
-          ...(closure ? { closure } : {}),
-        });
-        continue;
-      }
-      failed.push({
-        itemUid: item.itemUid,
-        reason: 'internal_error',
-        message: error instanceof Error ? error.message : 'Unexpected error while resolving loop.',
-      });
-    }
-  }
-
-  return {
-    requested: validated.items.length,
-    resolved,
-    failed,
-    generatedAt: now(),
-    resolvedItems,
-  };
-}
-
-function appendResolutionNote(
-  current: string | null,
-  note: string,
-  outcome: string,
-  timestamp: string,
-): string {
-  const header = `## Resolution (${outcome}) — ${timestamp}`;
-  const block = `${header}\n\n${note}`;
-  if (!current || current.trim().length === 0) return block;
-  return `${current.trimEnd()}\n\n${block}`;
+  return { ...mapMemoryRow(row), olderVersions: countMemoryVersions(db, itemUid) };
 }

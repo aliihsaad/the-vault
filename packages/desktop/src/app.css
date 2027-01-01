@@ -9023,6 +9023,50 @@ select.text-input optgroup {
   line-height: 1.5;
 }
 
+.memory-versions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.memory-version {
+  padding: 10px 0;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 0.86rem;
+}
+
+.memory-version-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.memory-version-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.memory-version-note {
+  display: block;
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.memory-version-text {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 0;
+}
+
+.memory-version-text dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
 .merge-preview-list {
   margin: 0;
   padding-left: 18px;

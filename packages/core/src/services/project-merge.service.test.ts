@@ -262,7 +262,7 @@ describe('a merge', () => {
     expect(detail(memory.itemUid)).toMatchObject({ project: 'Storefront', updatedAt: memory.updatedAt });
     expect(detail(memory.itemUid).vaultPath).toContain('/projects/storefront/decisions/');
     expect(readFileSync(detail(memory.itemUid).vaultPath!, 'utf-8')).toMatch(/^project: Storefront$/m);
-    expect(detail(memory.itemUid).fileContent).toContain('All the details.');
+    expect(readFileSync(detail(memory.itemUid).vaultPath!, 'utf-8')).toContain('All the details.');
     expect(existsSync(join(root, 'projects', 'shop'))).toBe(false);
   });
 
@@ -317,7 +317,10 @@ describe('a merge', () => {
 
     merge('Shop', 'Storefront');
 
-    expect(detail(memory.itemUid).fileContent).toContain('My own note.');
+    const kept = join(root, 'backups', 'replaced-files');
+    expect(readdirSync(kept).map((name) => readFileSync(join(kept, name), 'utf-8'))).toEqual([
+      expect.stringContaining('My own note.'),
+    ]);
   });
 
   it('gives a file a free name when the target has one with the same name', () => {
@@ -331,7 +334,7 @@ describe('a merge', () => {
     merge('Shop', 'Storefront');
 
     expect(detail(memory.itemUid).vaultPath).toBe(taken.replace('-migration-', '-migration-2-'));
-    expect(detail(memory.itemUid).fileContent).toContain('Zebra migration');
+    expect(readFileSync(detail(memory.itemUid).vaultPath!, 'utf-8')).toContain('Zebra migration');
     expect(readFileSync(taken, 'utf-8')).toBe('Something else.');
   });
 
@@ -359,7 +362,7 @@ describe('a merge', () => {
 
     expect(vault.listProjects().map(({ name }) => name)).toEqual(['Shop']);
     expect(detail(upper.itemUid)).toMatchObject({ project: 'Shop', vaultPath: upper.vaultPath });
-    expect(detail(upper.itemUid).fileContent).toContain('Zebra migration');
+    expect(readFileSync(detail(upper.itemUid).vaultPath!, 'utf-8')).toContain('Zebra migration');
   });
 
   it('merges an old project into a brain', () => {
@@ -514,7 +517,7 @@ describe('when something fails', () => {
 
     expect(merge('Shop', 'Storefront')).toMatchObject({ filesRelocated: 0, filesMissing: 0, filesWaiting: [memory.vaultPath] });
     expect(detail(memory.itemUid)).toMatchObject({ project: 'Storefront', vaultPath: memory.vaultPath });
-    expect(detail(memory.itemUid).fileContent).toContain('Zebra migration');
+    expect(readFileSync(detail(memory.itemUid).vaultPath!, 'utf-8')).toContain('Zebra migration');
 
     unblock();
     await restart();

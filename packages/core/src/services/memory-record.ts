@@ -1,10 +1,10 @@
 // ============================================================================
 // Vault — Memory Record
-// Turns a database row into a MemoryItem and keeps its Markdown file in step.
+// Turns a database row into a MemoryItem.
 // ============================================================================
 
 import { memoryItems } from '../database/schema.js';
-import { writeMemoryFile } from './file.service.js';
+import { locateMemoryFile } from './memory-path.js';
 import type { MemoryItem } from '../types/index.js';
 
 export type MemoryRow = typeof memoryItems.$inferSelect;
@@ -30,7 +30,7 @@ export function mapMemoryRow(row: MemoryRow): MemoryItem {
     nextSteps: JSON.parse(row.nextStepsJson || '[]'),
     relatedItemIds: JSON.parse(row.relatedItemIdsJson || '[]'),
     relatedFiles: JSON.parse(row.relatedFilesJson || '[]'),
-    vaultPath: row.vaultPath,
+    vaultPath: row.vaultPath && locateMemoryFile(row.vaultPath),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     lastAccessedAt: row.lastAccessedAt,
@@ -44,12 +44,4 @@ export function mapMemoryRow(row: MemoryRow): MemoryItem {
 /** Old and new use together, for rules that also cover memories from v0.7 and older. */
 export function lifetimeUses(item: Pick<MemoryItem, 'accessCount' | 'useCount'>): number {
   return item.accessCount + item.useCount;
-}
-
-export function persistMemoryFile(item: MemoryItem): void {
-  if (!item.vaultPath) {
-    return;
-  }
-
-  writeMemoryFile(item.vaultPath, item);
 }

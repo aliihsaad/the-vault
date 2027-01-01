@@ -52,7 +52,7 @@ export function registerConfirmedTools(
 }
 
 async function confirmDeletion(session: Session, itemUids: string[]) {
-  const { vault } = session;
+  const { vault, server } = session;
   const unchanged = 'Nothing was deleted.';
   const decision = await askForDecision(session, {
     question: () => askAboutDeletion(vault.previewMemoryDeletion(itemUids)),
@@ -64,7 +64,7 @@ async function confirmDeletion(session: Session, itemUids: string[]) {
   if (decision.picked === 'cannot_ask') {
     const { items } = vault.previewMemoryDeletion(itemUids);
     for (const { itemUid, status } of items) {
-      if (status !== 'pending_delete') vault.markMemoryPendingDelete(itemUid);
+      if (status !== 'pending_delete') vault.markMemoryPendingDelete(itemUid, clientName(server));
     }
     return waitingForUser(`${unchanged} The user can confirm it in the desktop app, under Reviews, Pending deletes.`, {
       pending_item_uids: items.map(({ itemUid }) => itemUid),

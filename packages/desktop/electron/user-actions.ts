@@ -9,10 +9,12 @@ import {
   type CreateTaskInput,
   type DecideProjectProposalInput,
   type EvaluateProjectGateInput,
+  type MemoryUpdates,
   type MergeProjectInput,
   type ProjectMergePlan,
   type RecoverOpenLoopInput,
   type RequestLoopSnoozeInput,
+  type ResolveLoopInput,
   type ResolveOpenLoopInput,
   type TransitionProjectLifecycleInput,
   type Vault,
@@ -28,6 +30,9 @@ export interface SnoozeAnswer {
 
 export type ProjectMergePreview = ProjectMergePlan & { whatHappens: string[] };
 
+/** How the log and the history of a memory name the user. */
+const BY_USER = 'user';
+
 export type UserActions = ReturnType<typeof userActions>;
 
 /**
@@ -38,6 +43,12 @@ export function userActions(vault: Vault) {
   const user = () => vault.userActor('desktop');
 
   return {
+    updateMemory: (itemUid: string, updates: MemoryUpdates) => vault.updateMemory(itemUid, updates, BY_USER),
+    restoreMemoryVersion: (itemUid: string, versionId: number) => vault.restoreMemoryVersion(itemUid, versionId, BY_USER),
+    promoteMemory: (itemUid: string) => vault.promoteMemory(itemUid, BY_USER),
+    archiveMemory: (itemUid: string) => vault.archiveMemory(itemUid, BY_USER),
+    resolveLoop: (input: ResolveLoopInput) => vault.resolveLoop(input, BY_USER),
+
     createOpenLoop: (input: Omit<CreateOpenLoopInput, 'creatingActor'>) => vault.createOpenLoop({ ...input, creatingActor: user() }),
     addLoopEvidence: (input: Omit<AddLoopEvidenceInput, 'actor'>) => vault.addLoopEvidence({ ...input, actor: user() }),
     resolveOpenLoop: (input: Omit<ResolveOpenLoopInput, 'verifier'>) => vault.resolveOpenLoop({ ...input, verifier: user() }),

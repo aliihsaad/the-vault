@@ -196,7 +196,7 @@ describe('a deletion', () => {
 
     remove(uid);
 
-    expect(detail(other)!.fileContent).toContain('Other');
+    expect(readFileSync(detail(other)!.vaultPath!, 'utf-8')).toContain('Other');
   });
 });
 

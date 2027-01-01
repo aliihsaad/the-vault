@@ -10,6 +10,8 @@ import { z } from 'zod';
 import { Vault, TaskExecutor, createProviderClient, FailoverEnrichmentClient, isProviderConfigUsable, getEnrichmentModelKey, portableDecrypt, slugify, MEMORY_TYPES, ROUTINE_TYPES, STATUS_INPUT_VALUES, PRIORITY_VALUES, SOURCE_APPS, TASK_TYPES, TASK_STATUSES, TASK_PRIORITIES, PROPOSAL_STATUSES, PROPOSAL_TYPES, PROJECT_LINK_TYPES, OUTCOME_VALUES, MEMORY_CONTENT_MAX_CHARS, type AiProviderChain, type AiProviderConfig, type AiProviderId, type EnrichmentClient } from '@the-vault/core';
 import { clientName } from './actor.js';
 import { registerConfirmedTools } from './confirmed-tools.js';
+import { registerHistoryTools } from './history-tools.js';
+import { fileState, memoryNotFound, repeatedSave } from './memory-replies.js';
 import { registerGraphifyMcpTools } from './graphify-tools.js';
 import { registerOpenLoopsV2McpTools } from './open-loops-v2-tools.js';
 import { closingStepsFrom, describeSavedLoop, howToCloseDedicatedLoop, loopIdentity, recallScope } from './loop-replies.js';
@@ -44,7 +46,7 @@ function openVault(): void {
 
   vaultOpen = true;
   logToStderr(`vault opened in ${Math.round(performance.now() - startedAt)} ms`);
-  vault.startAutomaticBackups(logToStderr);
+  vault.startMaintenance(logToStderr);
   if (process.env.VAULT_AUTO_START_TASK_EXECUTOR !== 'false') {
     // Two minutes by default: after the client's first calls, and after the
     // backup check, because the first run also cleans up old memories.
@@ -171,7 +173,7 @@ const CREATED_TO = 'Only include items created up to and including this date (20
 // ============================================================================
 server.tool(
   'vault_save_memory',
-  'Save a structured memory item to an existing, classified Vault project. If the project does not exist, ask the user, then call vault_create_project. The reply says when the memory now counts as an open loop.',
+  'Save a structured memory item to an existing, classified Vault project. If the project does not exist, ask the user, then call vault_create_project. The reply says when the memory now counts as an open loop. Saving the same memory again is safe: the reply says already_saved and nothing is added twice.',
   {
     title: z.string().describe('Human-readable title for the memory item'),
     project: z.string().describe('Project name this memory belongs to (always honoured; project_suggestion flags related files that point elsewhere)'),
@@ -222,9 +224,11 @@ server.tool(
             project: result.item.project,
             // Echo the recorded source and the raw handshake name so mislabels are visible.
             source_app: result.item.sourceApp,
-            mcp_client: clientName ?? null,
+            mcp_client: server.server.getClientVersion()?.name ?? null,
             vault_path: result.vaultPath,
             message: result.message,
+            ...repeatedSave(result),
+            ...fileState(result),
             open_loop: result.openLoop,
             ...(result.openLoop ? { open_loop_note: describeSavedLoop(result.openLoop, project) } : {}),
             ...(result.projectSuggestion ? { project_suggestion: result.projectSuggestion } : {}),
@@ -408,7 +412,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_get_memory_detail',
-  'Get the full detail of a memory item by its UID, including file content and all metadata. Opening a memory counts as using it (useCount), and heavily used memories are suggested for promotion.',
+  'Get the full text and all metadata of a memory item by its UID. olderVersions says how many earlier versions vault_get_memory_history has. Opening a memory counts as using it (useCount), and heavily used memories are suggested for promotion.',
   {
     item_uid: z.string().describe('The unique ID of the memory item'),
   },
@@ -418,7 +422,7 @@ server.tool(
         logActivity: true,
         sourceClient: 'mcp',
       });
-      if (!detail) return memoryNotFound(args.item_uid);
+      if (!detail) return memoryNotFound(vault, args.item_uid);
       return {
         content: [{
           type: 'text' as const,
@@ -436,18 +440,22 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_update_memory',
-  'Update metadata of an existing memory item, or snooze its open loop. The full text of a memory cannot be changed here.',
+  'Change an existing memory item, or snooze its open loop. Send only what changes; a list replaces the whole list. Vault keeps the version before (vault_get_memory_history).',
   {
     item_uid: z.string().describe('The unique ID of the memory item to update'),
-    title: z.string().optional().describe('New title'),
-    subject: z.string().optional().describe('New subject'),
-    summary: z.string().optional().describe('New summary'),
+    title: z.string().min(1).optional().describe('New title'),
+    subject: z.string().min(1).optional().describe('New subject'),
+    summary: z.string().min(1).optional().describe('New summary'),
+    content: z.string().min(1).max(MEMORY_CONTENT_MAX_CHARS).nullable().optional().describe('New full content body, replacing the old one (max 2 MiB). null removes it'),
     status: z.enum(STATUS_INPUT_VALUES).optional().describe('New status. "active" reopens a closed loop and clears its outcome. "promoted" is short for promoted: true'),
     promoted: z.boolean().optional().describe('Set or clear the promoted flag. false undoes a promotion; the status stays as it is'),
     priority: z.enum(PRIORITY_VALUES).optional().describe('New priority'),
     tags: z.array(z.string()).optional().describe('New tags'),
     keywords: z.array(z.string()).optional().describe('New keywords'),
     next_steps: z.array(z.string()).optional().describe('New next steps'),
+    routine_type: z.enum(ROUTINE_TYPES).optional().describe('New type of work'),
+    related_item_ids: z.array(z.string()).optional().describe('New list of related memory UIDs'),
+    related_files: z.array(z.string()).optional().describe('New list of related file paths'),
     snoozed_until: z.string().nullable().optional().describe('Hide this open loop until a date (2026-12-31, local time) or a timestamp in the future. null ends the snooze'),
   },
   async (args) => {
@@ -456,15 +464,19 @@ server.tool(
         title: args.title,
         subject: args.subject,
         summary: args.summary,
+        content: args.content,
         status: args.status,
         promoted: args.promoted,
         priority: args.priority,
         tags: args.tags,
         keywords: args.keywords,
         nextSteps: args.next_steps,
+        routineType: args.routine_type,
+        relatedItemIds: args.related_item_ids,
+        relatedFiles: args.related_files,
         snoozedUntil: args.snoozed_until,
-      });
-      if (!updated) return memoryNotFound(args.item_uid);
+      }, clientName(server));
+      if (!updated) return memoryNotFound(vault, args.item_uid);
       return {
         content: [{
           type: 'text' as const,
@@ -474,7 +486,9 @@ server.tool(
             status: updated.status,
             promoted: updated.promoted,
             snoozed_until: updated.snoozedUntil,
+            older_versions: vault.getMemoryHistory(updated.itemUid)?.versions.length ?? 0,
             message: `Updated: ${updated.title}`,
+            ...fileState(updated),
           }, null, 2),
         }],
       };
@@ -495,8 +509,8 @@ server.tool(
   },
   async (args) => {
     try {
-      const promoted = vault.promoteMemory(args.item_uid);
-      if (!promoted) return memoryNotFound(args.item_uid);
+      const promoted = vault.promoteMemory(args.item_uid, clientName(server));
+      if (!promoted) return memoryNotFound(vault, args.item_uid);
       return {
         content: [{
           type: 'text' as const,
@@ -506,6 +520,7 @@ server.tool(
             status: promoted.status,
             promoted: promoted.promoted,
             message: `Promoted: ${promoted.title}`,
+            ...fileState(promoted),
           }, null, 2),
         }],
       };
@@ -520,18 +535,23 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_archive_memory',
-  'Archive a memory item. Archived items receive a penalty in recall ranking but are not deleted.',
+  'Archive a memory item that is no longer relevant. Recall and lists leave it out, but vault_find_memory still finds it. Undo with vault_update_memory status: "active".',
   {
     item_uid: z.string().describe('The unique ID of the memory item to archive'),
   },
   async (args) => {
     try {
-      const archived = vault.archiveMemory(args.item_uid);
-      if (!archived) return memoryNotFound(args.item_uid);
+      const archived = vault.archiveMemory(args.item_uid, clientName(server));
+      if (!archived) return memoryNotFound(vault, args.item_uid);
       return {
         content: [{
           type: 'text' as const,
-          text: JSON.stringify({ success: true, item_uid: archived.itemUid, message: `Archived: ${archived.title}` }, null, 2),
+          text: JSON.stringify({
+            success: true,
+            item_uid: archived.itemUid,
+            message: `Archived: ${archived.title}`,
+            ...fileState(archived),
+          }, null, 2),
         }],
       };
     } catch (error) {
@@ -670,7 +690,7 @@ server.tool(
           outcome: item.outcome,
           resolutionNote: item.resolution_note,
         })),
-      });
+      }, clientName(server));
 
       return {
         content: [{
@@ -715,8 +735,8 @@ server.tool(
         itemUid: args.item_uid,
         outcome: args.outcome,
         resolutionNote: args.resolution_note,
-      });
-      if (!resolved) return memoryNotFound(args.item_uid);
+      }, clientName(server));
+      if (!resolved) return memoryNotFound(vault, args.item_uid);
       return {
         content: [{
           type: 'text' as const,
@@ -727,6 +747,7 @@ server.tool(
             status: resolved.status,
             outcome: resolved.outcome,
             message: `Resolved (${resolved.outcome}): ${resolved.title}`,
+            ...fileState(resolved),
           }, null, 2),
         }],
       };
@@ -1289,18 +1310,13 @@ server.tool(
 );
 
 registerConfirmedTools(server, vault, briefProposal);
+registerHistoryTools(server, vault);
 registerOpenLoopsV2McpTools(server, vault);
 registerGraphifyMcpTools(server, vault);
 
 // ============================================================================
 // Helpers
 // ============================================================================
-function memoryNotFound(itemUid: string) {
-  return toolError(vault.getDedicatedOpenLoop(itemUid)
-    ? `${itemUid} is a dedicated loop, not a memory. Read it with vault_get_open_loop, snooze it with vault_request_loop_snooze, and close it with vault_resolve_open_loop.`
-    : `Memory item not found: ${itemUid}`);
-}
-
 function briefItem(item: { itemUid: string; title: string; project: string; memoryType: string; subject: string; summary: string; status: string; priority: string; promoted: boolean; tags: string[]; createdAt: string }) {
   return {
     item_uid: item.itemUid,

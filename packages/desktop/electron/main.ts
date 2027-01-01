@@ -106,7 +106,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const vault = new Vault();
 const asUser = userActions(vault);
 vault.initialize();
-vault.startAutomaticBackups((line) => console.log(`[vault] ${line}`));
+vault.startMaintenance((line) => console.log(`[vault] ${line}`));
 
 function runVaultOperation<T>(operation: () => T) {
   try {
@@ -1771,6 +1771,7 @@ function formatCompactRecallContext(
   return [
     'Vault recall snapshot:',
     pack.contextSummary ? `Summary: ${pack.contextSummary}` : '',
+    pack.aiNote ?? '',
     `Candidates scanned: ${pack.totalCandidates}`,
     ...items.map((match) => {
       const reasonText = match.reasons.length > 0 ? ` | why: ${match.reasons.join(', ')}` : '';
@@ -2341,37 +2342,13 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('vault:updateMemory', (_, uid, updates) => {
-    try {
-      return { success: true, data: vault.updateMemory(uid, updates) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:promoteMemory', (_, uid) => {
-    try {
-      return { success: true, data: vault.promoteMemory(uid) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:archiveMemory', (_, uid) => {
-    try {
-      return { success: true, data: vault.archiveMemory(uid) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:resolveLoop', (_, input) => {
-    try {
-      return { success: true, data: vault.resolveLoop(input) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
+  ipcMain.handle('vault:updateMemory', (_, uid, updates) => runVaultOperation(() => asUser.updateMemory(uid, updates)));
+  ipcMain.handle('vault:getMemoryHistory', (_, uid) => runVaultOperation(() => vault.getMemoryHistory(uid)));
+  ipcMain.handle('vault:getMemoryVersion', (_, uid, versionId) => runVaultOperation(() => vault.getMemoryVersion(uid, versionId)));
+  ipcMain.handle('vault:restoreMemoryVersion', (_, uid, versionId) => runVaultOperation(() => asUser.restoreMemoryVersion(uid, versionId)));
+  ipcMain.handle('vault:promoteMemory', (_, uid) => runVaultOperation(() => asUser.promoteMemory(uid)));
+  ipcMain.handle('vault:archiveMemory', (_, uid) => runVaultOperation(() => asUser.archiveMemory(uid)));
+  ipcMain.handle('vault:resolveLoop', (_, input) => runVaultOperation(() => asUser.resolveLoop(input)));
 
   ipcMain.handle('vault:listProjectProposals', (_, query) => {
     try {

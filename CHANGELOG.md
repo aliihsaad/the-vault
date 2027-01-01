@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Makes promotion honest: only you promote, and promoting never hides open work. Makes the tools and skills say what Vault really does, and shows all open loops in one list.
+Makes promotion honest: only you promote, and promoting never hides open work. Makes the tools and skills say what Vault really does, and shows all open loops in one list. Asks you before anything that can't be undone. Keeps every older version of a memory, and makes "saved" mean saved.
 
 - Promotion: promoted is now a label next to the status. Before, it replaced the status, so a promoted memory's open loop disappeared from every list and could not be closed in a batch. Merging into a promoted memory did the same.
 - Promotion: Vault no longer promotes memories by itself, neither for being recalled often nor on the AI's advice when saving. Being in the same project was enough to count as used, so a handful of recalls that found nothing could promote a whole project. Memories in heavy use are now suggested in Agent Review and through `vault_list_project_proposals`, at most 10 at a time, and only promoted when you accept.
@@ -25,6 +25,23 @@ Makes promotion honest: only you promote, and promoting never hides open work. M
 - Skills: corrected for both clients. They create a project before saving to it, cover both kinds of loops, save a finished fix as `resolved`, and link memories to their session. Vault Collab is explained only in its own skills. Install them again under Settings -> Client setup, which now shows when an installed guide is out of date and backs it up before replacing it.
 - Tests: every tool call in the skills, the README and the desktop prompts is compared with the real server.
 - CLI: errors are shown as one message, and recall says when a project doesn't exist.
+- Your yes: Vault asks you itself, in the client you are using, before it deletes a memory for good, merges projects, answers a suggestion, snoozes a dedicated loop, turns off or bypasses a project's gate, or converts a project's type. Before, an agent could approve its own requests, and Vault recorded them as yours. If the client can't show questions, the request waits in the desktop app under Reviews; gate changes and conversions are refused there.
+- Merging: needs an existing project of the same kind, shows what will move and copies the database first. Either everything moves or nothing does. Before, a misspelled target created a new project. Projects whose type or gate had ever changed can be merged now.
+- Deleting: removes the file and every reference to the memory. Deleting a project in the desktop app asks where its contents should go.
+- Recall: archived memories and memories waiting for deletion no longer show up. Search still finds them.
+- Suggestions: a rejected one stays away.
+- Graphify: the graph tools no longer run a program that the agent names.
+- Log: says who really did something, you or the named client.
+- History: every change to a memory's text keeps the version before it, with the date and who replaced it. The database does this itself, so edits by an older Vault process are kept too. See and put back versions in the Memory Bank, or with `vault_get_memory_history` and `vault_restore_memory_version`. History starts with this version.
+- MCP: `vault_update_memory` can change `content`, `routine_type`, `related_item_ids` and `related_files`, and refuses an empty title, subject or summary. `vault_get_memory_detail` says how many older versions there are, and no longer repeats the text as `fileContent`.
+- Saving: a change is made completely or not at all. Before, a file or log file that couldn't be written could turn a finished change into an error, and trying again stored it twice. Now the change counts, the reply says `file_pending`, and the file follows.
+- Saving: saving the same memory again returns the one that is there, with `already_saved`, and closing a loop twice stores its note once.
+- Saving: a power cut can no longer undo a change that was confirmed.
+- Desktop: the edit form sends only what you changed. Before, adding one tag could undo an agent's correction made while the form was open.
+- Files: once a day Vault compares every memory with its Markdown file and repairs what differs, without deleting anything. `vault verify` does it at once. After a restored backup it brings back what was saved since, from the files.
+- Files: the vault folder can move to another computer, also from Windows to Linux. Before, files weren't found, and changes were written to the old place.
+- Files: restoring an archived memory moves its file out of the archive folder.
+- Recall: says when AI ranking or the AI summary failed, and why. The log records AI as used only when it was.
 
 ## v0.7.0 - 2026-12-25
 

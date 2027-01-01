@@ -113,7 +113,7 @@ function forgetReferences(db: DB, deleted: string[]): FileJob[] {
       const after = before.filter((uid) => !gone.has(uid));
       if (gone.has(itemUid) || after.length === before.length) return [];
       db.update(memoryItems).set({ relatedItemIdsJson: JSON.stringify(after) }).where(eq(memoryItems.itemUid, itemUid)).run();
-      return [{ kind: 'follow', itemUid }];
+      return [{ kind: 'write', itemUid }];
     });
 }
 

@@ -11,7 +11,7 @@ import { eq } from 'drizzle-orm';
 import { tasks } from '../database/schema.js';
 import { isDiscarded } from './discarded.js';
 import { logActivity } from './log.service.js';
-import { updateMemory } from './retrieve.service.js';
+import { updateMemory } from './memory-update.service.js';
 import { getMemoryItemSnapshot } from './agent-duties.service.js';
 import { getTask } from './task.service.js';
 import { now } from '../utils/datetime.js';
@@ -56,7 +56,6 @@ export interface DutyApplyResult {
  */
 export function applyDutyTaskResult(
   db: DB,
-  vaultRoot: string,
   logsPath: string,
   taskUid: string,
 ): DutyApplyResult {
@@ -123,7 +122,7 @@ export function applyDutyTaskResult(
     return finish(db, logsPath, task, { applied: false, appliedFields: [], reason: 'no_applicable_changes' });
   }
 
-  const updated = updateMemory(db, vaultRoot, logsPath, item.itemUid, updates);
+  const updated = updateMemory(db, logsPath, item.itemUid, updates);
   if (!updated) {
     return finish(db, logsPath, task, { applied: false, appliedFields: [], reason: 'update_failed' });
   }

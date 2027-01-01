@@ -75,7 +75,7 @@ describe('enrichAfterSave', () => {
 
     const updates: Array<Partial<MemoryItem>> = [];
     await enrichAfterSave(makeItem(), (_uid, update) => {
-      updates.push(update);
+      updates.push(update({ tagsJson: '[]' }));
       return null;
     });
 
@@ -86,16 +86,16 @@ describe('enrichAfterSave', () => {
     expect(prompts.some((p) => /polish|rewrite|improve/i.test(p.systemPrompt))).toBe(false);
   });
 
-  it('still merges AI-suggested tags additively', async () => {
+  it('adds AI-suggested tags to the tags the memory has by then', async () => {
     setEnrichmentClient(truncatingClient([]));
 
     const updates: Array<Partial<MemoryItem>> = [];
     await enrichAfterSave(makeItem(), (_uid, update) => {
-      updates.push(update);
+      updates.push(update({ tagsJson: '["added-meanwhile"]' }));
       return null;
     });
 
-    const merged = updates.find((update) => update.tags)?.tags;
-    expect(merged).toEqual(expect.arrayContaining(['git-workflow', 'github', 'git']));
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.tags).toEqual(expect.arrayContaining(['added-meanwhile', 'github', 'git']));
   });
 });

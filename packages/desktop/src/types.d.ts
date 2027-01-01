@@ -34,6 +34,9 @@ import type {
   LegacyLoopCandidateReport,
   ListDedicatedOpenLoopsInput,
   ListDedicatedOpenLoopsResult,
+  MemoryHistory,
+  MemoryUpdates,
+  MemoryVersion,
   MergeProjectResult,
   OpenLoopMutationResult,
   OpenLoopShadowTelemetry,
@@ -47,6 +50,7 @@ import type {
   RequestLoopSnoozeResult,
   ResolveOpenLoopInput,
   ResolveOpenLoopResult,
+  RestoredMemory,
   SnoozeDecisionResult,
   SaveGraphifyRuntimeConfigInput,
   SaveVaultCollabRuntimeConfigInput,
@@ -215,7 +219,8 @@ declare global {
   }
 
   interface VaultMemoryDetail extends VaultMemory {
-    fileContent: string | null;
+    /** How many versions the history has. */
+    olderVersions: number;
   }
 
   type VaultProposalType = 'description' | 'relationship' | 'merge' | 'promotion';
@@ -693,7 +698,10 @@ declare global {
       summary?: string;
       limit?: number;
     }) => Promise<VaultResponse<VaultSimilarMemoryMatch[]>>;
-    updateMemory: (uid: string, updates: Partial<VaultMemory>) => Promise<VaultResponse<VaultMemory | null>>;
+    getMemoryHistory: (uid: string) => Promise<VaultResponse<MemoryHistory | null>>;
+    getMemoryVersion: (uid: string, versionId: number) => Promise<VaultResponse<MemoryVersion | null>>;
+    restoreMemoryVersion: (uid: string, versionId: number) => Promise<VaultResponse<RestoredMemory | null>>;
+    updateMemory: (uid: string, updates: MemoryUpdates) => Promise<VaultResponse<VaultMemory | null>>;
     promoteMemory: (uid: string) => Promise<VaultResponse<VaultMemory | null>>;
     archiveMemory: (uid: string) => Promise<VaultResponse<VaultMemory | null>>;
     resolveLoop: (input: VaultResolveLoopInput) => Promise<VaultResponse<VaultMemory | null>>;

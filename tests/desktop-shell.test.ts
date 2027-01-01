@@ -40,7 +40,7 @@ describe('desktop shell navigation', () => {
   const claudeCollabSkillSource = readFileSync(join(process.cwd(), 'skills/claude-vault-collab-skill.md'), 'utf8');
 
   it('backs up the vault database while the app runs', () => {
-    expect(electronMainSource).toContain('vault.startAutomaticBackups(');
+    expect(electronMainSource).toContain('vault.startMaintenance(');
     expect(electronMainSource).toContain('taskExecutor.startAfter(');
   });
 

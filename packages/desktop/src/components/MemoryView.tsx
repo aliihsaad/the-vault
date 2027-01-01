@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { Archive, Clock3, Database, FileText, Filter, Link2, Pencil, RefreshCw, Save, Search, Sparkles, Tags, X } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { matchesStatusFilter } from '../cockpit-metrics.js';
+import { buildDraft, changedFields, parseFlexibleList, parseLineList, parseTagLikeList, type MemoryDraft } from '../memory-form.js';
 import { DayGroupedList } from './DayGroupedList.js';
+import { MemoryHistory } from './MemoryHistory.js';
 
 const ROUTINE_TYPE_OPTIONS = [
   '',
@@ -25,21 +27,6 @@ const MEMORY_TYPE_OPTIONS: VaultMemoryType[] = [
   'handoff',
   'reference',
 ];
-
-type MemoryDraft = {
-  title: string;
-  subject: string;
-  summary: string;
-  content: string;
-  status: VaultStatusValue;
-  priority: VaultPriorityValue;
-  routineType: string;
-  tagsText: string;
-  keywordsText: string;
-  nextStepsText: string;
-  relatedItemIdsText: string;
-  relatedFilesText: string;
-};
 
 type SaveComposerDraft = VaultMemoryComposerDraft;
 
@@ -70,7 +57,7 @@ export function MemoryView({
   const [draft, setDraft] = useState<MemoryDraft | null>(null);
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [busyAction, setBusyAction] = useState<'save' | 'promote' | 'demote' | 'archive' | null>(null);
+  const [busyAction, setBusyAction] = useState<'save' | 'promote' | 'demote' | 'archive' | 'restore' | null>(null);
   const [composerDraft, setComposerDraft] = useState<SaveComposerDraft>(buildInitialComposerDraft());
   const [creatingMemory, setCreatingMemory] = useState(false);
   const [composerPathPreview, setComposerPathPreview] = useState('');
@@ -382,25 +369,20 @@ export function MemoryView({
       return;
     }
 
+    const changes = changedFields(selectedDetail, draft);
+    if (Object.keys(changes).length === 0) {
+      setError(null);
+      setMessage('Nothing was changed.');
+      setIsEditing(false);
+      return;
+    }
+
     setBusyAction('save');
     setError(null);
     setMessage(null);
 
     try {
-      const response = await window.vaultAPI.updateMemory(selectedDetail.itemUid, {
-        title: draft.title.trim(),
-        subject: draft.subject.trim(),
-        summary: draft.summary.trim(),
-        content: draft.content.trim() || null,
-        status: draft.status,
-        priority: draft.priority,
-        routineType: draft.routineType.trim() || null,
-        tags: parseTagLikeList(draft.tagsText),
-        keywords: parseTagLikeList(draft.keywordsText),
-        nextSteps: parseLineList(draft.nextStepsText),
-        relatedItemIds: parseFlexibleList(draft.relatedItemIdsText),
-        relatedFiles: parseFlexibleList(draft.relatedFilesText),
-      });
+      const response = await window.vaultAPI.updateMemory(selectedDetail.itemUid, changes);
 
       if (!response.success || !response.data) {
         throw new Error(response.error || 'Failed to update memory');
@@ -484,6 +466,32 @@ export function MemoryView({
       await refreshSelectedMemory(response.data.itemUid);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to archive memory');
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handlePutBack(versionId: number) {
+    if (!selectedDetail) {
+      return;
+    }
+
+    setBusyAction('restore');
+    setError(null);
+    setMessage(null);
+
+    try {
+      const response = await window.vaultAPI.restoreMemoryVersion(selectedDetail.itemUid, versionId);
+      if (!response.success || !response.data) {
+        throw new Error(response.error || 'Failed to put this version back');
+      }
+
+      setMessage(response.data.restored.length > 0
+        ? `Put an older version of ${response.data.title} back. The text it replaced is in the history.`
+        : 'The memory says this already.');
+      await refreshSelectedMemory(response.data.itemUid);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to put this version back');
     } finally {
       setBusyAction(null);
     }
@@ -1425,14 +1433,20 @@ export function MemoryView({
                       </div>
                     ) : null}
 
-                    {(selectedDetail.fileContent || selectedDetail.content) ? (
+                    {selectedDetail.content ? (
                       <div className="mb-detail-section">
                         <span className="mb-detail-section-title"><FileText size={12} />Content</span>
                         <div className="mb-content-box">
-                          {selectedDetail.fileContent || selectedDetail.content}
+                          {selectedDetail.content}
                         </div>
                       </div>
                     ) : null}
+
+                    <MemoryHistory
+                      memory={selectedDetail}
+                      disabled={busyAction !== null}
+                      onPutBack={(versionId) => void handlePutBack(versionId)}
+                    />
 
                     {selectedDetail.vaultPath ? (
                       <div className="mb-detail-section">
@@ -1449,44 +1463,6 @@ export function MemoryView({
       )}
     </div>
   );
-}
-
-function buildDraft(detail: VaultMemoryDetail): MemoryDraft {
-  return {
-    title: detail.title,
-    subject: detail.subject,
-    summary: detail.summary,
-    content: detail.content || '',
-    status: detail.status,
-    priority: detail.priority,
-    routineType: detail.routineType || '',
-    tagsText: detail.tags.join(', '),
-    keywordsText: detail.keywords.join(', '),
-    nextStepsText: detail.nextSteps.join('\n'),
-    relatedItemIdsText: detail.relatedItemIds.join('\n'),
-    relatedFilesText: detail.relatedFiles.join('\n'),
-  };
-}
-
-function parseTagLikeList(value: string): string[] {
-  return value
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-}
-
-function parseLineList(value: string): string[] {
-  return value
-    .split(/\r?\n/)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-}
-
-function parseFlexibleList(value: string): string[] {
-  return value
-    .split(/[\r\n,]+/)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
 }
 
 function buildInitialComposerDraft(project = ''): SaveComposerDraft {

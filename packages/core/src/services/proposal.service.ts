@@ -369,7 +369,7 @@ function applyProposal(
     case 'merge':
       return mergeProject(db, vaultRoot, logsPath, { ...payload, actor, expected });
     case 'promotion':
-      if (!promoteMemory(db, logsPath, payload.itemUid)) throw new Error(`Memory not found: ${payload.itemUid}`);
+      if (!promoteMemory(db, logsPath, payload.itemUid, 'user')) throw new Error(`Memory not found: ${payload.itemUid}`);
       return undefined;
   }
 }

@@ -65,6 +65,31 @@ export const memoryItems = sqliteTable(
 );
 
 // ---------------------------------------------------------------------------
+// memory_versions — The text a change replaced. Written by a trigger only, see
+// createHistorySchema in connection.ts. Null: this field didn't change then.
+// ---------------------------------------------------------------------------
+export const memoryVersions = sqliteTable(
+  'memory_versions',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    itemUid: text('item_uid').notNull(),
+    replacedAt: text('replaced_at').notNull(),
+    // Null when a Vault process from before the history made the change.
+    replacedBy: text('replaced_by'),
+    title: text('title'),
+    subject: text('subject'),
+    summary: text('summary'),
+    // Empty: there was no full text.
+    content: text('content'),
+    nextStepsJson: text('next_steps_json'),
+    keywordsJson: text('keywords_json'),
+    tagsJson: text('tags_json'),
+    relatedFilesJson: text('related_files_json'),
+  },
+  (table) => [index('idx_memory_versions_item').on(table.itemUid, table.id)],
+);
+
+// ---------------------------------------------------------------------------
 // projects
 // ---------------------------------------------------------------------------
 export const projects = sqliteTable('projects', {

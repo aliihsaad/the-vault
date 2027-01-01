@@ -25,7 +25,7 @@ export function loopIdentity(loop: OpenLoopIdentity) {
   };
 }
 
-/** What a recall covered: whether the project exists, and how many loops it left out. */
+/** What a recall covered: whether the project exists, whether AI helped, and how many loops it left out. */
 export function recallScope(pack: MemoryPack, loopsShown = pack.openLoops.length) {
   return {
     ...(pack.unknownProject ? {
@@ -34,6 +34,7 @@ export function recallScope(pack: MemoryPack, loopsShown = pack.openLoops.length
         note: 'This project does not exist, so nothing in it was searched. If it is new, ask the user before calling vault_create_project.',
       },
     } : {}),
+    ...(pack.aiNote ? { ai_note: pack.aiNote } : {}),
     open_loops_total: pack.openLoopTotal,
     snoozed_loops: pack.snoozedLoops,
     open_loops_note: describeRankedLoops(loopsShown, pack.openLoopTotal, pack.snoozedLoops),

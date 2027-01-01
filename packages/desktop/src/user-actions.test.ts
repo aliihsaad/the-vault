@@ -74,6 +74,23 @@ describe('what the user does in the app is theirs, whatever the window says', ()
     expect(vault.getMemoryDetail(uid)).toBeNull();
   });
 
+  it('changes, closes, promotes and archives memories, and puts old versions back', () => {
+    const uid = vault.saveMemory({
+      title: 'Login fix', project: 'Shop', memoryType: 'decision', subject: 'login', summary: 'Use cookies.', nextSteps: ['Ship it'],
+    }).item.itemUid;
+    asUser.updateMemory(uid, { summary: 'Use tokens.' });
+    const [version] = vault.getMemoryHistory(uid)!.versions;
+    expect(version!.replacedBy).toBe('user');
+
+    expect(asUser.restoreMemoryVersion(uid, version!.versionId)).toMatchObject({ summary: 'Use cookies.' });
+    asUser.resolveLoop({ itemUid: uid, outcome: 'fixed' });
+    asUser.promoteMemory(uid);
+    asUser.archiveMemory(uid);
+
+    const logged = vault.getRecentLogs(200).filter(({ targetItemId, sourceClient }) => targetItemId === uid && sourceClient === 'user');
+    expect(logged.map(({ actionType }) => actionType).reverse()).toEqual(['update', 'update', 'resolve_loop', 'promote', 'archive']);
+  });
+
   it('merges a project the way the preview said', () => {
     save('shop old', 'Old notes');
     const preview = asUser.previewProjectMerge('shop old', 'Shop');

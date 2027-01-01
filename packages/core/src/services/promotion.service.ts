@@ -4,16 +4,16 @@
 // never decides whether work is open, closed or a draft.
 // ============================================================================
 
-import { eq, inArray, sql } from 'drizzle-orm';
+import { inArray, sql } from 'drizzle-orm';
 import { memoryItems } from '../database/schema.js';
 import { now } from '../utils/datetime.js';
 import { isDiscarded } from './discarded.js';
 import { refuseNextStepsInBrain } from './brain-guard.js';
-import { logActivity } from './log.service.js';
-import { mapMemoryRow, persistMemoryFile, type MemoryRow } from './memory-record.js';
+import type { MemoryRow } from './memory-record.js';
+import { changeMemory, VAULT_ITSELF, writeMemory } from './memory-write.service.js';
 import { parseNextSteps } from './open-loop-reader.service.js';
 import { getProject } from './project.service.js';
-import type { MemoryItem, MemoryUpdates } from '../types/index.js';
+import type { MemoryItem, MemoryUpdates, WrittenMemory } from '../types/index.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type * as schema from '../database/schema.js';
 
@@ -61,33 +61,18 @@ export function promoteMemory(
   db: DB,
   logsPath: string,
   itemUid: string,
-): MemoryItem | null {
-  const row = db.select().from(memoryItems).where(eq(memoryItems.itemUid, itemUid)).get();
-  if (!row) return null;
+  by: string = VAULT_ITSELF,
+): WrittenMemory | null {
+  return writeMemory(db, itemUid, (row) => {
+    const change = resolvePromotion(row, { promoted: true });
+    if (change.status === 'active') refuseNextStepsInBrain(getProject(db, row.project), parseNextSteps(row.nextStepsJson));
 
-  const change = resolvePromotion(row, { promoted: true });
-  if (change.status === 'active') refuseNextStepsInBrain(getProject(db, row.project), parseNextSteps(row.nextStepsJson));
-
-  db.update(memoryItems)
-    .set({ ...change, updatedAt: now() })
-    .where(eq(memoryItems.itemUid, itemUid))
-    .run();
-
-  logActivity(db, logsPath, {
-    sourceClient: 'system',
-    actionType: 'promote',
-    targetItemId: itemUid,
-    project: row.project,
-    status: 'success',
-    message: `Promoted: ${row.title}`,
+    return changeMemory(db, logsPath, row, {
+      values: { ...change, updatedAt: now() },
+      by,
+      log: { actionType: 'promote', message: `Promoted: ${row.title}` },
+    });
   });
-
-  const updated = db.select().from(memoryItems).where(eq(memoryItems.itemUid, itemUid)).get();
-  if (!updated) return null;
-
-  const item = mapMemoryRow(updated);
-  persistMemoryFile(item);
-  return item;
 }
 
 /** Count one use of each memory: it was opened, or it matched a question. */

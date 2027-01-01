@@ -179,6 +179,7 @@ The Vault is:
 - Storage is local-first: memory files and SQLite state live on your machine.
 - MCP clients receive recall packs, not the entire memory store.
 - Destructive cleanup uses lifecycle states and review before final deletion.
+- Every edit keeps the text it replaces, whoever made it, and an older version can be put back.
 - Client setup backs up existing config files before changing them.
 - The desktop setup flow edits only Vault-owned MCP entries and leaves other client config intact.
 - The desktop UI lets you inspect saved memory, file placement, activity logs, project proposals, suggested promotions, and pending-delete flows.
@@ -213,6 +214,8 @@ The Vault is:
 | Project hygiene | Project descriptions, project listing, naming drift handling, duplicate project merging, and relationship tracking. |
 | Lifecycle controls | Reversible memory states such as `active`, `stale`, `archived`, and `pending_delete` before deletion. |
 | Your yes | Vault asks you itself before an agent can delete a memory for good, merge projects, answer a suggestion, snooze a dedicated loop, or loosen a project's gate or type. The question opens in the client you are using. |
+| History | Every change to a memory's text keeps the version before it, with the date and who replaced it. You can put one back in the Memory Bank, and agents can with `vault_restore_memory_version`. |
+| File check | Once a day Vault compares every memory with its Markdown file and repairs what differs, without deleting anything. |
 | Promotion | A label for memories that matter long-term. It raises them in recall and keeps them from being archived automatically. Vault suggests memories in heavy use; you decide. |
 | Task records | Queued task metadata, model routing, executor status, task results, retries, and saved summaries. |
 | Project momentum | Per-project week-over-week activity delta (↑/↓/inactive) shown on the Overview to make stagnating projects visible. |
@@ -285,7 +288,7 @@ Vault Collab is a separate live coordination layer for multi-agent work. The des
 
 ### Memory Bank
 
-The Memory Bank is the main inspection surface for saved project context: search, filter, select a record, inspect metadata, and review the full saved summary without leaving the desktop console.
+The Memory Bank is the main inspection surface for saved project context: search, filter, select a record, inspect metadata, and review the full saved summary without leaving the desktop console. A memory that was changed also shows its older versions, and you can put one back.
 
 ## Install For Normal Use
 
@@ -564,7 +567,7 @@ The Vault avoids immediate destructive cleanup. Low-signal records can move thro
 active -> stale -> archived -> pending_delete -> deleted
 ```
 
-Recall leaves out `archived` and `pending_delete`. The last step always takes your yes and has no undo. This keeps recall quality manageable without silently losing useful history.
+Recall leaves out `archived` and `pending_delete`. The last step always takes your yes and has no undo: it also deletes the memory's older versions. This keeps recall quality manageable without silently losing useful history.
 
 ## Workspace Layout
 
@@ -592,6 +595,7 @@ pnpm test
 pnpm build
 pnpm --filter @the-vault/desktop dev
 pnpm --filter @the-vault/cli dev -- status
+pnpm --filter @the-vault/cli dev -- verify
 pnpm --filter @the-vault/mcp-server dev
 pnpm setup:mcp
 ```
@@ -640,6 +644,25 @@ Secrets and machine-specific files should stay out of Git:
 - client-local settings
 - API keys and runtime state
 
+### Memory Files
+
+The database is the real copy of every memory. The Markdown files under `<Vault root>` are copies that only Vault writes, so that you can read, search and take your memories elsewhere. A change you make in a file doesn't reach the memory.
+
+Once a day, after the backup, Vault compares every memory with its file. `vault verify` on the command line does it at once.
+
+| What it finds | What it does |
+| --- | --- |
+| The file is missing, empty, or doesn't say what the memory says | Writes it again. A file with text that Vault doesn't know is copied to `backups/replaced-files` first. |
+| The file is in another place than the record says | Uses the file it found. |
+| The file is newer than the memory, which happens after a backup was restored | Takes the text into the memory. The older text goes into the memory's history. |
+| A file belongs to no memory | Adds the memory again, unless it was deleted or the same one exists. |
+
+The activity log says what was repaired. If a file can't be written, for example because another program has it open, the memory is saved all the same, and Vault writes the file at its next start.
+
+### Moving The Vault
+
+To take your memories to another computer, close Vault and every MCP client on both, then copy the whole Vault folder. It may come from Windows and go to Linux or macOS. Two things stay behind: choose each project's source folder for its graph again, and paths that are only noted, such as a memory's related files, stay as they were written. The two copies don't sync afterwards.
+
 ### Automatic Backups
 
 While the desktop app or an MCP client is using Vault, the registry database is backed up once a day to `<Vault root>/backups/auto`. Each copy passes an integrity check before older ones are removed. Vault keeps the newest 7, plus one per week for the 4 weeks before those. The memory Markdown files are not included, and the copies are on the same disk, so back up the whole Vault folder elsewhere to survive a disk failure.
@@ -649,6 +672,7 @@ To restore a backup:
 1. Quit the desktop app and every MCP client that uses Vault.
 2. In `<Vault root>/registry`, move `vault.db`, `vault.db-wal` and `vault.db-shm` to another folder. A leftover `-wal` file can damage the restored database.
 3. Copy the backup into `registry` and rename it to `vault.db`.
+4. Start Vault again. The next file check brings back what was saved and changed after the backup, from the Markdown files. `vault verify` does it at once.
 
 ### Background Tasks
 

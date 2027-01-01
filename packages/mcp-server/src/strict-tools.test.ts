@@ -28,8 +28,8 @@ function describedObjects(schema: any, path = ''): Array<{ path: string; schema:
   ];
 }
 
-it('publishes 54 tools that all say they take no other fields', () => {
-  expect(tools).toHaveLength(54);
+it('publishes 56 tools that all say they take no other fields', () => {
+  expect(tools).toHaveLength(56);
   const open = tools.flatMap((tool) => describedObjects(tool.inputSchema)
     .filter(({ schema }) => schema.additionalProperties !== false)
     .map(({ path }) => `${tool.name} ${path}`));

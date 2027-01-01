@@ -58,27 +58,32 @@ import {
   getRoutingTableKey,
 } from './config/settings.js';
 import { saveMemory } from './services/save.service.js';
+import { findMemory, recallContext, getLatest, getMemoryDetail } from './services/retrieve.service.js';
 import {
-  findMemory,
-  recallContext,
-  getLatest,
-  getMemoryDetail,
   updateMemory,
   archiveMemory,
   markMemoryStale,
   markMemoryPendingDelete,
-  resolveLoop,
-  resolveLoopBatch,
-} from './services/retrieve.service.js';
-import { getRecentLogs, logActivity } from './services/log.service.js';
+  restoreMemoryVersion,
+} from './services/memory-update.service.js';
+import { getMemoryHistory, getMemoryVersion } from './services/memory-history.service.js';
+import { resolveLoop, resolveLoopBatch } from './services/loop-resolution.service.js';
+import { getRecentLogs, isBehindLogFile, logActivity } from './services/log.service.js';
 import { backupDatabaseIfDue } from './services/backup.service.js';
 import { promoteMemory } from './services/promotion.service.js';
 import { suggestPromotions } from './services/promotion-suggestion.service.js';
 import { listFileJobs, runFileQueue } from './services/memory-file-queue.service.js';
+import {
+  checkMemoryFiles,
+  claimFileCheck,
+  describeFileCheck,
+  finishFileCheck,
+  requestFileCheck,
+} from './services/memory-file-check.service.js';
 import { deleteMemories, planMemoryDeletion } from './services/memory-deletion.service.js';
 import { getProjectContents, removeEmptyProject } from './services/project-removal.service.js';
 import { mergeProject, planProjectMerge } from './services/project-merge.service.js';
-import { listWaitingFiles, repairPromotions, writeWaitingFiles } from './services/promotion-repair.service.js';
+import { repairPromotions } from './services/promotion-repair.service.js';
 import { claimMemoryCleanUp, claimTaskRunner, releaseTaskRunner, type TaskRunnerClaim } from './services/task-runner.service.js';
 import {
   createTask as createTaskService,
@@ -208,6 +213,11 @@ import type {
   RecallQuery,
   MemoryItem,
   MemoryUpdates,
+  WrittenMemory,
+  FileCheckResult,
+  MemoryHistory,
+  MemoryVersion,
+  RestoredMemory,
   MemoryItemDetail,
   MemoryPack,
   OpenLoop,
@@ -353,7 +363,7 @@ export class Vault {
   private dbPath: string;
   private logsPath: string;
   private initialized = false;
-  private backupTimers: NodeJS.Timeout[] = [];
+  private maintenanceTimers: NodeJS.Timeout[] = [];
   private readonly fileTimers = new Set<NodeJS.Timeout>();
 
   constructor(rootPath?: string) {
@@ -380,7 +390,11 @@ export class Vault {
     seedDefaultSettings(this.db);
     seedOpenLoopPolicies(this.db);
 
-    // 4. Repair what older versions promoted, and finish file work that was left
+    // 4. See whether an older database was put back, before anything is logged
+    if (isBehindLogFile(this.db, this.logsPath)) requestFileCheck(this.db);
+
+    // 5. Repair what older versions promoted, and then write the files that are
+    // behind, such as those of the repaired memories
     this.repairPromotions();
     this.finishFileJobs();
 
@@ -394,15 +408,11 @@ export class Vault {
     } catch (error) {
       this.logError(`Repairing promotions failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-
-    this.inBackground('Updating repaired files', () => listWaitingFiles(this.db), (itemUids) => {
-      writeWaitingFiles(this.db, itemUids);
-    });
   }
 
-  /** Files that couldn't move or be removed when their record did. */
+  /** Files that couldn't be written, moved or removed when their record changed. */
   private finishFileJobs(): void {
-    this.inBackground('Moving memory files', () => listFileJobs(this.db), (jobs) => {
+    this.inBackground('Writing memory files', () => listFileJobs(this.db), (jobs) => {
       runFileQueue(this.db, jobs);
     });
   }
@@ -450,7 +460,7 @@ export class Vault {
    * Close the Vault and release resources.
    */
   close(): void {
-    this.stopAutomaticBackups();
+    this.stopMaintenance();
     this.stopFileTimers();
     closeDatabase();
     this.initialized = false;
@@ -460,44 +470,77 @@ export class Vault {
    * Reset the connection (for testing).
    */
   reset(): void {
-    this.stopAutomaticBackups();
+    this.stopMaintenance();
     this.stopFileTimers();
     resetConnection();
     this.initialized = false;
   }
 
   /**
-   * Back up the database once a day for as long as this process runs. Checks
-   * shortly after start-up, then hourly, because clients stay open for days.
+   * Once a day for as long as this process runs: back up the database, and then
+   * check the memory files. Looks whether that is due shortly after start-up,
+   * then hourly, because clients stay open for days.
    */
-  startAutomaticBackups(
+  startMaintenance(
     report: (line: string) => void,
     { firstCheckMs = 60_000, intervalMs = 60 * 60_000 } = {},
   ): void {
-    this.stopAutomaticBackups();
-    this.backupTimers = [
-      setTimeout(() => void this.runBackupCheck(report), firstCheckMs),
-      setInterval(() => void this.runBackupCheck(report), intervalMs),
-    ];
+    this.stopMaintenance();
+    const run = () => void this.runMaintenance(report);
+    this.maintenanceTimers = [setTimeout(run, firstCheckMs), setInterval(run, intervalMs)];
     // A pending check must not keep a finished process alive.
-    this.backupTimers.forEach((timer) => timer.unref());
+    this.maintenanceTimers.forEach((timer) => timer.unref());
     report('automatic backups are on');
   }
 
-  private stopAutomaticBackups(): void {
-    this.backupTimers.forEach((timer) => clearTimeout(timer));
-    this.backupTimers = [];
+  private stopMaintenance(): void {
+    this.maintenanceTimers.forEach((timer) => clearTimeout(timer));
+    this.maintenanceTimers = [];
   }
 
-  private async runBackupCheck(report: (line: string) => void): Promise<void> {
-    try {
+  private async runMaintenance(report: (line: string) => void): Promise<void> {
+    await this.maintain('database backup', report, async () => {
       const path = await backupDatabaseIfDue(this.vaultRoot);
       if (path) report(`database backed up to ${path}`);
+    });
+    await this.maintain('memory file check', report, async () => {
+      if (!this.initialized || !claimFileCheck(this.db)) return;
+      const result = await checkMemoryFiles(this.db, this.logsPath, () => this.pauseWhileOpen());
+      finishFileCheck(this.db);
+      report(describeFileCheck(result));
+    });
+  }
+
+  private async maintain(what: string, report: (line: string) => void, work: () => Promise<void>): Promise<void> {
+    try {
+      await work();
     } catch (error) {
-      const message = `database backup failed: ${error instanceof Error ? error.message : String(error)}`;
+      const message = `${what} failed: ${error instanceof Error ? error.message : String(error)}`;
       report(message);
       this.logError(message);
     }
+  }
+
+  /** Ends after a moment, or never when the vault is closed meanwhile, so that nothing goes on without it. */
+  private pauseWhileOpen(): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.fileTimers.delete(timer);
+        resolve();
+      }, FILE_BATCH_PAUSE_MS).unref();
+      this.fileTimers.add(timer);
+    });
+  }
+
+  /**
+   * Compare every memory with its Markdown file now, and bring the two together.
+   * Happens once a day by itself, see startMaintenance.
+   */
+  async checkMemoryFiles(): Promise<FileCheckResult> {
+    this.ensureInitialized();
+    const result = await checkMemoryFiles(this.db, this.logsPath);
+    finishFileCheck(this.db);
+    return result;
   }
 
   // =========================================================================
@@ -566,7 +609,7 @@ export class Vault {
   }
 
   /**
-   * Get full detail for a memory item (with file content).
+   * Get full detail for a memory item.
    */
   getMemoryDetail(itemUid: string, options?: MemoryDetailOptions): MemoryItemDetail | null {
     this.ensureInitialized();
@@ -592,38 +635,63 @@ export class Vault {
   }
 
   /**
-   * Update metadata of a memory item.
+   * Change a memory item. `by` says who does it, for the log and the history.
    */
-  updateMemory(itemUid: string, updates: MemoryUpdates): MemoryItem | null {
+  updateMemory(itemUid: string, updates: MemoryUpdates, by?: string): WrittenMemory | null {
     this.ensureInitialized();
-    const updated = updateMemory(this.db, this.vaultRoot, this.logsPath, itemUid, updates);
+    const updated = updateMemory(this.db, this.logsPath, itemUid, updates, by);
     if (updated) {
       this.markGraphifyStaleAfterMemoryChange(updated, updates);
     }
     return updated;
   }
 
+  /** What a memory said before, or null when there is no such memory. */
+  getMemoryHistory(itemUid: string): MemoryHistory | null {
+    this.ensureInitialized();
+    return getMemoryHistory(this.db, itemUid);
+  }
+
+  /** One older version in full, or null when the memory has no such version. */
+  getMemoryVersion(itemUid: string, versionId: number): MemoryVersion | null {
+    this.ensureInitialized();
+    return getMemoryVersion(this.db, itemUid, versionId);
+  }
+
+  /** Give a memory the text of an older version. That can be undone, because it is an edit like any other. */
+  restoreMemoryVersion(itemUid: string, versionId: number, by?: string): RestoredMemory | null {
+    this.ensureInitialized();
+    const restored = restoreMemoryVersion(this.db, this.logsPath, itemUid, versionId, by);
+    if (restored && restored.restored.length > 0) {
+      this.markGraphifyStaleAfterMemoryChange(
+        restored,
+        Object.fromEntries(restored.restored.map((field) => [field, restored[field]])),
+      );
+    }
+    return restored;
+  }
+
   /**
    * Mark a memory item as important. Its status stays as it is.
    */
-  promoteMemory(itemUid: string): MemoryItem | null {
+  promoteMemory(itemUid: string, by?: string): WrittenMemory | null {
     this.ensureInitialized();
-    return promoteMemory(this.db, this.logsPath, itemUid);
+    return promoteMemory(this.db, this.logsPath, itemUid, by);
   }
 
   /**
    * Archive a memory item.
    */
-  archiveMemory(itemUid: string): MemoryItem | null {
+  archiveMemory(itemUid: string, by?: string): WrittenMemory | null {
     this.ensureInitialized();
-    return archiveMemory(this.db, this.vaultRoot, this.logsPath, itemUid);
+    return archiveMemory(this.db, this.logsPath, itemUid, by);
   }
 
   /**
    * Mark a memory item as 'stale' (soft warning, still recallable). Returns
    * null if the item is missing or promoted.
    */
-  markMemoryStale(itemUid: string): MemoryItem | null {
+  markMemoryStale(itemUid: string): WrittenMemory | null {
     this.ensureInitialized();
     return markMemoryStale(this.db, this.logsPath, itemUid);
   }
@@ -632,9 +700,9 @@ export class Vault {
    * Mark a memory item as 'pending_delete'. The agent flags candidates here;
    * only the user can delete it, with deleteMemories.
    */
-  markMemoryPendingDelete(itemUid: string): MemoryItem | null {
+  markMemoryPendingDelete(itemUid: string, by?: string): WrittenMemory | null {
     this.ensureInitialized();
-    return markMemoryPendingDelete(this.db, this.logsPath, itemUid);
+    return markMemoryPendingDelete(this.db, this.logsPath, itemUid, by);
   }
 
   /** What deleting would remove, for asking the user. Throws when one of them can't be deleted. */
@@ -676,9 +744,9 @@ export class Vault {
    * logs a `resolve_loop` activity row so close-rate is observable.
    * See plan vm_-wkwx67j33XDx2aE Step 3.
    */
-  resolveLoop(input: ResolveLoopInput): MemoryItem | null {
+  resolveLoop(input: ResolveLoopInput, by?: string): WrittenMemory | null {
     this.ensureInitialized();
-    const resolved = resolveLoop(this.db, this.logsPath, input);
+    const resolved = resolveLoop(this.db, this.logsPath, input, by);
     if (resolved) {
       this.markGraphifyStaleAfterMemoryChange(resolved, {
         status: resolved.status,
@@ -692,9 +760,9 @@ export class Vault {
    * Resolve multiple explicit open loops with partial success. Each successful
    * item uses the same resolveLoop service path as the single-item API.
    */
-  resolveLoopBatch(input: ResolveLoopBatchInput): ResolveLoopBatchResult {
+  resolveLoopBatch(input: ResolveLoopBatchInput, by?: string): ResolveLoopBatchResult {
     this.ensureInitialized();
-    const result = resolveLoopBatch(this.db, this.logsPath, input);
+    const result = resolveLoopBatch(this.db, this.logsPath, input, by);
     for (const item of result.resolvedItems) {
       this.markGraphifyStaleAfterMemoryChange(item, {
         status: item.status,
@@ -1493,7 +1561,7 @@ export class Vault {
    */
   applyDutyTaskResult(taskUid: string): DutyApplyResult {
     this.ensureInitialized();
-    return applyDutyTaskResultService(this.db, this.vaultRoot, this.logsPath, taskUid);
+    return applyDutyTaskResultService(this.db, this.logsPath, taskUid);
   }
 
   /**
@@ -1555,7 +1623,7 @@ export class Vault {
 
   mergeMemoryItems(keepUid: string, mergeUid: string): MergeMemoryItemsResult | null {
     this.ensureInitialized();
-    return mergeMemoryItemsService(this.db, this.vaultRoot, this.logsPath, keepUid, mergeUid);
+    return mergeMemoryItemsService(this.db, this.logsPath, keepUid, mergeUid);
   }
 
   /** Take, or keep, the role of the one process that runs background tasks. */
@@ -1586,7 +1654,7 @@ export class Vault {
     optionsOrDays?: StaleArchivalOptions | number,
   ): AgentDutyMaintenanceResult {
     this.ensureInitialized();
-    return executeStaleArchivalService(this.db, this.vaultRoot, this.logsPath, optionsOrDays);
+    return executeStaleArchivalService(this.db, this.logsPath, optionsOrDays);
   }
 
   /** Propose promoting heavily used memories. Nothing is promoted until someone accepts. */

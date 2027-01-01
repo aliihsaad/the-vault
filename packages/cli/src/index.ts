@@ -6,7 +6,7 @@
 
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { Vault, MEMORY_TYPES, STATUS_VALUES, PRIORITY_VALUES, SOURCE_APPS } from '@the-vault/core';
+import { Vault, describeFileCheck, MEMORY_TYPES, STATUS_VALUES, PRIORITY_VALUES, SOURCE_APPS } from '@the-vault/core';
 
 const program = new Command();
 const vault = new Vault();
@@ -168,6 +168,8 @@ program
       }
       console.log(chalk.green(`Recall complete (${pack.totalCandidates} candidates, top score: ${pack.topScore}):\n`));
 
+      if (pack.aiNote) console.log(chalk.yellow(`  ${pack.aiNote}\n`));
+
       if (pack.contextSummary) {
         console.log(chalk.bold.white('  Context Summary:'));
         console.log(chalk.dim(`    ${pack.contextSummary}`));
@@ -210,6 +212,28 @@ program
       vault.close();
     } catch (error) {
       fail('✗ Recall failed:', error);
+    }
+  });
+
+// ============================================================================
+// Command: verify
+// ============================================================================
+program
+  .command('verify')
+  .description('Compare every memory with its Markdown file, and repair what differs')
+  .action(async () => {
+    try {
+      vault.initialize();
+      const result = await vault.checkMemoryFiles();
+
+      console.log(chalk.bold.green(`\n  ${describeFileCheck(result)}\n`));
+      for (const path of result.setAside) console.log(chalk.dim(`    Kept a copy: ${path}`));
+      for (const { path, reason } of result.left) console.log(chalk.dim(`    Left alone: ${path}\n      ${reason}`));
+      if (result.setAside.length + result.left.length > 0) console.log();
+
+      vault.close();
+    } catch (error) {
+      fail('✗ Checking the files failed:', error);
     }
   });
 

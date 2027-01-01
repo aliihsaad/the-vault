@@ -20,7 +20,9 @@ You have these Vault MCP tools:
 - `vault_list_projects` — Check known projects before you use a name for the first time, or set up your brain
 - `vault_create_project` — Create a project the user agreed to, or your missing brain (see Projects)
 - `vault_classify_project` — Give a project from an older Vault the type the user told you
-- `vault_update_memory` — Update existing items, snooze a loop with `snoozed_until`, or undo a promotion with `promoted: false`
+- `vault_update_memory` — Correct existing items (see Correcting a Memory), snooze a loop with `snoozed_until`, or undo a promotion with `promoted: false`
+- `vault_get_memory_history` — What an item said before, and who changed it
+- `vault_restore_memory_version` — Put older text back when a change was wrong
 - `vault_promote_memory` — Mark a memory as important long-term, when the user agrees (see Promoting Memories)
 - `vault_archive_memory` — Archive outdated items
 - `vault_resolve_loop` — Close a memory loop when the user confirms it's done
@@ -171,6 +173,8 @@ vault_recall_context({
 ```
 
 If the reply has `unknown_project`, no project has that name and nothing in it was searched. Check the closest names it suggests.
+
+If it has `ai_note`, the AI step failed. The memories are complete, but in Vault's own order and without an AI summary. Tell the user if it keeps happening: the note gives the reason.
 
 **Focus your recall on:**
 - Prior implementation notes for the same feature/module
@@ -353,6 +357,12 @@ For Codex, the most important fields are:
 
 **Always set `source_app` to `"codex"`.**
 
+**Read the reply:**
+
+- `already_saved: true` — this memory was there already, for example because a call was repeated. Nothing was added twice. If `not_applied` names fields, the saved memory has other values there: change them with `vault_update_memory` if yours are right.
+- `file_pending: true` — the memory is saved, and only its Markdown copy has to wait. Vault writes it later. Don't repeat the call.
+- An error means that nothing was saved. Trying again is safe.
+
 ---
 
 ## Saving a Finished Fix
@@ -379,6 +389,25 @@ vault_save_memory({
 Is something still to do? Leave `status` out and put it in `next_steps`, so it shows up as an open loop.
 
 `source_session_id` links a memory to the conversation it came from. It is the environment variable `CODEX_THREAD_ID`: read it in your shell. When there is none, leave the field out. Never make one up.
+
+---
+
+## Correcting a Memory
+
+When something saved is no longer right, correct that memory instead of saving a second one. Send only the fields that change:
+
+```js
+vault_update_memory({ item_uid: "<memory ID>", summary: "<what is true now>" })
+```
+
+`content` replaces the full text, and `content: null` removes it. A list such as `tags` or `next_steps` replaces the whole list, so include the entries that stay.
+
+Vault keeps what it said before. When a correction was wrong, or the user asks what a memory used to say:
+
+1. `vault_get_memory_history({ item_uid: "<memory ID>" })` lists the older versions, newest first: when each was replaced, by whom, and what changed. Add a `version_id` to read one in full.
+2. `vault_restore_memory_version({ item_uid: "<memory ID>", version_id: "<version_id>" })` puts one back. Only the text changes: a closed loop stays closed. What it replaces is kept too, so this can be undone.
+
+Change a memory only through these tools. Its Markdown file is a copy that Vault writes: an edit there doesn't reach the memory, and Vault replaces it.
 
 ---
 
@@ -441,7 +470,7 @@ Vault shows the user what will move, and asks them. To see the same preview with
 
 ## Deleting for Good
 
-A memory that is no longer useful usually only needs `vault_archive_memory`. Deleting removes it and its file, and there is no undo.
+A memory that is no longer useful usually only needs `vault_archive_memory`. Deleting removes it with its file and its older versions, and there is no undo.
 
 1. **Queue it:** `vault_update_memory({ item_uid: "<memory ID>", status: "pending_delete" })`. Recall leaves it out from then on. The automatic clean-up queues memories too, when the user has turned it on.
 2. **See the queue:** `vault_list_pending_deletes()`.

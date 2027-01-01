@@ -1,15 +1,15 @@
 // ============================================================================
 // Vault — Memory File Queue Tests
-// A file follows its record, and only what belongs to Vault changes in it.
+// A file follows its record, and text that Vault doesn't know is kept.
 // ============================================================================
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getDatabase, getRawDatabase } from '../database/connection.js';
 import { Vault } from '../vault.js';
-import { updateMemoryFileHeader } from './file.service.js';
+import { renderMemoryFile } from './file.service.js';
 import { listFileJobs, queueFiles, runFileQueue, type FileJob } from './memory-file-queue.service.js';
 
 let root: string;
@@ -73,38 +73,55 @@ describe('an ID with dashes in a file name', () => {
     writeFileSync(taken, 'Something else.');
     moveRecord(itemUid);
 
-    run([{ kind: 'follow', itemUid }]);
+    run([{ kind: 'write', itemUid }]);
 
     expect(pathOf(itemUid)).toBe(taken.replace(`migration-${id}`, `migration-2-${id}`));
   });
 });
 
-describe('the header of a file', () => {
-  it('changes without touching anything else', () => {
-    const { vaultPath } = save();
-    const before = readFileSync(vaultPath!, 'utf-8');
-    writeFileSync(vaultPath!, `${before.replace('---\n', '---\nmy_field: mine\n')}\n\n   My own note.\n\n\n`);
+/** What was in files before Vault wrote over them. */
+function replacedFiles(): string[] {
+  const folder = join(root, 'backups', 'replaced-files');
+  return existsSync(folder) ? readdirSync(folder).map((name) => readFileSync(join(folder, name), 'utf-8')) : [];
+}
 
-    updateMemoryFileHeader(vaultPath!, { project: 'Storefront' });
-
-    expect(readFileSync(vaultPath!, 'utf-8')).toBe(
-      `${before.replace('---\n', '---\nmy_field: mine\n').replace('project: Shop', 'project: Storefront')}\n\n   My own note.\n\n\n`,
-    );
-  });
-
-  it('stays the same when repeated', () => {
-    const { vaultPath } = save();
-    updateMemoryFileHeader(vaultPath!, { project: 'Storefront' });
-    const once = readFileSync(vaultPath!, 'utf-8');
-    updateMemoryFileHeader(vaultPath!, { project: 'Storefront' });
-    expect(readFileSync(vaultPath!, 'utf-8')).toBe(once);
-  });
-
-  it.each(['No header here.\n', '---\n: [broken\n---\nText\n'])('is left alone when it can not be read: %j', (text) => {
-    const { vaultPath } = save();
+describe('text that Vault does not know', () => {
+  it.each([
+    ['text added to a file', (text: string) => `${text}\nMy own note.\n`],
+    ['a file without a header', () => 'No header here.\n'],
+    ['a file with a broken header', () => '---\n: [broken\n---\nText\n'],
+  ])('is kept when the file is written: %s', (_, change) => {
+    const { itemUid, vaultPath } = save();
+    const text = change(readFileSync(vaultPath!, 'utf-8'));
     writeFileSync(vaultPath!, text);
-    updateMemoryFileHeader(vaultPath!, { project: 'Storefront' });
-    expect(readFileSync(vaultPath!, 'utf-8')).toBe(text);
+
+    vault.updateMemory(itemUid, { priority: 'high' });
+
+    expect(replacedFiles()).toEqual([text]);
+    expect(readFileSync(vaultPath!, 'utf-8')).toBe(renderMemoryFile(vault.getMemoryDetail(itemUid, { countUse: false })!));
+  });
+
+  it.each([
+    ['the text of now', (text: string) => text.replace(/^priority: .*$/m, 'priority: low')],
+    ['the text of now with Windows line ends', (text: string) => text.replace(/\n/g, '\r\n')],
+    ['an empty file', () => ''],
+  ])('is not %s', (_, change) => {
+    const { itemUid, vaultPath } = save();
+    writeFileSync(vaultPath!, change(readFileSync(vaultPath!, 'utf-8')));
+    vault.updateMemory(itemUid, { priority: 'high' });
+    expect(replacedFiles()).toEqual([]);
+  });
+
+  it('is not an earlier version, however old', () => {
+    const { itemUid, vaultPath } = save();
+    const first = readFileSync(vaultPath!, 'utf-8');
+    vault.updateMemory(itemUid, { summary: 'Second.' });
+    vault.updateMemory(itemUid, { nextSteps: ['Third'] });
+    writeFileSync(vaultPath!, first);
+
+    vault.updateMemory(itemUid, { summary: 'Fourth.' });
+
+    expect(replacedFiles()).toEqual([]);
   });
 });
 
@@ -113,24 +130,24 @@ describe('a file that follows its record', () => {
     const { itemUid } = save();
     moveRecord(itemUid);
 
-    expect(run([{ kind: 'follow', itemUid }])).toEqual({ moved: 1, missing: 0, waiting: [] });
+    expect(run([{ kind: 'write', itemUid }])).toEqual({ moved: 1, missing: 0, setAside: [], waiting: [] });
     expect(listFileJobs(db())).toEqual([]);
   });
 
   it("never takes a name another memory's record uses, even when that file is missing", () => {
-    const [mine, other] = [save(), save()];
+    const [mine, other] = [save(), save('Yak')];
     const wanted = mine.vaultPath!.replace('/shop/', '/storefront/');
     getRawDatabase()!.prepare('UPDATE memory_items SET vault_path = ? WHERE item_uid = ?').run(wanted, other.itemUid);
     moveRecord(mine.itemUid);
 
-    run([{ kind: 'follow', itemUid: mine.itemUid }]);
+    run([{ kind: 'write', itemUid: mine.itemUid }]);
 
     expect(pathOf(mine.itemUid)).not.toBe(wanted);
     expect(existsSync(pathOf(mine.itemUid))).toBe(true);
   });
 
   it('is fine for a memory that is gone by now', () => {
-    expect(run([{ kind: 'follow', itemUid: 'vm_gone' }])).toEqual({ moved: 0, missing: 0, waiting: [] });
+    expect(run([{ kind: 'write', itemUid: 'vm_gone' }])).toEqual({ moved: 0, missing: 0, setAside: [], waiting: [] });
   });
 
   it('stays where it is when it lives outside the project folders', () => {
@@ -140,7 +157,7 @@ describe('a file that follows its record', () => {
     getRawDatabase()!.prepare('UPDATE memory_items SET vault_path = ? WHERE item_uid = ?').run(elsewhere, itemUid);
     moveRecord(itemUid);
 
-    run([{ kind: 'follow', itemUid }]);
+    run([{ kind: 'write', itemUid }]);
 
     expect(pathOf(itemUid)).toBe(elsewhere);
     expect(readFileSync(elsewhere, 'utf-8')).toMatch(/^project: Storefront$/m);
@@ -158,8 +175,8 @@ describe('a file that follows its record', () => {
     const { itemUid, vaultPath } = save();
     moveRecord(itemUid);
     const nestedDb = getDatabase(join(nested, 'registry', 'vault.db'));
-    queueFiles(nestedDb, [{ kind: 'follow', itemUid }]);
-    runFileQueue(nestedDb, [{ kind: 'follow', itemUid }]);
+    queueFiles(nestedDb, [{ kind: 'write', itemUid }]);
+    runFileQueue(nestedDb, [{ kind: 'write', itemUid }]);
 
     expect(pathOf(itemUid)).toBe(vaultPath!.replace('/my-vault/projects/shop/', '/my-vault/projects/storefront/'));
     expect(existsSync(pathOf(itemUid))).toBe(true);
@@ -168,7 +185,7 @@ describe('a file that follows its record', () => {
 
 describe('a file that is removed', () => {
   it("stays when it is another memory's", () => {
-    const [gone, other] = [save(), save()];
+    const [gone, other] = [save(), save('Yak')];
 
     run([{ kind: 'remove', itemUid: gone.itemUid, path: other.vaultPath! }]);
 

@@ -1112,8 +1112,8 @@ export function VaultAgentView() {
                             </div>
                           ) : null}
 
-                          {selectedTaskMemory.fileContent || selectedTaskMemory.content ? (
-                            <pre className="snippet-block">{selectedTaskMemory.fileContent || selectedTaskMemory.content}</pre>
+                          {selectedTaskMemory.content ? (
+                            <pre className="snippet-block">{selectedTaskMemory.content}</pre>
                           ) : null}
                         </div>
                       ) : (

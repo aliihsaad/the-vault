@@ -1,7 +1,7 @@
 // ============================================================================
 // Vault — Enrichment Service
-// AI-powered enrichment via OpenRouter. All functions return fallback values
-// on failure — enrichment never blocks save or recall.
+// What AI adds to saving and recalling. Every function here throws when the
+// model fails. Callers go on without it, and say so.
 // ============================================================================
 
 import type { EnrichmentClient } from './openrouter-client.js';
@@ -28,6 +28,11 @@ export function isEnrichmentAvailable(): boolean {
   return client !== null && client.isAvailable() && isSwitchedOn();
 }
 
+/** One line. Providers can send whole pages. */
+export function describeAiError(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
 // ---------------------------------------------------------------------------
 // Save-time enrichment functions
 //
@@ -36,64 +41,29 @@ export function isEnrichmentAvailable(): boolean {
 // cut off at max_tokens, permanently losing the original text.
 // ---------------------------------------------------------------------------
 
-/**
- * Suggest tags for a memory item using AI.
- * Returns empty array on failure.
- */
-export async function suggestTags(text: string, existingTags: string[] = []): Promise<string[]> {
-  if (!isEnrichmentAvailable() || !text || text.length < 50) {
-    return [];
-  }
+/** Tags the memory doesn't have yet. */
+async function suggestTags(text: string, existingTags: string[]): Promise<string[]> {
+  if (text.length < 50) return [];
 
-  try {
-    const result = await client!.complete({
-      systemPrompt: 'Suggest 3-6 lowercase classification tags for the following memory item. Return ONLY a JSON array of strings, e.g. ["tag1", "tag2"]. Do not include tags that are already listed.',
-      userPrompt: `Existing tags: ${JSON.stringify(existingTags)}\n\nContent:\n${text}`,
-      maxTokens: 100,
-      temperature: 0.3,
-      timeoutMs: 5000,
-    });
+  const result = await client!.complete({
+    systemPrompt: 'Suggest 3-6 lowercase classification tags for the following memory item. Return ONLY a JSON array of strings, e.g. ["tag1", "tag2"]. Do not include tags that are already listed.',
+    userPrompt: `Existing tags: ${JSON.stringify(existingTags)}\n\nContent:\n${text}`,
+    maxTokens: 100,
+    temperature: 0.3,
+    timeoutMs: 5000,
+  });
 
-    const parsed = JSON.parse(result.text);
-    if (Array.isArray(parsed)) {
-      return parsed
-        .filter((t): t is string => typeof t === 'string')
-        .map((t) => t.toLowerCase().trim())
-        .filter((t) => t.length > 0 && !existingTags.includes(t));
-    }
-    return [];
-  } catch {
-    return [];
-  }
+  return parseList(result.text)
+    .filter((tag): tag is string => typeof tag === 'string')
+    .map((tag) => tag.toLowerCase().trim())
+    .filter((tag) => tag.length > 0 && !existingTags.includes(tag));
 }
 
-/**
- * Classify the memory type of a text using AI.
- * Returns null on failure (caller's type stands).
- */
-export async function classifyMemoryType(
-  text: string,
-  callerType: string,
-): Promise<string | null> {
-  if (!isEnrichmentAvailable() || !text || text.length < 50) {
-    return null;
-  }
-
-  try {
-    const result = await client!.complete({
-      systemPrompt: `You classify memory items. Valid types: session, summary, decision, plan, artifact, handoff, reference. The caller classified this as "${callerType}". If that seems correct, output "${callerType}". If a different type fits better, output that single type word. Output ONLY the type word, nothing else.`,
-      userPrompt: text,
-      maxTokens: 20,
-      temperature: 0.1,
-      timeoutMs: 5000,
-    });
-
-    const normalized = result.text.toLowerCase().trim();
-    const validTypes = ['session', 'summary', 'decision', 'plan', 'artifact', 'handoff', 'reference'];
-    return validTypes.includes(normalized) ? normalized : null;
-  } catch {
-    return null;
-  }
+/** Models often put a list in a code block, although they are told not to. */
+function parseList(reply: string): unknown[] {
+  const list: unknown = JSON.parse(reply.trim().replace(/^```\w*\s*|\s*```$/g, ''));
+  if (!Array.isArray(list)) throw new Error('The model did not reply with a list.');
+  return list;
 }
 
 // ---------------------------------------------------------------------------
@@ -101,119 +71,85 @@ export async function classifyMemoryType(
 // ---------------------------------------------------------------------------
 
 /**
- * Re-rank recall candidates using LLM scoring.
- * Returns candidates with blended scores (60% deterministic, 40% LLM).
- * Returns original candidates on failure.
+ * Re-rank recall candidates using LLM scoring, with blended scores (60%
+ * deterministic, 40% LLM). Returns null when there is nothing to ask.
  */
 export async function reRankWithLLM(
   query: { project?: string; subject?: string; queryText?: string; keywords?: string[] },
   candidates: RecallMatch[],
-): Promise<RecallMatch[]> {
-  if (!isEnrichmentAvailable() || candidates.length < 3 || candidates.length > 15) {
-    return candidates;
-  }
-
+): Promise<RecallMatch[] | null> {
   const queryDescription = [
     query.queryText,
     query.subject,
     query.keywords?.join(', '),
   ].filter(Boolean).join(' | ');
+  if (!queryDescription || candidates.length < 3 || candidates.length > 15) return null;
 
-  if (!queryDescription) {
-    return candidates;
-  }
+  const candidateList = candidates.map((c, i) => ({
+    idx: i,
+    title: c.item.title,
+    subject: c.item.subject,
+    summary: c.item.summary.slice(0, 200),
+    type: c.item.memoryType,
+  }));
 
-  try {
-    const candidateList = candidates.map((c, i) => ({
-      idx: i,
-      title: c.item.title,
-      subject: c.item.subject,
-      summary: c.item.summary.slice(0, 200),
-      type: c.item.memoryType,
-    }));
+  const result = await client!.complete({
+    systemPrompt: 'Rate the relevance of each memory item to the query. Return ONLY a JSON array of objects: [{"idx": 0, "score": 85}, ...]. Score 0-100 where 100 is perfect match. Consider semantic relevance, not just keyword overlap.',
+    userPrompt: `Query: ${queryDescription}\n\nCandidates:\n${JSON.stringify(candidateList, null, 1)}`,
+    maxTokens: 300,
+    temperature: 0.1,
+    timeoutMs: 3000,
+  });
 
-    const result = await client!.complete({
-      systemPrompt: 'Rate the relevance of each memory item to the query. Return ONLY a JSON array of objects: [{"idx": 0, "score": 85}, ...]. Score 0-100 where 100 is perfect match. Consider semantic relevance, not just keyword overlap.',
-      userPrompt: `Query: ${queryDescription}\n\nCandidates:\n${JSON.stringify(candidateList, null, 1)}`,
-      maxTokens: 300,
-      temperature: 0.1,
-      timeoutMs: 3000,
-    });
-
-    const scores = JSON.parse(result.text) as Array<{ idx: number; score: number }>;
-    if (!Array.isArray(scores)) {
-      return candidates;
+  const scores = new Map<number, number>();
+  for (const entry of parseList(result.text) as Array<{ idx?: unknown; score?: unknown } | null>) {
+    if (typeof entry?.idx === 'number' && typeof entry.score === 'number') {
+      scores.set(entry.idx, Math.max(0, Math.min(100, entry.score)));
     }
-
-    const scoreMap = new Map<number, number>();
-    for (const entry of scores) {
-      if (typeof entry.idx === 'number' && typeof entry.score === 'number') {
-        scoreMap.set(entry.idx, Math.max(0, Math.min(100, entry.score)));
-      }
-    }
-
-    // Blend: 60% deterministic + 40% LLM (normalized to same scale)
-    const maxDeterministic = Math.max(...candidates.map((c) => c.score), 1);
-
-    return candidates
-      .map((c, i) => {
-        const llmScore = scoreMap.get(i);
-        if (llmScore === undefined) {
-          return c;
-        }
-
-        const normalizedDeterministic = (c.score / maxDeterministic) * 100;
-        const blended = (normalizedDeterministic * 0.6) + (llmScore * 0.4);
-
-        return {
-          ...c,
-          score: blended,
-        };
-      })
-      .sort((a, b) => b.score - a.score);
-  } catch {
-    return candidates;
   }
+  if (scores.size === 0) throw new Error('The model replied without scores.');
+
+  // Blend: 60% deterministic + 40% LLM (normalized to same scale)
+  const maxDeterministic = Math.max(...candidates.map((c) => c.score), 1);
+
+  return candidates
+    .map((c, i) => {
+      const llmScore = scores.get(i);
+      if (llmScore === undefined) return c;
+      const normalizedDeterministic = (c.score / maxDeterministic) * 100;
+      return { ...c, score: (normalizedDeterministic * 0.6) + (llmScore * 0.4) };
+    })
+    .sort((a, b) => b.score - a.score);
 }
 
 /**
  * Generate a 2-3 sentence summary of recalled context, grounded strictly in the
- * given items. Callers pass only strong matches. Returns null on failure, when
- * the model finds nothing relevant, or when its reply was cut off.
+ * given items. Callers pass only strong matches. Returns null when the model
+ * finds nothing relevant.
  */
 export async function generateContextSummary(
   query: { project?: string; subject?: string; queryText?: string },
   topItems: MemoryItem[],
 ): Promise<string | null> {
-  if (!isEnrichmentAvailable() || topItems.length === 0) {
-    return null;
-  }
-
   const queryDescription = [query.queryText, query.subject].filter(Boolean).join(' — ');
   const itemSummaries = topItems
     .slice(0, 5)
     .map((item) => `[${item.memoryType}] ${item.title}: ${item.summary.slice(0, 400)}`)
     .join('\n');
 
-  try {
-    const result = await client!.complete({
-      systemPrompt: 'Summarize the recalled memory items in 2-3 concise sentences, focusing on what answers the query. '
-        + 'Use ONLY facts stated in the items. Do not add advice, commands, or general knowledge that the items do not contain. '
-        + 'If none of the items are relevant to the query, reply with exactly NONE.',
-      userPrompt: `Query: ${queryDescription || 'general recall'}\n\nRecalled items:\n${itemSummaries}`,
-      maxTokens: 200,
-      temperature: 0,
-      timeoutMs: 3000,
-    });
+  const result = await client!.complete({
+    systemPrompt: 'Summarize the recalled memory items in 2-3 concise sentences, focusing on what answers the query. '
+      + 'Use ONLY facts stated in the items. Do not add advice, commands, or general knowledge that the items do not contain. '
+      + 'If none of the items are relevant to the query, reply with exactly NONE.',
+    userPrompt: `Query: ${queryDescription || 'general recall'}\n\nRecalled items:\n${itemSummaries}`,
+    maxTokens: 200,
+    temperature: 0,
+    timeoutMs: 3000,
+  });
 
-    const text = result.text.trim();
-    if (!text || text === 'NONE' || result.finishReason === 'length') {
-      return null;
-    }
-    return text;
-  } catch {
-    return null;
-  }
+  if (result.finishReason === 'length') throw new Error('The summary was cut off.');
+  const text = result.text.trim();
+  return text && text !== 'NONE' ? text : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -221,49 +157,21 @@ export async function generateContextSummary(
 // ---------------------------------------------------------------------------
 
 export interface EnrichmentUpdateFn {
-  (itemUid: string, updates: Partial<MemoryItem>): MemoryItem | null;
+  /** `updates` is asked for when the change is made, with the tags the memory has by then. */
+  (itemUid: string, updates: (current: { tagsJson: string }) => Pick<MemoryItem, 'tags'>): MemoryItem | null;
 }
 
-/**
- * Run all save-time enrichment steps for a memory item.
- * Fire-and-forget — errors are silently caught.
- */
+/** Add tags that the model suggests. The author's text and type stay as they are. */
 export async function enrichAfterSave(
   item: MemoryItem,
   updateFn: EnrichmentUpdateFn,
 ): Promise<void> {
-  if (!isEnrichmentAvailable()) {
-    return;
-  }
+  const fullText = [item.title, item.subject, item.summary, item.content].filter(Boolean).join('\n');
+  const aiTags = await suggestTags(fullText, item.tags);
 
-  try {
-    const fullText = [item.title, item.subject, item.summary, item.content].filter(Boolean).join('\n');
-    const updates: Partial<MemoryItem> = {};
-
-    // Run enrichments in parallel. Summaries are deliberately left untouched.
-    const [aiTags, aiType] = await Promise.all([
-      suggestTags(fullText, item.tags),
-      classifyMemoryType(fullText, item.memoryType),
-    ]);
-
-    // Merge AI-suggested tags with existing
-    if (aiTags.length > 0) {
-      const mergedTags = [...new Set([...item.tags, ...aiTags])];
-      updates.tags = mergedTags;
-    }
-
-    // Flag type mismatch (log it but don't auto-change — too risky)
-    if (aiType && aiType !== item.memoryType) {
-      // We could store this as metadata, but for now we just skip
-      // to avoid silently changing user-chosen types
-    }
-
-    // Apply updates if any
-    if (Object.keys(updates).length > 0) {
-      updateFn(item.itemUid, updates);
-    }
-  } catch {
-    // Silent failure — enrichment should never break the save pipeline
+  // The memory may have been edited while the model was thinking.
+  if (aiTags.length > 0) {
+    updateFn(item.itemUid, ({ tagsJson }) => ({ tags: [...JSON.parse(tagsJson) as string[], ...aiTags] }));
   }
 }
 

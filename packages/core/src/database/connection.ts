@@ -39,7 +39,8 @@ export function getDatabase(dbPath: string): VaultDB {
   // Create SQLite connection with performance pragmas
   sqliteInstance = openSqlite(dbPath);
   sqliteInstance.pragma('journal_mode = WAL');
-  sqliteInstance.pragma('synchronous = normal');
+  // Wait for the disk: what Vault reports as saved must survive a power cut.
+  sqliteInstance.pragma('synchronous = full');
   sqliteInstance.pragma('foreign_keys = ON');
   sqliteInstance.pragma('busy_timeout = 5000');
 
@@ -54,6 +55,13 @@ export function getDatabase(dbPath: string): VaultDB {
  */
 export function getRawDatabase(): Database.Database | null {
   return sqliteInstance;
+}
+
+/** The folder of the vault that is open, as an absolute path with forward slashes. */
+export function getOpenVaultRoot(): string {
+  if (!sqliteInstance) throw new Error('Database not initialized');
+  // <vault>/registry/vault.db
+  return dirname(dirname(resolve(sqliteInstance.name))).replace(/\\/g, '/');
 }
 
 /**
@@ -110,6 +118,7 @@ export function initializeSchema(dbPath: string): void {
     CREATE INDEX IF NOT EXISTS idx_memory_items_promoted ON memory_items(promoted);
     CREATE INDEX IF NOT EXISTS idx_memory_items_created_at ON memory_items(created_at);
     CREATE INDEX IF NOT EXISTS idx_memory_items_updated_at ON memory_items(updated_at);
+    CREATE INDEX IF NOT EXISTS idx_memory_items_file ON memory_items(vault_path, item_uid);
 
     CREATE TABLE IF NOT EXISTS projects (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -305,6 +314,7 @@ export function initializeSchema(dbPath: string): void {
   // PRAGMA and only run when missing. Existing databases pick up the column
   // on next start; new databases match the CREATE TABLE definition.
   applyAdditiveMigrations(raw);
+  createHistorySchema(raw);
   createOpenLoopsSchema(raw);
   if (preMigrationState) {
     recordOpenLoopsMigration(raw, preMigrationState);
@@ -375,6 +385,48 @@ function applyAdditiveMigrations(raw: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_projects_project_type ON projects(project_type);
     CREATE INDEX IF NOT EXISTS idx_projects_lifecycle_state ON projects(lifecycle_state);
     CREATE INDEX IF NOT EXISTS idx_projects_authorization_policy ON projects(authorization_policy_id);
+  `);
+}
+
+/** The columns that hold a memory's text. Overwriting one keeps the old value. */
+const TEXT_COLUMNS = [
+  'title', 'subject', 'summary', 'content', 'next_steps_json', 'keywords_json', 'tags_json', 'related_files_json',
+];
+
+/**
+ * Triggers keep the old text, so that no code can overwrite it without a trace.
+ * They also fire for Vault processes from before the history, and so may only
+ * use what every version's SQLite has.
+ */
+function createHistorySchema(raw: Database.Database): void {
+  const columns = TEXT_COLUMNS.join(', ');
+  const hasChanged = (column: string) => `OLD.${column} IS NOT NEW.${column}`;
+  const oldIfChanged = (column: string) => `CASE WHEN ${hasChanged(column)} THEN COALESCE(OLD.${column}, '') END`;
+
+  raw.exec(`
+    CREATE TABLE IF NOT EXISTS memory_versions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_uid TEXT NOT NULL,
+      replaced_at TEXT NOT NULL,
+      replaced_by TEXT,
+      ${TEXT_COLUMNS.map((column) => `${column} TEXT`).join(', ')}
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_memory_versions_item ON memory_versions(item_uid, id);
+
+    CREATE TRIGGER IF NOT EXISTS memory_items_keep_version
+    BEFORE UPDATE OF ${columns} ON memory_items
+    WHEN ${TEXT_COLUMNS.map(hasChanged).join(' OR ')}
+    BEGIN
+      INSERT INTO memory_versions (item_uid, replaced_at, ${columns})
+      VALUES (OLD.item_uid, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ${TEXT_COLUMNS.map(oldIfChanged).join(', ')});
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS memory_items_forget_versions
+    AFTER DELETE ON memory_items
+    BEGIN
+      DELETE FROM memory_versions WHERE item_uid = OLD.item_uid;
+    END;
   `);
 }
 

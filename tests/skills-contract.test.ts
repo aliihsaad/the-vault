@@ -213,6 +213,21 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
     expect(await server.call('vault_count_open_loops', { project })).toMatchObject({ total: 0, snoozed: 1 });
   });
 
+  it('corrects a memory, and puts the old text back', async () => {
+    const { item_uid } = await save('Port 3000');
+    const values = { '<memory ID>': item_uid, '<what is true now>': 'Port 4000' };
+    const summary = async () => (await server.call('vault_get_memory_detail', { item_uid })).summary;
+
+    await follow('Correcting a Memory', 'vault_update_memory', values);
+    expect(await summary()).toBe('Port 4000');
+
+    const { versions } = await follow('Correcting a Memory', 'vault_get_memory_history', values);
+    expect(versions).toMatchObject([{ changed: ['summary'] }]);
+
+    await follow('Correcting a Memory', 'vault_restore_memory_version', { ...values, '<version_id>': versions[0].version_id });
+    expect(await summary()).toBe('Port 3000');
+  });
+
   it('deletes a memory for good once the user says yes', async () => {
     const values = { '<memory ID>': (await save('Outdated')).item_uid };
     await follow('Deleting for Good', 'vault_update_memory', values);

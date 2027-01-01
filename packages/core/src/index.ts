@@ -16,6 +16,13 @@ export type {
   DedicatedLoopClosure,
   OpenLoopIdentity,
   MemoryItemDetail,
+  MemoryText,
+  MemoryHistory,
+  MemoryVersion,
+  MemoryVersionSummary,
+  RestoredMemory,
+  WrittenMemory,
+  FileCheckResult,
   RankedCandidate,
   Project,
   CreateProjectInput,
@@ -123,6 +130,7 @@ export {
 export type { OpenLoopReasonCode } from './services/open-loop-errors.js';
 
 export { isDiscarded } from './services/discarded.js';
+export { describeFileCheck } from './services/memory-file-check.service.js';
 export { describeProjectMerge } from './services/project-merge-summary.js';
 export { quote } from './utils/quote.js';
 export { closestProjectNames } from './services/project-lookup.service.js';

@@ -1,41 +1,44 @@
 // ============================================================================
 // Vault — Memory File Queue
-// Markdown files can't take part in a database transaction. A change that also
-// touches files saves here what is left to do, in its own transaction. The work
-// runs right after it, and what fails is tried again at every start. Until
-// then the record points to where the file really is.
+// Markdown files can't take part in a database transaction. A change saves here
+// what is left to do for its files, in its own transaction. The work runs right
+// after it, and what fails is tried again at every start. Until then the record
+// points to where the file really is.
 // ============================================================================
 
-import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { and, eq, ne } from 'drizzle-orm';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { getSetting, setSetting } from '../config/settings.js';
 import { getRawDatabase } from '../database/connection.js';
 import { memoryItems } from '../database/schema.js';
-import { shortUidIn, slugify } from '../rules/naming.js';
-import { readMemoryFile, updateMemoryFileHeader } from './file.service.js';
+import { shortUidIn } from '../rules/naming.js';
+import { renderMemoryFile, replaceFile, splitMemoryFile } from './file.service.js';
+import { locateMemoryFile, placeOfMemory } from './memory-path.js';
 import { mapMemoryRow, type MemoryRow } from './memory-record.js';
+import { keepUnknownText } from './replaced-files.js';
+import type { MemoryItem } from '../types/index.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type * as schema from '../database/schema.js';
 
 type DB = BetterSQLite3Database<typeof schema>;
 
 const FILE_JOBS = 'memory_file_jobs';
-/** `<vault>/projects/<slug>/<type>/<file>`, where the vault's own path may hold a `projects` folder too. */
-const PROJECT_FILE = /^(.*\/projects\/)[^/]+(\/[^/]+\/[^/]+)$/;
 
 /**
- * `follow` moves a memory's file to the folder of its project and updates the
- * file's header. `remove` deletes the file of a memory that no longer exists.
+ * `write` brings a memory's file to its place and makes it say what the record
+ * says. `remove` deletes the file of a memory that no longer exists.
  */
 export type FileJob =
-  | { kind: 'follow'; itemUid: string }
+  | { kind: 'write'; itemUid: string }
   | { kind: 'remove'; itemUid: string; path: string };
 
 export interface FileQueueResult {
   moved: number;
-  /** Files that weren't there before either. */
+  /** Files that were gone. They are there again now. */
   missing: number;
+  /** Copies of files with text that Vault didn't know, made before they were overwritten. */
+  setAside: string[];
   /** Where the files are that couldn't be changed now. The next start tries again. */
   waiting: string[];
 }
@@ -51,36 +54,51 @@ export function queueFiles(db: DB, jobs: FileJob[]): void {
   setSetting(db, FILE_JOBS, [...listFileJobs(db).filter((job) => !added.has(keyOf(job))), ...jobs]);
 }
 
-/** Call this after the transaction, with the jobs it queued. */
+/** Call this after the transaction, with the jobs it queued. Never throws. */
 export function runFileQueue(db: DB, jobs: FileJob[]): FileQueueResult {
-  const result: FileQueueResult = { moved: 0, missing: 0, waiting: [] };
+  const result: FileQueueResult = { moved: 0, missing: 0, setAside: [], waiting: [] };
   const done = new Set<string>();
 
   for (const job of jobs) {
     try {
-      const outcome = job.kind === 'remove' ? removeFile(db, job) : followRecord(db, job.itemUid);
-      if (outcome === 'moved') result.moved += 1;
-      if (outcome === 'missing') result.missing += 1;
+      if (job.kind === 'remove') {
+        removeFile(db, job);
+      } else {
+        const { outcome, copy } = writeFile(db, job.itemUid);
+        if (outcome === 'moved') result.moved += 1;
+        if (outcome === 'missing') result.missing += 1;
+        if (copy) result.setAside.push(copy);
+      }
       done.add(keyOf(job));
     } catch {
       result.waiting.push(currentPath(db, job));
     }
   }
 
-  if (done.size > 0) {
-    getRawDatabase()!.transaction(() => {
-      setSetting(db, FILE_JOBS, listFileJobs(db).filter((job) => !done.has(keyOf(job))));
-    }).immediate();
+  try {
+    if (done.size > 0) {
+      getRawDatabase()!.transaction(() => {
+        setSetting(db, FILE_JOBS, listFileJobs(db).filter((job) => !done.has(keyOf(job))));
+      }).immediate();
+    }
+  } catch {
+    // The jobs stay on the list, and doing them once more changes nothing.
   }
   return result;
 }
 
 function keyOf(job: FileJob): string {
-  return job.kind === 'remove' ? `remove ${job.path}` : `follow ${job.itemUid}`;
+  return job.kind === 'remove' ? `remove ${job.path}` : `write ${job.itemUid}`;
 }
 
 function currentPath(db: DB, job: FileJob): string {
-  return job.kind === 'remove' ? job.path : readRow(db, job.itemUid)?.vaultPath ?? '';
+  if (job.kind === 'remove') return locateMemoryFile(job.path);
+  try {
+    const stored = readRow(db, job.itemUid)?.vaultPath;
+    return stored ? locateMemoryFile(stored) : '';
+  } catch {
+    return '';
+  }
 }
 
 function readRow(db: DB, itemUid: string): MemoryRow | undefined {
@@ -88,51 +106,54 @@ function readRow(db: DB, itemUid: string): MemoryRow | undefined {
 }
 
 // ---------------------------------------------------------------------------
-// Following a record
+// Writing a file
 // ---------------------------------------------------------------------------
 
-type FollowOutcome = 'done' | 'moved' | 'missing';
-
-function followRecord(db: DB, itemUid: string): FollowOutcome {
-  // One transaction, so that a file that can't move leaves the record as it is
-  // and two Vault processes don't move the same file.
-  const outcome = getRawDatabase()!.transaction(() => moveToProject(db, itemUid)).immediate();
-
-  const row = readRow(db, itemUid);
-  if (row?.vaultPath && existsSync(row.vaultPath)) {
-    const { project, status, relatedItemIds } = mapMemoryRow(row);
-    updateMemoryFileHeader(row.vaultPath, {
-      project,
-      status,
-      related_items: relatedItemIds.length > 0 ? relatedItemIds : undefined,
-    });
-  }
-  return outcome;
+interface Written {
+  outcome: 'done' | 'moved' | 'missing';
+  /** Where the text went that was in the file before, when Vault didn't know it. */
+  copy: string | null;
 }
 
-function moveToProject(db: DB, itemUid: string): FollowOutcome {
-  const row = readRow(db, itemUid);
-  if (!row?.vaultPath) return 'done';
+/**
+ * Holds the write lock until the file is there, so that two Vault processes
+ * don't write the same file, and the later one writes what the record says by
+ * then. The text comes first and the move last: whatever fails, the record
+ * still points to the file.
+ */
+function writeFile(db: DB, itemUid: string): Written {
+  return getRawDatabase()!.transaction((): Written => {
+    const row = readRow(db, itemUid);
+    if (!row) return { outcome: 'done', copy: null };
+    const item = mapMemoryRow(row);
 
-  const from = row.vaultPath;
-  const exists = existsSync(from);
-  const wanted = pathInProject(from, row.project);
-  if (!wanted) return exists ? 'done' : 'missing';
+    const isMine = item.vaultPath !== null && !isFileOfAnother(db, item.vaultPath, itemUid);
+    const from = isMine && existsSync(item.vaultPath!) ? item.vaultPath : null;
+    const wanted = placeOfMemory(item);
+    const { path, isOwn } = isMine && wanted === item.vaultPath
+      ? { path: wanted, isOwn: from !== null }
+      : findPlace(db, wanted, itemUid, from !== null);
 
-  const { path, isOwn } = findPlace(db, wanted, itemUid, exists);
-  db.update(memoryItems).set({ vaultPath: path }).where(eq(memoryItems.itemUid, itemUid)).run();
-  if (!exists) return isOwn ? 'moved' : 'missing';
-
-  mkdirSync(dirname(path), { recursive: true });
-  renameSync(from, path);
-  return 'moved';
+    const copy = writeText(db, item, from ?? path);
+    if (row.vaultPath !== path) {
+      db.update(memoryItems).set({ vaultPath: path }).where(eq(memoryItems.itemUid, itemUid)).run();
+    }
+    if (from && from !== path) {
+      mkdirSync(dirname(path), { recursive: true });
+      renameSync(from, path);
+    }
+    const outcome = !from && !isOwn ? 'missing' : path === item.vaultPath ? 'done' : 'moved';
+    return { outcome, copy };
+  }).immediate();
 }
 
-/** The same file in the folder of `project`, or null when it is there or lives outside the project folders. */
-function pathInProject(path: string, project: string): string | null {
-  const normalized = path.replace(/\\/g, '/');
-  const wanted = normalized.replace(PROJECT_FILE, (_, before, after) => `${before}${slugify(project)}${after}`);
-  return wanted === normalized ? null : wanted;
+function writeText(db: DB, item: MemoryItem, path: string): string | null {
+  const text = renderMemoryFile(item);
+  const before = existsSync(path) ? readFileSync(path, 'utf-8') : null;
+  if (before === text) return null;
+  const copy = before === null ? null : keepUnknownText(db, item, path, before);
+  replaceFile(path, text);
+  return copy;
 }
 
 /**
@@ -161,18 +182,28 @@ function numbered(path: string, n: number): string {
   return id ? `${path.slice(0, -`${id}.md`.length)}${n}-${id}.md` : path.replace(/\.md$/, `-${n}.md`);
 }
 
+/** Looks by file name first, because a stored path can be from another computer. */
 function isUsedByAnother(db: DB, path: string, itemUid: string): boolean {
-  return Boolean(db
-    .select({ id: memoryItems.id })
+  return db
+    .select({ vaultPath: memoryItems.vaultPath })
     .from(memoryItems)
-    .where(and(eq(memoryItems.vaultPath, path), ne(memoryItems.itemUid, itemUid)))
-    .get());
+    .where(and(sql`instr(${memoryItems.vaultPath}, ${basename(path)}) > 0`, ne(memoryItems.itemUid, itemUid)))
+    .all()
+    .some(({ vaultPath }) => locateMemoryFile(vaultPath!) === path);
+}
+
+/** Two records can name the same file. It belongs to the one in its header. */
+function isFileOfAnother(db: DB, path: string, itemUid: string): boolean {
+  const owner = uidInFile(path);
+  if (typeof owner !== 'string' || owner === itemUid) return false;
+  const stored = readRow(db, owner)?.vaultPath;
+  return Boolean(stored) && locateMemoryFile(stored!) === path;
 }
 
 /** The memory a file belongs to, as far as its header can be read. */
 function uidInFile(path: string): unknown {
   try {
-    return readMemoryFile(path)?.frontmatter.item_uid;
+    return splitMemoryFile(readFileSync(path, 'utf-8'))?.header.item_uid;
   } catch {
     return undefined;
   }
@@ -182,10 +213,10 @@ function uidInFile(path: string): unknown {
 // Removing a file
 // ---------------------------------------------------------------------------
 
-function removeFile(db: DB, { itemUid, path }: { itemUid: string; path: string }): 'done' {
-  if (!existsSync(path)) return 'done';
+function removeFile(db: DB, { itemUid, path: stored }: { itemUid: string; path: string }): void {
+  const path = locateMemoryFile(stored);
+  if (!existsSync(path)) return;
   const owner = uidInFile(path);
   const isAnothers = (owner !== undefined && owner !== itemUid) || isUsedByAnother(db, path, itemUid);
   if (!isAnothers) rmSync(path);
-  return 'done';
 }

@@ -421,7 +421,7 @@ describe('repairing old promotions', () => {
 
       await vi.waitFor(() => {
         expect(uids.filter((uid) => fileOf(uid).includes('status: active')).length).toBe(60);
-        expect(vault.getSetting('promotion_files_waiting')).toEqual([]);
+        expect(vault.getSetting('memory_file_jobs')).toEqual([]);
       }, 5_000);
     });
 
@@ -429,14 +429,14 @@ describe('repairing old promotions', () => {
       const uid = saveLoop();
       old.promote(uid);
       restart();
-      expect(vault.getSetting('promotion_files_waiting')).toEqual([uid]);
+      expect(vault.getSetting('memory_file_jobs')).toEqual([{ kind: 'write', itemUid: uid }]);
       restart(); // before the background work began
 
       await vi.waitFor(() => expect(fileOf(uid)).toContain('promoted: true'), 5_000);
-      expect(vault.getSetting('promotion_files_waiting')).toEqual([]);
+      expect(vault.getSetting('memory_file_jobs')).toEqual([]);
     });
 
-    it('are not created where there were none', async () => {
+    it('are written again in this vault when they are gone', async () => {
       const missing = saveLoop();
       const elsewhere = saveLoop({ title: 'Payment fix' });
       const missingPath = read(missing).vaultPath!;
@@ -447,8 +447,10 @@ describe('repairing old promotions', () => {
 
       restart();
 
-      await vi.waitFor(() => expect(vault.getSetting('promotion_files_waiting')).toEqual([]), 5_000);
-      expect(existsSync(missingPath)).toBe(false);
+      await vi.waitFor(() => expect(vault.getSetting('memory_file_jobs')).toEqual([]), 5_000);
+      expect(existsSync(missingPath)).toBe(true);
+      expect(read(elsewhere).vaultPath).toMatch(/\/projects\/.*-payment-fix-.{8}\.md$/);
+      expect(existsSync(read(elsewhere).vaultPath!)).toBe(true);
       expect(existsSync(dirname(foreignPath))).toBe(false);
       expect(openLoopUids().sort()).toEqual([missing, elsewhere].sort());
     });
