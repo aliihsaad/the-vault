@@ -260,7 +260,7 @@ describe('the file of a memory', () => {
   });
 });
 
-describe('noticing what a new decision may replace', () => {
+describe('noticing what a new memory may replace', () => {
   const mayReplace = (result: SaveMemoryResult) => result.mayReplace.map(({ itemUid }) => itemUid);
 
   beforeEach(() => {
@@ -295,11 +295,35 @@ describe('noticing what a new decision may replace', () => {
     expect(mayReplace(saveResult('Database choice: files', { supersedes: [middle] }))).not.toContain(middle);
   });
 
-  it('only happens for decisions', () => {
-    save('Database choice: MySQL');
-    expect(mayReplace(saveResult('Database choice: Postgres', { memoryType: 'summary' }))).toEqual([]);
-    save('Database migration went well', { memoryType: 'summary' });
-    expect(mayReplace(saveResult('Migration went well'))).toEqual([]);
+  const TOKEN = {
+    subject: 'Auth session', memoryType: 'summary',
+    summary: 'Users were logged out in the middle of an order, because the refresh token expired after 15 minutes.',
+  } as const;
+  const AGAIN = {
+    subject: 'Sessions', summary: 'The refresh token expired after 15 minutes, so users got logged out during an order.',
+  };
+
+  it.each(['summary', 'reference', 'decision', 'session'] as const)('names a memory that says nearly the same, saved as a %s', (memoryType) => {
+    const old = save('Refresh token expiry', TOKEN);
+    expect(mayReplace(saveResult('Logged out too early', { ...AGAIN, memoryType }))).toEqual([old]);
+  });
+
+  it('names no copy that is archived, replaced, newer or in another project', () => {
+    vault.archiveMemory(save('Refresh token expiry', TOKEN), 'codex');
+    save('Refresh token expiry', { ...TOKEN, project: 'Blog' });
+    const replaced = save('Token expiry', { ...TOKEN, content: 'First version.' });
+    save('Shorter sessions', { subject: 'Cookies', summary: 'Cookies are kept for one day.', supersedes: [replaced] });
+    const first = saveResult('Logged out too early', { ...AGAIN, memoryType: 'summary' });
+    expect(mayReplace(first)).toEqual([]);
+
+    save('Refresh token expiry, once more', TOKEN);
+    expect(mayReplace(saveResult('Logged out too early', { ...AGAIN, memoryType: 'summary' }))).toEqual([]);
+  });
+
+  it.each([['decision', 1], ['summary', 0]] as const)('names one with the same subject that says something else for a %s: %i', (memoryType, count) => {
+    save('Database choice', { subject: 'database choice', summary: 'MySQL, because the host has it installed already.' });
+    const text = { subject: 'database choice', summary: 'Went well. Nine tables, two hours of downtime, nobody complained afterwards.' };
+    expect(mayReplace(saveResult('Migration', { ...text, memoryType }))).toHaveLength(count);
   });
 
   it('happens again when the save is repeated, which also says what is missing', () => {
@@ -312,6 +336,31 @@ describe('noticing what a new decision may replace', () => {
 
     update(first.item.itemUid, { supersedes: [old] });
     expect(saveResult('Database choice: Postgres', { supersedes: [old] })).toMatchObject({ notApplied: [], mayReplace: [] });
+  });
+});
+
+describe('comparing a draft with what is there', () => {
+  const draft = { title: 'Refresh token', subject: 'Session', summary: 'The refresh token expired after 15 minutes.' };
+  const titles = (project?: string) => vault.findSimilarMemories({ ...draft, project }).map(({ item }) => item.title);
+
+  beforeEach(() => {
+    save('Token expiry', { summary: 'People were logged out: the refresh token expired after 15 minutes.' });
+    save('Session cookies', { summary: 'Kept for a day.' });
+    save('Blog token', { project: 'Blog', summary: 'The refresh token expired after 15 minutes.' });
+  });
+
+  it('finds what says most of it, in the project in any casing, or everywhere', () => {
+    expect(titles('shop')).toEqual(['Token expiry']);
+    expect(titles().sort()).toEqual(['Blog token', 'Token expiry']);
+    expect(vault.findSimilarMemories({ ...draft, project: 'Shop' })[0]!.similarity).toBeGreaterThan(0.4);
+    expect(vault.findSimilarMemories(draft, 1)).toHaveLength(1);
+  });
+
+  it('finds nothing in a project that does not exist yet, for an empty draft, and nothing archived', () => {
+    expect(titles('Brand new')).toEqual([]);
+    expect(vault.findSimilarMemories({ project: 'Shop' })).toEqual([]);
+    vault.archiveMemory(vault.findMemory({ subject: 'Token expiry' })[0]!.itemUid, 'codex');
+    expect(titles('Shop')).toEqual([]);
   });
 });
 

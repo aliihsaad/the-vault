@@ -45,7 +45,7 @@ export function listReferences(db: DB): Reference[] {
   return [...listRelated(db), ...links];
 }
 
-/** Only references an author made, not the ones duplicate detection adds between look-alikes. */
+/** Only references an author made, not the ones that older versions added between look-alikes. */
 export function countDeclaredReferences(db: DB): Map<string, number> {
   const lookAlikes = new Set(
     db.select().from(memoryLinks).where(eq(memoryLinks.linkType, 'related')).all()

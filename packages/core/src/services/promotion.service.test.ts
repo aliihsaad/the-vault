@@ -8,8 +8,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Vault } from '../vault.js';
-import { setEnrichmentClient } from './enrichment.service.js';
-import type { CompletionParams, EnrichmentClient } from './openrouter-client.js';
 import type { MemoryItem, SaveMemoryInput } from '../types/index.js';
 
 describe('promotion', () => {
@@ -23,7 +21,6 @@ describe('promotion', () => {
   });
 
   afterEach(async () => {
-    setEnrichmentClient(null);
     await settle();
     vault.reset();
     rmSync(root, { recursive: true, force: true });
@@ -233,24 +230,12 @@ describe('promotion', () => {
     });
   });
 
-  it('never promotes at save time, even when the AI answers yes to everything', async () => {
-    const prompts: CompletionParams[] = [];
-    setEnrichmentClient({
-      isAvailable: () => true,
-      complete: async (params) => {
-        prompts.push(params);
-        return { text: 'yes', model: 'mock', finishReason: 'stop', usage: { promptTokens: 0, completionTokens: 0 } };
-      },
-    } as EnrichmentClient);
-
+  it('never promotes at save time', async () => {
     const item = save({
       memoryType: 'decision',
       summary: 'We chose Postgres over MySQL for every service, because of its JSON support and extensions.',
     });
     await settle();
-
-    expect(prompts.length).toBeGreaterThan(0);
-    expect(prompts.filter((prompt) => /promot/i.test(prompt.systemPrompt))).toEqual([]);
     expect(read(item.itemUid)).toMatchObject({ status: 'active', promoted: false });
   });
 });

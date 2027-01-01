@@ -31,8 +31,14 @@ let changed: Set<string> | null = null;
  * written is pending, and Vault tries it again at every start.
  *
  * A write inside a write joins it. Only the outer one can say what is pending.
+ * With `filesLater` the files stay on the list, for work that a start must not
+ * wait for.
  */
-export function writeMemories<T>(db: VaultDB, work: () => T): { result: T; filePending: boolean } {
+export function writeMemories<T>(
+  db: VaultDB,
+  work: () => T,
+  { filesLater = false } = {},
+): { result: T; filePending: boolean } {
   if (changed) return { result: work(), filePending: false };
 
   const itemUids = new Set<string>();
@@ -51,7 +57,7 @@ export function writeMemories<T>(db: VaultDB, work: () => T): { result: T; fileP
   } finally {
     changed = null;
   }
-  return { result, filePending: runFileQueue(db, jobs).waiting.length > 0 };
+  return { result, filePending: filesLater ? jobs.length > 0 : runFileQueue(db, jobs).waiting.length > 0 };
 }
 
 /** Say that a memory's record changed, so that its file follows. Inside `writeMemories` only. */

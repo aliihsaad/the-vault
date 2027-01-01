@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Vault } from '@the-vault/core';
@@ -36,18 +35,5 @@ describe('Open-Loops v2 MCP contract', () => {
     registerOpenLoopsV2McpTools(server, {} as Vault);
 
     expect(names).toEqual(DEDICATED_TOOL_NAMES);
-  });
-
-  it('keeps public task admission ordinary, project-scoped, and identity-free', () => {
-    const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
-    const taskContract = source.slice(
-      source.indexOf('// Tool: vault_create_task'),
-      source.indexOf('// Tool: vault_list_tasks'),
-    );
-    for (const field of ['work_intent', 'related_loop_uid', 'actor:', 'authorization_request_uid']) {
-      expect(taskContract).not.toContain(field);
-    }
-    expect(taskContract).toContain('project: z.string().min(1)');
-    expect(taskContract).toContain('idempotency_key:');
   });
 });

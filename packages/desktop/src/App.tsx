@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   Activity,
-  Bot,
   BrainCircuit,
   ClipboardList,
   Database,
@@ -33,7 +32,6 @@ import {
 import { MemoryView } from './components/MemoryView.js';
 import { OverviewCockpitView } from './components/OverviewCockpitView.js';
 import { SettingsView } from './components/SettingsView.js';
-import { VaultAgentView } from './components/VaultAgentView.js';
 import { VaultCollabView } from './components/VaultCollabView.js';
 import { VaultStructureView } from './components/VaultStructureView.js';
 import './app.css';
@@ -49,7 +47,6 @@ type PrimaryTab =
   | 'graph'
   | 'recall'
   | 'analytics'
-  | 'agent'
   | 'settings';
 
 type SecondaryTab = 'activity' | 'files' | 'reviews';
@@ -79,7 +76,6 @@ const EXTENSION_NAV: Array<NavItem<PrimaryTab>> = [
 ];
 
 const RUNTIME_NAV: Array<NavItem<PrimaryTab>> = [
-  { id: 'agent', label: 'Agent', description: 'Runtime, queue, executor', icon: Bot },
   { id: 'settings', label: 'Settings', description: 'Local configuration', icon: Settings },
 ];
 
@@ -98,7 +94,7 @@ const SECONDARY_NAV: Array<NavItem<SecondaryTab>> = [
 const TAB_META: Record<AppTab, { title: string; description: string }> = {
   overview: {
     title: 'Operations overview',
-    description: 'The Vault is running locally with live memory, recall, loop, and agent telemetry.',
+    description: 'The Vault is running locally with live memory, recall, and loop telemetry.',
   },
   memories: {
     title: 'Memories',
@@ -130,19 +126,15 @@ const TAB_META: Record<AppTab, { title: string; description: string }> = {
   },
   recall: {
     title: 'Recall',
-    description: 'Inspect recall activity, candidate reduction, and prompt-packing efficiency.',
+    description: 'Inspect recall activity, and how much of the memory each answer left out.',
   },
   analytics: {
     title: 'Analytics',
-    description: 'Operational charts derived from logs, memory state, and task queue counters.',
-  },
-  agent: {
-    title: 'Agent',
-    description: 'Control Vault agent runtime, queue, and executor activity.',
+    description: 'Operational charts derived from logs and memory state.',
   },
   settings: {
     title: 'Settings',
-    description: 'Configure runtime behavior, MCP integrations, skills, and model routing.',
+    description: 'Configure maintenance, MCP integrations, and skills.',
   },
   activity: {
     title: 'Activity',
@@ -411,7 +403,6 @@ function App() {
               {activeTab === 'graph' ? <GraphOperationsView vaultStatus={vaultStatus} onOpenMemory={openMemoryItem} /> : null}
               {activeTab === 'recall' ? <RecallOperationsView /> : null}
               {activeTab === 'analytics' ? <AnalyticsOperationsView /> : null}
-              {activeTab === 'agent' ? <VaultAgentView /> : null}
               {activeTab === 'settings' ? <SettingsView vaultStatus={vaultStatus} /> : null}
               {activeTab === 'activity' ? <ActivityLogsView onPrefillMemoryDraft={openMemoryComposerPrefill} /> : null}
               {activeTab === 'files' ? <VaultStructureView /> : null}

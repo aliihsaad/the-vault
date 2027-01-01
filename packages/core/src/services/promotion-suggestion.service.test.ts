@@ -48,6 +48,16 @@ describe('promotion suggestions', () => {
     return vault.findMemory({ limit: 100 }).find((item) => item.itemUid === itemUid)!;
   }
 
+  /** Up to v0.7, a save linked look-alikes in both places. Those links are still there. */
+  function linkAsOlderVersionsDid(itemUid: string, others: string[]): void {
+    const raw = getRawDatabase()!;
+    raw.prepare('UPDATE memory_items SET related_item_ids_json = ? WHERE item_uid = ?').run(JSON.stringify(others), itemUid);
+    for (const other of others) {
+      raw.prepare("INSERT INTO memory_links (source_item_id, target_item_id, link_type, created_at) VALUES (?, ?, 'related', ?)")
+        .run(itemUid, other, new Date().toISOString());
+    }
+  }
+
   function waiting(): ProjectProposal[] {
     return vault.listProjectProposals({ status: 'pending', proposalType: 'promotion' });
   }
@@ -99,15 +109,15 @@ describe('promotion suggestions', () => {
       expect(waiting()[0].rationale).toBe('Used 14 times, and 4 other memories refer to it.');
     });
 
-    it('ignores links that duplicate detection added by itself', async () => {
+    it('ignores links that older versions added between look-alikes', () => {
       const uids = ['one', 'two', 'three', 'four'].map((word) => save(`Checkout timeout on payment ${word}`, {
         subject: 'checkout payment timeout',
         summary: 'The checkout payment request times out after thirty seconds.',
         keywords: ['checkout', 'payment', 'timeout'],
         tags: ['bug'],
       }));
-      for (const uid of uids) await vault.executeDuplicateDetection(uid);
-      expect(read(uids[0]).relatedItemIds.length).toBeGreaterThanOrEqual(3);
+      for (const uid of uids) linkAsOlderVersionsDid(uid, uids.filter((other) => other !== uid));
+      expect(read(uids[0]).relatedItemIds).toHaveLength(3);
 
       expect(vault.suggestPromotions()).toEqual([]);
     });

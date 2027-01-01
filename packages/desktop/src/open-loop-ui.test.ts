@@ -118,10 +118,10 @@ describe('open loop UI helpers', () => {
       { name: 'Old', lifecycleState: null },
     ];
 
-    expect(describeGate(projects, 'Shop')).toBe('The project gate is on in Shop: new tasks there are refused while a dedicated loop holds it.');
-    expect(describeGate(projects, 'Blog')).toBe('The project gate is off in Blog: open loops do not block new tasks there.');
-    expect(describeGate(projects, 'all')).toBe('The project gate is on in Shop: new tasks there are refused while a dedicated loop holds it.');
-    expect(describeGate(projects.slice(1), 'all')).toBe('The project gate is off in every project: open loops do not block new tasks.');
+    expect(describeGate(projects, 'Shop')).toBe('The project gate is on in Shop: agents are asked to finish its dedicated loops before other work.');
+    expect(describeGate(projects, 'Blog')).toBe('The project gate is off in Blog.');
+    expect(describeGate(projects, 'all')).toBe('The project gate is on in Shop: agents are asked to finish its dedicated loops before other work.');
+    expect(describeGate(projects.slice(1), 'all')).toBe('The project gate is off in every project.');
   });
 
   it('builds a filtered control-board model with counts and selected-loop fallback', () => {

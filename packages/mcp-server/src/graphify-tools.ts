@@ -7,7 +7,7 @@ import type {
   GraphifyRecallContextResult,
 } from '@the-vault/core';
 import { loopIdentity, recallScope } from './loop-replies.js';
-import { describeMatch, groupByKind, matchStrength, OTHER_WORDS } from './recall-replies.js';
+import { describeMatch, gateNote, groupByKind, matchStrength, OTHER_WORDS } from './recall-replies.js';
 import { describeError } from './tool-errors.js';
 
 export const GRAPHIFY_MCP_TOOL_NAMES = [
@@ -359,7 +359,7 @@ export function registerGraphifyMcpTools(
 
   registerTool(
     'vault_recall_with_graph_context',
-    'Combine Vault memory recall with optional Graphify graph context, returning budgeted likely files, central nodes, paths, report snippets, freshness warnings, and next file reads. match says how well the best memory answers the question, as in vault_recall_context.',
+    'Combine Vault memory recall with optional Graphify graph context, returning budgeted likely files, central nodes, paths, report snippets, freshness warnings, and next file reads. gate_note and match mean the same as in vault_recall_context.',
     {
       project: z.string().describe('Project name'),
       subject: z.string().optional().describe('What the question is about'),
@@ -689,6 +689,7 @@ function formatRecallWithGraphContext(value: unknown): Record<string, unknown> {
   const context = value as GraphifyRecallContextResult;
   const graph = context.graph;
   return {
+    ...gateNote(context.recall),
     recall: formatRecallPack(context.recall),
     graph: {
       used: graph.used,
@@ -729,7 +730,6 @@ function formatRecallPack(pack: GraphifyRecallContextResult['recall']): Record<s
     ...matchStrength(pack),
     total_candidates: pack.totalCandidates,
     top_score: pack.topScore,
-    context_summary: truncateSummary(pack.contextSummary, RECALL_SUMMARY_CHARS),
     top_matches: pack.topMatches.slice(0, RECALL_TOP_MATCH_CAP).map((match) => ({
       ...briefMemoryItem(match.item),
       ...describeMatch(match),

@@ -38,7 +38,6 @@ import {
   formatCompactNumber,
   getOverviewTelemetryDateFrom,
   getRecallAnalyticsDateFrom,
-  getRecallPackingSettings,
   isSameLocalDay,
   OVERVIEW_TELEMETRY_DAYS,
   OVERVIEW_TELEMETRY_LOG_LIMIT,
@@ -56,8 +55,7 @@ type PrimaryCockpitTab =
   | 'loops'
   | 'graph'
   | 'recall'
-  | 'analytics'
-  | 'agent';
+  | 'analytics';
 
 type OverviewCockpitViewProps = {
   vaultStatus: VaultStatus | null;
@@ -75,13 +73,11 @@ export function OverviewCockpitView({
   const [logs, setLogs] = useState<VaultLogEntry[]>([]);
   const [recallLogs, setRecallLogs] = useState<VaultLogEntry[]>([]);
   const [latest, setLatest] = useState<VaultMemory[]>([]);
-  const [settings, setSettings] = useState<VaultSettings | null>(null);
   const [pendingProposalCount, setPendingProposalCount] = useState(0);
   const [pendingDeleteCount, setPendingDeleteCount] = useState(0);
   const [momentum, setMomentum] = useState<VaultProjectMomentum[]>([]);
   const [openLoops, setOpenLoops] = useState<VaultOpenLoop[]>([]);
   const [workspaces, setWorkspaces] = useState<ProjectWorkspaceConfig[]>([]);
-  const [queueStats, setQueueStats] = useState<VaultTaskQueueStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -98,38 +94,32 @@ export function OverviewCockpitView({
         latestResponse,
         logsResponse,
         recallLogsResponse,
-        settingsResponse,
         proposalsResponse,
         snoozesResponse,
         pendingDeleteResponse,
         momentumResponse,
         openLoopsResponse,
         workspacesResponse,
-        queueStatsResponse,
       ] = await Promise.all([
         window.vaultAPI.getLatest(undefined, 80),
         window.vaultAPI.getRecentLogs(OVERVIEW_TELEMETRY_LOG_LIMIT, { dateFrom: getOverviewTelemetryDateFrom() }),
         window.vaultAPI.getRecentLogs(RECALL_ANALYTICS_LOG_LIMIT, { actionType: 'recall', dateFrom: getRecallAnalyticsDateFrom() }),
-        window.vaultAPI.getAllSettings(),
         window.vaultAPI.listProjectProposals({ status: 'pending' }),
         window.vaultAPI.listSnoozeRequests(),
         window.vaultAPI.findMemory(buildPendingDeleteReviewQuery()),
         window.vaultAPI.getProjectsMomentum(),
         window.vaultAPI.getOpenLoops(),
         window.vaultAPI.listProjectWorkspaces(),
-        window.vaultAPI.getTaskQueueStats(),
       ]);
 
       if (latestResponse.success) setLatest(latestResponse.data || []);
       if (logsResponse.success) setLogs(logsResponse.data || []);
       if (recallLogsResponse.success) setRecallLogs(recallLogsResponse.data || []);
-      if (settingsResponse.success) setSettings(settingsResponse.data || null);
       if (proposalsResponse.success) setPendingProposalCount((proposalsResponse.data?.length ?? 0) + (snoozesResponse.data?.length ?? 0));
       if (pendingDeleteResponse.success) setPendingDeleteCount(pendingDeleteResponse.data?.length || 0);
       if (momentumResponse.success) setMomentum(momentumResponse.data || []);
       if (openLoopsResponse.success) setOpenLoops(openLoopsResponse.data || []);
       if (workspacesResponse.success) setWorkspaces(workspacesResponse.data || []);
-      if (queueStatsResponse.success) setQueueStats(queueStatsResponse.data || null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load overview data');
     } finally {
@@ -139,8 +129,7 @@ export function OverviewCockpitView({
 
   const projects = vaultStatus?.projects || [];
   const totalMemories = projects.reduce((count, project) => count + (project.memoryCount || 0), 0);
-  const recallPacking = getRecallPackingSettings(settings);
-  const recallTrend = useMemo(() => buildRecallTrend(recallLogs, 14, recallPacking), [recallLogs, recallPacking]);
+  const recallTrend = useMemo(() => buildRecallTrend(recallLogs, 14), [recallLogs]);
   const activitySeries = useMemo(() => buildActivitySeries(logs, OVERVIEW_TELEMETRY_DAYS), [logs]);
   const memoryTypeMetrics = useMemo(() => buildMemoryTypeMetrics(latest), [latest]);
   const projectRows = useMemo(
@@ -390,13 +379,6 @@ export function OverviewCockpitView({
           value={String(latest.length)}
           detail={latest[0] ? `${latest[0].title} in ${latest[0].project}` : 'No captures loaded'}
           onClick={() => onNavigate?.('memories')}
-        />
-        <SecondaryCard
-          icon={<BrainCircuit size={18} />}
-          title="Agent queue"
-          value={String((queueStats?.pending || 0) + (queueStats?.running || 0))}
-          detail={`${queueStats?.pending || 0} pending, ${queueStats?.running || 0} running`}
-          onClick={() => onNavigate?.('agent')}
         />
         <SecondaryCard
           icon={<Database size={18} />}

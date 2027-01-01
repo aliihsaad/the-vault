@@ -25,7 +25,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  vault.setEnrichmentClient(null);
   await new Promise((resolve) => setTimeout(resolve, 20));
   vault.reset();
   rmSync(root, { recursive: true, force: true });
@@ -193,56 +192,5 @@ describe('a rejected merge', () => {
     decide(suggest('Shop', merge('Shop App', 'Shop')).proposalUid, 'reject');
     expect(suggest('Shop', merge('Shop App', 'Shop')).status).toBe('pending');
     expect(vault.mergeProject({ sourceProject: 'Shop App', targetProject: 'Shop', actor: user }).targetProject).toBe('Shop');
-  });
-});
-
-describe('a rejected description', () => {
-  let drafts: number;
-
-  beforeEach(() => {
-    drafts = 0;
-    vault.setSetting('agent.project_maintenance.enabled', true);
-    vault.setSetting('agent.project_maintenance.cooldown_days', 0);
-    vault.setEnrichmentClient({
-      isAvailable: () => true,
-      complete: async ({ systemPrompt }) => {
-        const isDraft = systemPrompt.includes('validated project metadata');
-        if (isDraft) drafts += 1;
-        return {
-          text: isDraft
-            ? '{"description":"Portfolio is a local-first platform for publishing animated case studies from a maintained project catalog."}'
-            : '{}',
-          model: 'mock-model',
-          usage: { promptTokens: 0, completionTokens: 0 },
-        };
-      },
-    });
-    createProject('Portfolio');
-    vault.updateProjectDescription('Portfolio', null);
-    for (const title of ['Case study catalog', 'Publishing workflow', 'Animated case studies']) {
-      save('Portfolio', title, {
-        summary: 'The local-first platform publishes animated case studies from a maintained project catalog.',
-        tags: ['portfolio', 'publishing'],
-      });
-    }
-    rejectLikeBefore('Portfolio', { type: 'description', description: 'A thing.' });
-  });
-
-  const descriptions = async (options?: { force: boolean }) =>
-    (await vault.executeProjectReview('Portfolio', options)).proposalsCreated.filter(({ proposalType }) => proposalType === 'description');
-
-  it('is not replaced by the automatic review, which does not even draft one', async () => {
-    expect(await descriptions()).toEqual([]);
-    expect(drafts).toBe(0);
-  });
-
-  it('is replaced when someone starts the review', async () => {
-    expect(await descriptions({ force: true })).toHaveLength(1);
-  });
-
-  it('says nothing about a project that the first one was merged into', () => {
-    createProject('Site');
-    vault.mergeProject({ sourceProject: 'Portfolio', targetProject: 'Site', actor: user });
-    expect(vault.listProjectProposals({ project: 'Site' })).toEqual([]);
   });
 });

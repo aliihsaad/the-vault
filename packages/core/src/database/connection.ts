@@ -225,6 +225,8 @@ export function initializeSchema(dbPath: string): void {
       updated_at TEXT NOT NULL
     );
 
+    -- Vault has no task list any more. Processes from before that are still open
+    -- write here, and the next start takes their tasks out (ai-removal.service.ts).
     CREATE TABLE IF NOT EXISTS tasks (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       task_uid TEXT UNIQUE NOT NULL,

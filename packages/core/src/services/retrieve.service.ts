@@ -15,13 +15,13 @@ import { readReplacements } from './memory-replacement.service.js';
 import { NOT_DISCARDED } from './discarded.js';
 import { recordUse } from './promotion.service.js';
 import { logActivity } from './log.service.js';
+import { readActiveGate } from './gate-note.service.js';
 import { rankOpenLoops } from './open-loop-reader.service.js';
 import { closestProjectNames, findProjectRow } from './project-lookup.service.js';
 import { resolveCanonicalProjectName } from './project.service.js';
-import { describeAiError, isEnrichmentAvailable, reRankWithLLM, generateContextSummary } from './enrichment.service.js';
 import { surfaceProactiveContext } from './agent-duties.service.js';
 import { normalizeTagLikeValues } from './file.service.js';
-import { BEST_MATCHES, findAnswers, findLinked, pickRelevant } from './recall-answer.service.js';
+import { findAnswers, findLinked, pickRelevant } from './recall-answer.service.js';
 import type {
   ListedMemory,
   MemoryItemDetail,
@@ -129,11 +129,11 @@ const PROACTIVE_LIMIT = 5;
 /** Recall names the most urgent loops. vault_list_open_loops has them all. */
 const OPEN_LOOPS_SHOWN = 5;
 
-export async function recallContext(
+export function recallContext(
   db: DB,
   logsPath: string,
   query: RecallQuery,
-): Promise<MemoryPack> {
+): MemoryPack {
   const startTime = Date.now();
   const validated = RecallQuerySchema.parse(query);
 
@@ -143,13 +143,8 @@ export async function recallContext(
   const answer = findAnswers(db, { ...validated, project });
   const { named, found, crossProject, match, matchNote, total } = answer;
 
-  const ai = new AiHelp();
-  const ordered = match === undefined ? found : [
-    ...await ai.try('re-rank', () => reRankWithLLM(validated, found.slice(0, BEST_MATCHES))) ?? found.slice(0, BEST_MATCHES),
-    ...found.slice(BEST_MATCHES),
-  ];
   // All that were asked for by ID, whatever the limit.
-  const shown = [...named, ...ordered].slice(0, Math.max(validated.limit || DEFAULT_LIMIT, named.length));
+  const shown = [...named, ...found].slice(0, Math.max(validated.limit || DEFAULT_LIMIT, named.length));
   const linked = findLinked(db, answer, shown);
   const topMatches = [...shown, ...linked];
 
@@ -157,11 +152,6 @@ export async function recallContext(
   const proactive = project === undefined ? [] : surfaceProactiveContext(db, project, [], PROACTIVE_LIMIT)
     .filter(({ itemUid }) => !shownUids.has(itemUid));
   const openLoops = rankOpenLoops(db, project);
-
-  // Only from what has to do with the question: the model would fill a gap with general knowledge.
-  const relevant = pickRelevant(answer, shown);
-  const contextSummary = relevant.length === 0 ? undefined : await ai.try('summarize', () =>
-    generateContextSummary(validated, relevant.map(({ item }) => item))) ?? undefined;
 
   const items = topMatches.map(({ item }) => item);
   const ofType = (...types: MemoryType[]) => items.filter(({ memoryType }) => types.includes(memoryType));
@@ -177,19 +167,18 @@ export async function recallContext(
     matchNote,
     totalCandidates: total,
     topScore: topMatches[0]?.score ?? 0,
-    contextSummary,
-    aiNote: ai.describeFailures(),
     crossProject,
     openLoops: openLoops.loops.slice(0, OPEN_LOOPS_SHOWN),
     openLoopTotal: openLoops.loops.length,
     snoozedLoops: openLoops.snoozed,
+    activeGate: knownProject ? readActiveGate(db, knownProject.name) : undefined,
     ...(project && !knownProject
       ? { unknownProject: { name: project, closest: closestProjectNames(db, project) } }
       : {}),
   };
 
   // The first result of a strong match was most likely what the agent needed. The others are a guess.
-  if (match === 'strong' && relevant[0] === shown[0]) recordUse(db, [shown[0]!.item.itemUid]);
+  if (match === 'strong' && pickRelevant(answer, shown)[0] === shown[0]) recordUse(db, [shown[0]!.item.itemUid]);
 
   logActivity(db, logsPath, {
     sourceClient: 'system',
@@ -197,7 +186,6 @@ export async function recallContext(
     actionType: 'recall',
     status: 'success',
     latencyMs: Date.now() - startTime,
-    aiUsed: ai.wasUsed,
     message: `Recalled ${topMatches.length} items from ${total} candidates`,
     metadata: {
       query: validated,
@@ -205,8 +193,6 @@ export async function recallContext(
       totalCandidates: total,
       topScore: pack.topScore,
       resultCount: topMatches.length,
-      enriched: ai.wasUsed,
-      ...(ai.errors.length > 0 ? { aiErrors: ai.errors } : {}),
       relatedCount: linked.length,
       proactiveCount: proactive.length,
       topMatches: topMatches.map(({ item, score, reasons }) => ({ itemUid: item.itemUid, score, reasons })),
@@ -214,36 +200,6 @@ export async function recallContext(
   });
 
   return pack;
-}
-
-/** Keeps track of what AI did for one recall, so that Vault can say when it didn't help. */
-class AiHelp {
-  wasUsed = false;
-  readonly errors: string[] = [];
-  private readonly failedTo: string[] = [];
-
-  /** Returns null when AI is off, has nothing to say, or fails. */
-  async try<T>(task: 're-rank' | 'summarize', work: () => Promise<T | null>): Promise<T | null> {
-    if (!isEnrichmentAvailable()) return null;
-    try {
-      const answer = await work();
-      // The order is the only thing that isn't always asked for.
-      if (answer !== null || task === 'summarize') this.wasUsed = true;
-      return answer;
-    } catch (error) {
-      this.failedTo.push(task);
-      this.errors.push(describeAiError(error));
-      return null;
-    }
-  }
-
-  /** One line for whoever asked. */
-  describeFailures(): string | undefined {
-    if (this.failedTo.length === 0) return undefined;
-    const order = this.failedTo.includes('re-rank') ? " They are in Vault's own order." : '';
-    const reasons = [...new Set(this.errors)].join('; ');
-    return `AI could not ${this.failedTo.join(' or ')} these results.${order} Reason: ${reasons}`;
-  }
 }
 
 // ---------------------------------------------------------------------------

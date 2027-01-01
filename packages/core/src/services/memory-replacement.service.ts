@@ -1,6 +1,6 @@
 // ============================================================================
 // Vault — Memory Replacement
-// Which memory counts now. A new decision says what it replaces. The old one
+// Which memory counts now. A new one says what it replaces. The old one
 // keeps its text and status, and counts again when the new one is gone.
 // ============================================================================
 
@@ -10,13 +10,15 @@ import { memoryItems, memoryLinks } from '../database/schema.js';
 import { now } from '../utils/datetime.js';
 import { isDiscarded } from './discarded.js';
 import { listSupersedes, REPLACES } from './memory-references.js';
-import { CLEAR_MATCH, searchMemories, toSearchWords } from './memory-search.service.js';
+import { CLEAR_MATCH, searchMemories, toSearchWords, type SearchScope } from './memory-search.service.js';
 import { readMemories } from './memory-record.js';
 import { fileFollows, readMemoryRow } from './memory-write.service.js';
-import type { MemoryItem, MemoryReference } from '../types/index.js';
+import type { MemoryItem, MemoryReference, SimilarMemory } from '../types/index.js';
 import type { VaultDB } from '../database/connection.js';
 
 const MAX_SUGGESTED = 3;
+/** Among the best so many, one that says nearly the same is always found. */
+const MAX_COPIES = 10;
 
 // ---------------------------------------------------------------------------
 // What counts now
@@ -193,20 +195,44 @@ function insertLink(db: VaultDB, newerUid: string, olderUid: string, createdAt: 
 // Noticing it
 // ---------------------------------------------------------------------------
 
-/** Older decisions about the same thing that still count. Only whoever saves the new one knows if it replaces them. */
+/**
+ * Older memories that say nearly the same, and for a decision, older ones about
+ * the same thing. Only whoever saves the new one knows if it replaces them.
+ */
 export function suggestReplaced(db: VaultDB, item: MemoryItem): MemoryReference[] {
-  if (item.memoryType !== 'decision' || isDiscarded(item)) return [];
-  const { project, memoryType, createdAt: before } = item;
+  if (isDiscarded(item)) return [];
   const replacements = readReplacements(db);
-  const hasSameSubject = (older: MemoryItem) => toSubjectKey(older.subject) === toSubjectKey(item.subject);
-
-  const found = searchMemories(db, toSearchWords(item.title, item.subject), { project, memoryType, before })
-    .filter(({ itemUid }) => !replacements.currentOf(itemUid));
-  const shares = new Map(found.map(({ itemUid, share }) => [itemUid, share]));
-  return readMemories(db, [...shares.keys()])
-    .filter((older) => shares.get(older.itemUid)! >= CLEAR_MATCH || hasSameSubject(older))
+  const found = [
+    ...findCopies(db, item, { project: item.project, before: item.createdAt }).map((copy) => copy.item),
+    ...(item.memoryType === 'decision' ? findSameDecision(db, item) : []),
+  ];
+  return [...new Map(found.map((older) => [older.itemUid, older])).values()]
+    .filter(({ itemUid }) => !replacements.currentOf(itemUid))
     .slice(0, MAX_SUGGESTED)
     .map(toReference);
+}
+
+/** Memories that have most of what a text says, the best first. The text may not be saved yet. */
+export function findCopies(
+  db: VaultDB,
+  { title, subject, summary }: Pick<MemoryItem, 'title' | 'subject' | 'summary'>,
+  scope: SearchScope,
+  limit = MAX_COPIES,
+): SimilarMemory[] {
+  const hits = searchMemories(db, toSearchWords(title, subject, summary), scope, MAX_COPIES)
+    .filter(({ coverage }) => coverage >= CLEAR_MATCH)
+    .sort((left, right) => right.coverage - left.coverage)
+    .slice(0, limit);
+  const coverages = new Map(hits.map(({ itemUid, coverage }) => [itemUid, coverage]));
+  return readMemories(db, [...coverages.keys()]).map((item) => ({ item, similarity: coverages.get(item.itemUid)! }));
+}
+
+/** Older decisions with a similar title and subject, or the same subject. */
+function findSameDecision(db: VaultDB, { title, subject, project, memoryType, createdAt: before }: MemoryItem): MemoryItem[] {
+  const hits = searchMemories(db, toSearchWords(title, subject), { project, memoryType, before });
+  const shares = new Map(hits.map(({ itemUid, share }) => [itemUid, share]));
+  return readMemories(db, [...shares.keys()])
+    .filter((older) => shares.get(older.itemUid)! >= CLEAR_MATCH || toSubjectKey(older.subject) === toSubjectKey(subject));
 }
 
 function toSubjectKey(subject: string): string {

@@ -158,7 +158,6 @@ function briefPlan(plan: ProjectMergePlan) {
     memories: plan.memories,
     dedicated_loops: plan.dedicatedLoops,
     open_dedicated_loops: plan.openDedicatedLoops,
-    tasks: plan.tasks,
     relationships: plan.relationships,
     what_happens: describeProjectMerge(plan),
   };
@@ -178,10 +177,8 @@ function briefMerge(result: MergeProjectResult) {
     folders_dropped: result.folders.dropped,
     rewritten_relationship_ids: result.rewrittenRelationshipIds,
     removed_relationship_ids: result.removedRelationshipIds,
-    rewritten_task_uids: result.rewrittenTaskUids,
     rewritten_proposal_uids: result.rewrittenProposalUids,
     withdrawn_proposal_uids: result.withdrawnProposalUids,
-    held_back_from_background_tasks: result.becomesHeldBack,
     backup_path: result.backupPath,
   };
 }

@@ -34,7 +34,7 @@ const guides: Record<string, string> = {
 const NOT_IN_SKILLS: Record<string, string> = {
   vault_list_dedicated_open_loops: 'vault_list_open_loops shows both kinds',
   vault_count_dedicated_open_loops: 'vault_count_open_loops counts both kinds',
-  vault_evaluate_project_gate: 'Vault checks the gate itself when a task is created',
+  vault_evaluate_project_gate: 'gate_note says the same at the start, and letting urgent work past a gate starts with the user',
   vault_transition_project_lifecycle: 'turning a project gate on or off is rare, and starts with the user',
   vault_convert_project_type: 'a rare repair, and starts with the user',
   vault_inventory_legacy_loop_candidates: 'only needed before turning a gate on',
@@ -75,6 +75,11 @@ describe('every guide', () => {
     expect(callsIn(name).flatMap((call) => checkToolCall(call, [...tools, ...collabTools]))).toEqual([]);
   });
 
+  it.each(Object.keys(guides))('says nothing about the tasks and AI steps Vault no longer has: %s', (name) => {
+    const gone = /task executor|executor (state|status|events)|idleReason|ai_note|context_summary|enrichment|queued (vault )?tasks|task queue|async(hronous)? (summary )?task|model routing|AI provider/gi;
+    expect(guides[name]!.match(gone) ?? []).toEqual([]);
+  });
+
   it.each(Object.keys(guides).filter((name) => name.endsWith('-skill.md')))('ties every example to its tool: %s', (name) => {
     expect(guides[name]!.match(/```json|vault_\w+\s+\{/g) ?? []).toEqual([]);
   });
@@ -89,6 +94,15 @@ describe.each(Object.entries(memorySkills))('the %s memory skill', (_client, ski
   it('explains what recall says about its results', () => {
     const recall = sectionOf(skill, 'When to Recall');
     expect(['`strong`', '`weak`', '`none`', '`match_note`', '`replaces`', '`cross_project_matches`'].filter((word) => !recall.includes(word))).toEqual([]);
+  });
+
+  it('explains what the reply to a save can say', () => {
+    const saving = sectionOf(skill, 'How to Structure a Save');
+    expect(['`already_saved: true`', '`file_pending: true`', '`may_replace`'].filter((words) => !saving.includes(words))).toEqual([]);
+  });
+
+  it('asks for the details in the full text, where recall can find them', () => {
+    expect(sectionOf(skill, 'How to Structure a Save')).toMatch(/\*\*content\*\* — .*names, numbers, error messages/);
   });
 
   it('leaves Vault Collab to its own skill', () => {
@@ -243,6 +257,22 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
     expect(reply.top_matches[0]).toMatchObject({ item_uid });
   });
 
+  it('hears at the start which loops the gate asks for', async () => {
+    const gated = `Gated shop of ${client}`;
+    await createProject(gated);
+    const { loop } = await openDedicatedLoop(gated);
+    const { project_uid, version } = await findProject(gated);
+    await server.call('vault_transition_project_lifecycle', {
+      project: gated, next_state: 'gate_active', reason: 'Finish first.', expected_version: version,
+      evidence: [{ kind: 'read_back', reference: project_uid, description: 'The loop is there.' }], idempotency_key: `${client}-gate`,
+    });
+
+    const reply = await follow('When to Recall', 'vault_recall_context', { '<project name>': gated });
+    const [first] = Object.keys(reply);
+    expect(sectionOf(skill, 'When to Recall')).toContain(`\`${first}\``);
+    expect(reply[first!]).toContain(loop.loopUid);
+  });
+
   it('shows the decision that counts now, and names the one it replaced', async () => {
     const old = await save('Use MySQL for the shop', project, { memory_type: 'decision' });
     const now = await follow('When a Decision Changes', 'vault_save_memory', { '<project name>': project, '<older memory ID>': old.item_uid });
@@ -258,6 +288,17 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
 
     await follow('When a Decision Changes', 'vault_update_memory', { '<memory ID>': now.item_uid, '<older memory ID>': old.item_uid });
     expect(await server.call('vault_get_memory_detail', { item_uid: old.item_uid })).toMatchObject({ replacedBy: { itemUid: now.item_uid } });
+  });
+
+  it('shows a corrected copy in place of the older one', async () => {
+    const note = 'The bakery delivers bread to the shop on weekdays before seven';
+    const old = await save(note);
+    const now = await save(`${note} thirty`);
+    expect(now).toMatchObject({ may_replace: [{ item_uid: old.item_uid }] });
+
+    await follow('When a Decision Changes', 'vault_update_memory', { '<memory ID>': now.item_uid, '<older memory ID>': old.item_uid });
+    const { top_matches } = await server.call('vault_recall_context', { project, query_text: 'bakery delivers bread' });
+    expect(top_matches).toMatchObject([{ item_uid: now.item_uid, replaces: [{ item_uid: old.item_uid }] }]);
   });
 
   it('deletes a memory for good once the user says yes', async () => {
@@ -313,9 +354,13 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
     return items.map(({ item_uid }: { item_uid: string }) => item_uid);
   }
 
-  async function openDedicatedLoop() {
+  async function findProject(name: string): Promise<{ project_uid: string; version: number }> {
     const { projects } = await server.call('vault_list_projects');
-    const { project_uid } = projects.find((known: { name: string }) => known.name === project);
+    return projects.find((known: { name: string }) => known.name === name);
+  }
+
+  async function openDedicatedLoop(into = project) {
+    const { project_uid } = await findProject(into);
     return follow('Dedicated Loops', 'vault_create_open_loop', { '<project_uid>': project_uid });
   }
 });

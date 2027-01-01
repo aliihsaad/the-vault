@@ -16,6 +16,7 @@ You have access to these Vault MCP tools:
 | Tool | When to Use |
 |---|---|
 | `vault_recall_context` | At session start or when uncertain about prior work |
+| `vault_get_project_briefing` | At session start, for a curated overview of one project or of your brain |
 | `vault_save_memory` | When you produce something worth reusing (decisions, summaries, plans, handoffs) |
 | `vault_find_memory` | When you need to search for specific past items |
 | `vault_get_latest` | When you want to see recent project activity |
@@ -44,21 +45,6 @@ Dedicated loops, for commitments that are closed with evidence (see Dedicated Lo
 | `vault_add_loop_evidence` | Record proof, before closing |
 | `vault_resolve_open_loop` | Close one, when the evidence is there and the user confirms |
 | `vault_recover_open_loop` | Open a closed one again |
-
-You may also have Vault task tools available through MCP:
-
-| Tool | When to Use |
-|---|---|
-| `vault_create_task` | Queue delegated work that should run asynchronously through Vault |
-| `vault_list_tasks` | Inspect queued, running, failed, or completed tasks |
-| `vault_get_task` | Read the full task prompt, result, and status |
-| `vault_cancel_task` | Cancel work that should no longer run |
-| `vault_get_task_queue_stats` | Check queue pressure and active work by type |
-| `vault_get_task_executor_status` | Check whether background tasks are on, and why the queue is waiting |
-| `vault_start_task_executor` | Turn background tasks on in every Vault process, only when the user asks |
-| `vault_stop_task_executor` | Turn background tasks off in every Vault process, only when the user asks |
-| `vault_request_summary` | Create an async summary task for existing memory items |
-| `vault_get_project_briefing` | Get a curated project-start briefing |
 
 Project & lifecycle review tools:
 
@@ -205,6 +191,8 @@ vault_recall_context({
 
 Vault looks for words, not for meanings. Without the extra words, this question misses a memory about an expired session token. Think of the words the memory would use. For a name from the code, such as `recallContext`, add its words too. At the start of a session, give only the project: you get what matters most in it.
 
+**Read `gate_note` first, if the reply has one.** The user turned on this project's gate: the dedicated loops it names come before other work. If the user asks for something else, tell them about the gate before you start, and then do what they say. Only they can turn it off.
+
 **Look at `match` before you use the results:**
 
 | `match` | What to do |
@@ -218,8 +206,6 @@ Vault looks for words, not for meanings. Without the extra words, this question 
 - `cross_project_matches` are clear answers from other projects. Say which project they come from.
 
 If the reply has `unknown_project`, no project has that name and nothing in it was searched. Check the closest names it suggests.
-
-If it has `ai_note`, the AI step failed. The memories are complete, but in Vault's own order and without an AI summary. Tell the user if it keeps happening: the note gives the reason.
 
 **How to use recalled memory:**
 - Integrate it naturally into your reasoning
@@ -263,7 +249,7 @@ Every recall response includes `open_loops`: unfinished work the user has commit
 
 ## Dedicated Loops
 
-For most follow-ups, save a memory with `next_steps`. Open a dedicated loop when the user asks for one, or when work must not count as finished without proof. In a project whose gate is on (`gate_active` in `vault_list_projects`), Vault refuses new tasks while a dedicated loop holds the gate, and names that loop.
+For most follow-ups, save a memory with `next_steps`. Open a dedicated loop when the user asks for one, or when work must not count as finished without proof. A project's gate can ask for its dedicated loops to be finished before other work: see `gate_note` under When to Recall.
 
 ```js
 vault_create_open_loop({
@@ -368,26 +354,13 @@ How to work with it:
 
 ---
 
-## Async Task Guidance
+## Work for Later
 
-Use Vault task tools when work should be queued and polled rather than answered inline.
+Vault keeps memories and does no work of its own. When something has to be done:
 
-Good uses:
-- background summaries over multiple memory items
-- delegated research or organization work
-- asynchronous workflows where the result should stay in Vault even if the active chat changes
-
-Recommended sequence:
-1. Check `vault_get_task_executor_status`.
-2. If `running` is false, the user turned background tasks off: tell them, and call `vault_start_task_executor` only when the user asks for it. It turns them on in every Vault process. Right after connecting it can also be false, because the executor starts after two minutes.
-3. Queue work with `vault_create_task` or `vault_request_summary`.
-4. Poll with `vault_get_task` or inspect broader queue state with `vault_list_tasks` and `vault_get_task_queue_stats`.
-5. Use `vault_stop_task_executor` only when the user wants background tasks off. It stays off until turned on again.
-
-Important:
-- Creating a task only puts it in the queue. One Vault process at a time works through it by itself, in the desktop app or an MCP server.
-- `idleReason` in the status says why tasks wait, for example another process running them or a missing AI provider.
-- Prefer direct responses over queued tasks when the user needs an immediate answer in the same turn.
+- **Now:** do it yourself, for example a summary of several memories. Save the result if it is worth reusing.
+- **Later:** save a memory with `next_steps`. It is an open loop until it is closed.
+- **By another session:** save a `handoff` that says where the work stands, which files matter and what comes next.
 
 ---
 
@@ -409,12 +382,13 @@ When saving, always provide:
 - **next_steps** — Outstanding follow-up actions. They make the memory an open loop until it is closed
 - **source_app** — Set to `"claude"`
 - **source_session_id** — The conversation this came from (see Saving a Finished Fix)
-- **content** — Full body content if the summary alone isn't enough
+- **content** — The details: names, numbers, error messages, commands. Recall searches it too, and later questions often use exactly these words
 
 **Read the reply:**
 
 - `already_saved: true` — this memory was there already, for example because a call was repeated. Nothing was added twice. If `not_applied` names fields, the saved memory has other values there: change them with `vault_update_memory` if yours are right.
 - `file_pending: true` — the memory is saved, and only its Markdown copy has to wait. Vault writes it later. Don't repeat the call.
+- `may_replace` — older memories that the new one may take the place of. Look at them (see When a Decision Changes).
 - An error means that nothing was saved. Trying again is safe.
 
 ---
@@ -484,7 +458,7 @@ vault_save_memory({
 
 Recall then shows the new one in the old one's place. The old one stays as it is, and its open steps stay open. This works for every type of memory, within one project.
 
-**`may_replace` in the reply** names older decisions about the same thing. Look at them. If the new one takes the place of one, say so. If not, there is nothing to do:
+**`may_replace` in the reply** to any save names older memories that are about the same thing, or say nearly the same. Look at them every time. If the new one takes the place of one, say so. If not, there is nothing to do:
 
 ```js
 vault_update_memory({ item_uid: "<memory ID>", supersedes: ["<older memory ID>"] })
@@ -560,4 +534,3 @@ A memory that is no longer useful usually only needs `vault_archive_memory`. Del
 - **Be specific in subjects** — "auth middleware decision" not "auth stuff"
 - **Include next steps** — This is the most valuable field for continuity
 - **Promote sparingly** — Offer it for architecture decisions, canonical conventions, and key project knowledge, and let the user decide. If everything is promoted, nothing stands out
-- **Check `idleReason` when a queued task waits** — the queue runs by itself while Vault is open, unless the user turned it off or something blocks it

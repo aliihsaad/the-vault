@@ -7,24 +7,19 @@ import {
   Copy,
   Download,
   FolderRoot,
-  KeyRound,
-  Coins,
   Network,
   RefreshCw,
   Save,
   ScrollText,
   ShieldCheck,
-  Sparkles,
   Terminal,
   Wifi,
   Gauge,
 } from 'lucide-react';
 import { ConnectPanel } from './ConnectPanel.js';
 import { buildGraphifySettingsViewModel } from '../graphify-view-model.js';
-import { formatProjectNames, parseProjectNames } from '../project-names.js';
 import { PROMPT_SNIPPETS, SKILL_ENTRIES } from '../setup-prompts.js';
 import type { SkillEntry } from '../setup-prompts.js';
-import { resolveAiProviderSettings } from '@the-vault/core/provider-resolution';
 import type {
   GraphifyInstallPlan,
   GraphifyRuntimeConfig,
@@ -37,29 +32,13 @@ import type {
 
 const DEFAULT_VAULT_COLLAB_REPOSITORY_URL = 'https://github.com/aliihsaad/vault-collab';
 
-type EditableSettings = Pick<
-  VaultSettings,
-  | 'enrichment_model'
-  | 'enrichment_enabled'
-  | 'recall_max_results'
-  | 'recall_compact_limit'
-  | 'recall_top_match_limit'
-  | 'recall_detail_expansion_limit'
-  | 'recall_related_limit'
-  | 'recall_proactive_limit'
-  | 'auto_log'
->;
-
-type SettingsTabId = 'overview' | 'ai' | 'memory' | 'extensions' | 'connections' | 'skills' | 'prompts';
+type SettingsTabId = 'overview' | 'memory' | 'extensions' | 'connections' | 'skills' | 'prompts';
 
 type AgentDutiesState = {
   projectMaintenanceEnabled: boolean;
   projectMaintenanceCooldownDays: number;
   projectMaintenanceMinItemsForReview: number;
   projectMaintenanceMergeCandidateMaxItems: number;
-  backgroundTasksEnabled: boolean;
-  /** Project names, separated by commas. */
-  heldBackProjects: string;
   staleArchivalEnabled: boolean;
   staleActiveToStaleDays: number;
   staleStaleToArchivedDays: number;
@@ -71,139 +50,11 @@ const DEFAULT_AGENT_DUTIES: AgentDutiesState = {
   projectMaintenanceCooldownDays: 7,
   projectMaintenanceMinItemsForReview: 3,
   projectMaintenanceMergeCandidateMaxItems: 2,
-  backgroundTasksEnabled: true,
-  heldBackProjects: '',
   staleArchivalEnabled: false,
   staleActiveToStaleDays: 30,
   staleStaleToArchivedDays: 30,
   staleArchivedToPendingDeleteDays: 60,
 };
-
-type RoutingPresetId = 'cost_saver' | 'balanced' | 'high_reasoning';
-
-const DEFAULT_SETTINGS: VaultSettings = {
-  vault_root: '',
-  enrichment_model: '',
-  enrichment_enabled: true,
-  recall_max_results: 10,
-  recall_compact_limit: 6,
-  recall_top_match_limit: 4,
-  recall_detail_expansion_limit: 2,
-  recall_related_limit: 2,
-  recall_proactive_limit: 2,
-  auto_log: true,
-};
-
-const DEFAULT_ROUTING_TABLE: ModelRoutingTable = {
-  defaultModelId: 'anthropic/claude-sonnet-4',
-  routes: [
-    { taskType: 'coding', modelId: 'anthropic/claude-sonnet-4', fallbackModelId: 'openai/codex-mini', maxTokens: 4096, temperature: 0.2, timeoutMs: 60000 },
-    { taskType: 'image', modelId: 'google/gemini-2.5-flash-image', fallbackModelId: 'openai/gpt-5-image', maxTokens: 1024, temperature: 0.8, timeoutMs: 120000 },
-    { taskType: 'analysis', modelId: 'anthropic/claude-opus-4', fallbackModelId: 'openai/o3', maxTokens: 8192, temperature: 0.3, timeoutMs: 120000 },
-    { taskType: 'summarize', modelId: 'anthropic/claude-haiku-3.5', fallbackModelId: 'openai/gpt-4o-mini', maxTokens: 1024, temperature: 0.2, timeoutMs: 15000 },
-    { taskType: 'organize', modelId: 'anthropic/claude-haiku-3.5', maxTokens: 1024, temperature: 0.1, timeoutMs: 15000 },
-    { taskType: 'research', modelId: 'anthropic/claude-sonnet-4', fallbackModelId: 'openai/o3', maxTokens: 4096, temperature: 0.3, timeoutMs: 90000 },
-    { taskType: 'enrich', modelId: 'anthropic/claude-haiku-3.5', maxTokens: 500, temperature: 0.2, timeoutMs: 10000 },
-    { taskType: 'general', modelId: 'anthropic/claude-sonnet-4', maxTokens: 2048, temperature: 0.3, timeoutMs: 30000 },
-  ],
-};
-
-const FALLBACK_MODELS: OpenRouterModelSummary[] = [
-  { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', contextLength: null, promptPrice: null, completionPrice: null },
-  { id: 'anthropic/claude-opus-4.1', name: 'Claude Opus 4.1', contextLength: null, promptPrice: null, completionPrice: null },
-  { id: 'anthropic/claude-haiku-3.5', name: 'Claude Haiku 3.5', contextLength: null, promptPrice: null, completionPrice: null },
-  { id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro', contextLength: null, promptPrice: null, completionPrice: null },
-  { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash', contextLength: null, promptPrice: null, completionPrice: null },
-  { id: 'openai/gpt-5.4-mini', name: 'GPT-5.4 Mini', contextLength: null, promptPrice: null, completionPrice: null },
-  { id: 'openai/gpt-5.4', name: 'GPT-5.4', contextLength: null, promptPrice: null, completionPrice: null },
-  { id: 'openai/gpt-4o-mini', name: 'GPT-4o Mini', contextLength: null, promptPrice: null, completionPrice: null },
-  { id: 'openai/o3', name: 'OpenAI o3', contextLength: null, promptPrice: null, completionPrice: null },
-  { id: 'openai/codex-mini', name: 'Codex Mini', contextLength: null, promptPrice: null, completionPrice: null },
-  { id: 'x-ai/grok-4', name: 'Grok 4', contextLength: null, promptPrice: null, completionPrice: null },
-];
-
-const IMAGE_ROUTE_MODELS: Array<{ id: string; name: string }> = [
-  { id: 'google/gemini-2.5-flash-image', name: 'Gemini 2.5 Flash Image' },
-  { id: 'openai/gpt-5-image', name: 'GPT-5 Image' },
-];
-
-const ROUTING_EDITOR_TASKS: Array<{
-  taskType: VaultTaskType;
-  label: string;
-  description: string;
-  modelKind: 'text' | 'image';
-}> = [
-  { taskType: 'general', label: 'General', description: 'Catch-all delegated work that does not map to a narrower task type.', modelKind: 'text' },
-  { taskType: 'coding', label: 'Coding', description: 'Implementation-heavy work where output should be directly usable.', modelKind: 'text' },
-  { taskType: 'research', label: 'Research', description: 'Background research and preparation tasks.', modelKind: 'text' },
-  { taskType: 'analysis', label: 'Analysis', description: 'Deeper reasoning tasks where quality matters more than speed.', modelKind: 'text' },
-  { taskType: 'summarize', label: 'Summarize', description: 'Compression and structured summarization work.', modelKind: 'text' },
-  { taskType: 'organize', label: 'Organize', description: 'Low-cost cleanup and restructuring tasks.', modelKind: 'text' },
-  { taskType: 'enrich', label: 'Enrich', description: 'Metadata and polish flows that should stay inexpensive.', modelKind: 'text' },
-  { taskType: 'image', label: 'Image', description: 'Image-generation tasks run through the executor.', modelKind: 'image' },
-];
-
-const ROUTING_PRESETS: Array<{
-  id: RoutingPresetId;
-  label: string;
-  description: string;
-  table: ModelRoutingTable;
-}> = [
-  {
-    id: 'cost_saver',
-    label: 'Cost saver',
-    description: 'Bias cheap models for most delegated work and keep premium models off by default.',
-    table: {
-      defaultModelId: 'google/gemini-2.5-flash',
-      routes: [
-        { taskType: 'general', modelId: 'google/gemini-2.5-flash' },
-        { taskType: 'coding', modelId: 'openai/gpt-5.4-mini' },
-        { taskType: 'research', modelId: 'google/gemini-2.5-flash' },
-        { taskType: 'analysis', modelId: 'google/gemini-2.5-flash', fallbackModelId: 'openai/o3' },
-        { taskType: 'summarize', modelId: 'openai/gpt-4o-mini' },
-        { taskType: 'organize', modelId: 'anthropic/claude-haiku-3.5' },
-        { taskType: 'enrich', modelId: 'anthropic/claude-haiku-3.5' },
-        { taskType: 'image', modelId: 'google/gemini-2.5-flash-image', fallbackModelId: 'openai/gpt-5-image' },
-      ],
-    },
-  },
-  {
-    id: 'balanced',
-    label: 'Balanced',
-    description: 'Use stronger models where quality matters but keep lightweight flows inexpensive.',
-    table: {
-      defaultModelId: 'anthropic/claude-sonnet-4',
-      routes: [
-        { taskType: 'general', modelId: 'anthropic/claude-sonnet-4' },
-        { taskType: 'coding', modelId: 'anthropic/claude-sonnet-4', fallbackModelId: 'openai/codex-mini' },
-        { taskType: 'research', modelId: 'anthropic/claude-sonnet-4', fallbackModelId: 'openai/o3' },
-        { taskType: 'analysis', modelId: 'anthropic/claude-opus-4.1', fallbackModelId: 'openai/o3' },
-        { taskType: 'summarize', modelId: 'anthropic/claude-haiku-3.5', fallbackModelId: 'openai/gpt-4o-mini' },
-        { taskType: 'organize', modelId: 'anthropic/claude-haiku-3.5' },
-        { taskType: 'enrich', modelId: 'anthropic/claude-haiku-3.5' },
-        { taskType: 'image', modelId: 'google/gemini-2.5-flash-image', fallbackModelId: 'openai/gpt-5-image' },
-      ],
-    },
-  },
-  {
-    id: 'high_reasoning',
-    label: 'High reasoning',
-    description: 'Push more work onto premium reasoning models when quality matters more than spend.',
-    table: {
-      defaultModelId: 'anthropic/claude-sonnet-4',
-      routes: [
-        { taskType: 'general', modelId: 'anthropic/claude-sonnet-4' },
-        { taskType: 'coding', modelId: 'anthropic/claude-sonnet-4', fallbackModelId: 'openai/gpt-5.4' },
-        { taskType: 'research', modelId: 'anthropic/claude-opus-4.1', fallbackModelId: 'openai/o3' },
-        { taskType: 'analysis', modelId: 'anthropic/claude-opus-4.1', fallbackModelId: 'openai/o3' },
-        { taskType: 'summarize', modelId: 'anthropic/claude-sonnet-4', fallbackModelId: 'anthropic/claude-haiku-3.5' },
-        { taskType: 'organize', modelId: 'anthropic/claude-sonnet-4', fallbackModelId: 'anthropic/claude-haiku-3.5' },
-        { taskType: 'enrich', modelId: 'anthropic/claude-sonnet-4', fallbackModelId: 'anthropic/claude-haiku-3.5' },
-        { taskType: 'image', modelId: 'openai/gpt-5-image', fallbackModelId: 'google/gemini-2.5-flash-image' },
-      ],
-    },
-  },
-];
 
 const SETTINGS_TABS: Array<{
   id: SettingsTabId;
@@ -213,8 +64,7 @@ const SETTINGS_TABS: Array<{
   icon: typeof Bot;
 }> = [
   { id: 'overview', label: 'Overview', description: 'Vault status, runtime root, and product orientation', group: 'Operate', icon: Gauge },
-  { id: 'ai', label: 'AI & Models', description: 'Provider, API keys, enrichment model, and task routing', group: 'Operate', icon: Sparkles },
-  { id: 'memory', label: 'Memory & Recall', description: 'Recall sizing and background agent duties', group: 'Operate', icon: Bot },
+  { id: 'memory', label: 'Memory upkeep', description: 'Project reviews and the clean-up of old memories', group: 'Operate', icon: Bot },
   { id: 'extensions', label: 'Extensions', description: 'Graphify runtime and project graph controls', group: 'Operate', icon: Network },
   { id: 'connections', label: 'Client setup', description: 'Connect Codex, Claude Desktop, or another MCP client', group: 'Install', icon: Wifi },
   { id: 'skills', label: 'Install guides', description: 'Copy or download the full client guidance files', group: 'Reference', icon: BookCopy },
@@ -248,33 +98,8 @@ function WorkflowCard({
 }
 
 export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null }) {
-  const [settings, setSettings] = useState<VaultSettings>(DEFAULT_SETTINGS);
-  const [routingTables, setRoutingTables] = useState<Record<AiProviderId, ModelRoutingTable>>({
-    openrouter: DEFAULT_ROUTING_TABLE,
-    'llm-hub': DEFAULT_ROUTING_TABLE,
-  });
-  const [apiKey, setApiKey] = useState('');
-  const [primaryProvider, setPrimaryProvider] = useState<AiProviderId>('openrouter');
-  const [fallbackProvider, setFallbackProvider] = useState<AiProviderId | 'none'>('none');
-  const [routingProvider, setRoutingProvider] = useState<AiProviderId>('openrouter');
-  const [enrichmentModels, setEnrichmentModels] = useState<Record<AiProviderId, string>>({
-    openrouter: '',
-    'llm-hub': '',
-  });
-  const [llmHubBaseUrl, setLlmHubBaseUrl] = useState('');
-  const [llmHubApiKey, setLlmHubApiKey] = useState('');
-  const [llmHubTestResult, setLlmHubTestResult] = useState<LlmHubConnectionTestResult | null>(null);
-  const [modelsByProvider, setModelsByProvider] = useState<Record<AiProviderId, OpenRouterModelSummary[]>>({
-    openrouter: FALLBACK_MODELS,
-    'llm-hub': [],
-  });
-  const [testingKey, setTestingKey] = useState(false);
-  const [loadingModels, setLoadingModels] = useState(false);
-  const [testResult, setTestResult] = useState<OpenRouterKeyTestResult | null>(null);
+  const [vaultRootSetting, setVaultRootSetting] = useState('');
 
-  // The routing editor always works on one provider's table + model list.
-  const routingTable = routingTables[routingProvider];
-  const models = modelsByProvider[routingProvider];
   const [loading, setLoading] = useState(true);
   // Until then the form holds defaults, and saving those would overwrite the real settings.
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -313,55 +138,14 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
     setMessage(null);
 
     try {
-      const [response, secretResponse, llmHubSecretResponse, routingResponse, llmHubRoutingResponse] = await Promise.all([
-        window.vaultAPI.getAllSettings(),
-        window.vaultAPI.getSecretSetting('openrouter_api_key'),
-        window.vaultAPI.getSecretSetting('llm_hub_api_key'),
-        window.vaultAPI.getModelRoutingTable('openrouter'),
-        window.vaultAPI.getModelRoutingTable('llm-hub'),
-      ]);
-
-      if (!response.success) {
+      const response = await window.vaultAPI.getAllSettings();
+      if (!response.success || !response.data) {
         throw new Error(response.error || 'Failed to load settings');
       }
 
-      if (!secretResponse.success) {
-        throw new Error(secretResponse.error || 'Failed to load API key');
-      }
+      setVaultRootSetting(response.data.vault_root ?? '');
 
-      if (!routingResponse.success || !routingResponse.data) {
-        throw new Error(routingResponse.error || 'Failed to load task routing');
-      }
-
-      const nextSettings = {
-        ...DEFAULT_SETTINGS,
-        ...response.data,
-      };
-      const nextRoutingTables: Record<AiProviderId, ModelRoutingTable> = {
-        openrouter: routingResponse.data,
-        'llm-hub': llmHubRoutingResponse.success && llmHubRoutingResponse.data
-          ? llmHubRoutingResponse.data
-          : DEFAULT_ROUTING_TABLE,
-      };
-      const resolvedProviderSettings = resolveAiProviderSettings(nextSettings);
-      const nextPrimary = resolvedProviderSettings.primaryProvider;
-      const nextFallback = resolvedProviderSettings.fallbackProvider ?? 'none';
-      const nextEnrichmentModels = resolvedProviderSettings.enrichmentModels;
-      const nextLlmHubBaseUrl = typeof nextSettings.llm_hub_base_url === 'string' ? nextSettings.llm_hub_base_url : '';
-      const nextLlmHubApiKey = llmHubSecretResponse.success ? (llmHubSecretResponse.data || '') : '';
-      const nextOpenRouterKey = secretResponse.data || '';
-
-      setSettings(nextSettings);
-      setRoutingTables(nextRoutingTables);
-      setApiKey(nextOpenRouterKey);
-      setPrimaryProvider(nextPrimary);
-      setFallbackProvider(nextFallback);
-      setRoutingProvider(nextPrimary);
-      setEnrichmentModels(nextEnrichmentModels);
-      setLlmHubBaseUrl(nextLlmHubBaseUrl);
-      setLlmHubApiKey(nextLlmHubApiKey);
-
-      const raw = response.data as Record<string, unknown>;
+      const raw: Record<string, unknown> = response.data;
       const num = (key: string, fallback: number): number => {
         const v = raw[key];
         return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
@@ -375,26 +159,12 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
         projectMaintenanceCooldownDays: num('agent.project_maintenance.cooldown_days', DEFAULT_AGENT_DUTIES.projectMaintenanceCooldownDays),
         projectMaintenanceMinItemsForReview: num('agent.project_maintenance.min_items_for_review', DEFAULT_AGENT_DUTIES.projectMaintenanceMinItemsForReview),
         projectMaintenanceMergeCandidateMaxItems: num('agent.project_maintenance.merge_candidate_max_items', DEFAULT_AGENT_DUTIES.projectMaintenanceMergeCandidateMaxItems),
-        backgroundTasksEnabled: bool('background_tasks_enabled', DEFAULT_AGENT_DUTIES.backgroundTasksEnabled),
-        heldBackProjects: formatProjectNames(raw.background_tasks_held_projects),
         staleArchivalEnabled: bool('agent.stale_archival.enabled', DEFAULT_AGENT_DUTIES.staleArchivalEnabled),
         staleActiveToStaleDays: num('agent.stale_archival.active_to_stale_days', DEFAULT_AGENT_DUTIES.staleActiveToStaleDays),
         staleStaleToArchivedDays: num('agent.stale_archival.stale_to_archived_days', DEFAULT_AGENT_DUTIES.staleStaleToArchivedDays),
         staleArchivedToPendingDeleteDays: num('agent.stale_archival.archived_to_pending_delete_days', DEFAULT_AGENT_DUTIES.staleArchivedToPendingDeleteDays),
       });
       setSettingsLoaded(true);
-
-      // Load each provider's model list with its own saved selections pinned.
-      const openRouterSelected = collectSelectedTextModels(nextEnrichmentModels.openrouter, nextRoutingTables.openrouter);
-      const llmHubSelected = collectSelectedTextModels(nextEnrichmentModels['llm-hub'], nextRoutingTables['llm-hub']);
-      await Promise.all([
-        nextOpenRouterKey
-          ? loadOpenRouterModels(nextOpenRouterKey, openRouterSelected)
-          : Promise.resolve(setProviderModels('openrouter', FALLBACK_MODELS, openRouterSelected)),
-        nextLlmHubBaseUrl && nextLlmHubApiKey
-          ? loadLlmHubModels(nextLlmHubBaseUrl, nextLlmHubApiKey, llmHubSelected)
-          : Promise.resolve(setProviderModels('llm-hub', [], llmHubSelected)),
-      ]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load settings');
     } finally {
@@ -593,196 +363,17 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
     }
   }
 
-  function updateSetting<K extends keyof EditableSettings>(key: K, value: EditableSettings[K]) {
-    setSettings((current: VaultSettings) => ({
-      ...current,
-      [key]: value,
-    }));
-  }
-
-  function ensureSelectedModels(list: OpenRouterModelSummary[], selectedModels: string[]) {
-    const uniqueSelections = Array.from(new Set(selectedModels.filter(Boolean)));
-    const missing = uniqueSelections.filter((modelId) => !list.some((model) => model.id === modelId));
-
-    return [
-      ...missing.map((modelId) => ({
-        id: modelId,
-        name: `${modelId} (saved)`,
-        contextLength: null,
-        promptPrice: null,
-        completionPrice: null,
-      })),
-      ...list,
-    ];
-  }
-
-  function setProviderModels(provider: AiProviderId, list: OpenRouterModelSummary[], selectedModels: string[]) {
-    setModelsByProvider((current) => ({
-      ...current,
-      [provider]: ensureSelectedModels(list, selectedModels),
-    }));
-  }
-
-  function selectedModelsFor(provider: AiProviderId): string[] {
-    return collectSelectedTextModels(enrichmentModels[provider], routingTables[provider]);
-  }
-
-  async function loadOpenRouterModels(nextApiKey: string, selectedModels: string[]) {
-    if (!nextApiKey.trim()) {
-      setProviderModels('openrouter', FALLBACK_MODELS, selectedModels);
-      return;
-    }
-
-    setLoadingModels(true);
-
-    try {
-      const response = await window.vaultAPI.getOpenRouterModels(nextApiKey.trim());
-      if (!response.success || !response.data) {
-        throw new Error(response.error || 'Failed to load model list');
-      }
-
-      setProviderModels('openrouter', response.data, selectedModels);
-    } catch (err) {
-      setProviderModels('openrouter', FALLBACK_MODELS, selectedModels);
-      setError(err instanceof Error ? err.message : 'Failed to load model list');
-    } finally {
-      setLoadingModels(false);
-    }
-  }
-
-  async function loadLlmHubModels(baseUrl: string, key: string, selectedModels: string[]) {
-    if (!baseUrl.trim() || !key.trim()) {
-      setProviderModels('llm-hub', [], selectedModels);
-      return;
-    }
-
-    setLoadingModels(true);
-
-    try {
-      const response = await window.vaultAPI.getLlmHubModels(baseUrl.trim(), key.trim());
-      if (!response.success || !response.data) {
-        throw new Error(response.error || 'Failed to load LLM-Hub model list');
-      }
-
-      setProviderModels('llm-hub', response.data, selectedModels);
-    } catch (err) {
-      setProviderModels('llm-hub', [], selectedModels);
-      setError(err instanceof Error ? err.message : 'Failed to load LLM-Hub model list');
-    } finally {
-      setLoadingModels(false);
-    }
-  }
-
-  async function handleTestLlmHubConnection() {
-    if (!llmHubBaseUrl.trim() || !llmHubApiKey.trim()) {
-      setError('Enter the LLM-Hub base URL and API key before testing.');
-      setLlmHubTestResult(null);
-      return;
-    }
-
-    setTestingKey(true);
-    setError(null);
-    setMessage(null);
-
-    try {
-      const [testResponse] = await Promise.all([
-        window.vaultAPI.testLlmHubConnection(llmHubBaseUrl.trim(), llmHubApiKey.trim()),
-        loadLlmHubModels(llmHubBaseUrl, llmHubApiKey, selectedModelsFor('llm-hub')),
-      ]);
-
-      if (!testResponse.success || !testResponse.data) {
-        throw new Error(testResponse.error || 'LLM-Hub connection test failed');
-      }
-
-      setLlmHubTestResult(testResponse.data);
-      setMessage(`LLM-Hub connected — ${testResponse.data.modelCount} models available.`);
-    } catch (err) {
-      setLlmHubTestResult(null);
-      setError(err instanceof Error ? err.message : 'LLM-Hub connection test failed');
-    } finally {
-      setTestingKey(false);
-    }
-  }
-
-  function refreshProviderModels(provider: AiProviderId) {
-    if (provider === 'llm-hub') {
-      void loadLlmHubModels(llmHubBaseUrl, llmHubApiKey, selectedModelsFor('llm-hub'));
-    } else {
-      void loadOpenRouterModels(apiKey.trim(), selectedModelsFor('openrouter'));
-    }
-  }
-
-  function changePrimaryProvider(next: AiProviderId) {
-    setPrimaryProvider(next);
-    setRoutingProvider(next);
-    if (fallbackProvider === next) {
-      setFallbackProvider('none');
-    }
-  }
-
-  async function handleTestApiKey() {
-    if (!apiKey.trim()) {
-      setError('Enter an OpenRouter API key before testing.');
-      setTestResult(null);
-      return;
-    }
-
-    setTestingKey(true);
-    setError(null);
-    setMessage(null);
-
-    try {
-      const [testResponse] = await Promise.all([
-        window.vaultAPI.testOpenRouterApiKey(apiKey.trim()),
-        loadOpenRouterModels(apiKey.trim(), selectedModelsFor('openrouter')),
-      ]);
-
-      if (!testResponse.success || !testResponse.data) {
-        throw new Error(testResponse.error || 'API key test failed');
-      }
-
-      setTestResult(testResponse.data);
-      setMessage(`API key verified for ${testResponse.data.label}.`);
-    } catch (err) {
-      setTestResult(null);
-      setError(err instanceof Error ? err.message : 'API key test failed');
-    } finally {
-      setTestingKey(false);
-    }
-  }
-
   async function saveSettings() {
     setSaving(true);
     setError(null);
     setMessage(null);
 
     try {
-      const updates: EditableSettings = {
-        enrichment_model: enrichmentModels.openrouter,
-        enrichment_enabled: settings.enrichment_enabled,
-        recall_max_results: Number(settings.recall_max_results) || 10,
-        recall_compact_limit: clampNumber(settings.recall_compact_limit, 6, 1, 12),
-        recall_top_match_limit: clampNumber(settings.recall_top_match_limit, 4, 1, 8),
-        recall_detail_expansion_limit: clampNumber(settings.recall_detail_expansion_limit, 2, 0, 4),
-        recall_related_limit: clampNumber(settings.recall_related_limit, 2, 0, 4),
-        recall_proactive_limit: clampNumber(settings.recall_proactive_limit, 2, 0, 4),
-        auto_log: settings.auto_log,
-      };
-
-      for (const [key, value] of Object.entries(updates)) {
-        const response = await window.vaultAPI.setSetting(key, value);
-        if (!response.success) {
-          throw new Error(response.error || `Failed to save ${key}`);
-        }
-      }
-
       const dutyUpdates: Array<[string, unknown]> = [
         ['agent.project_maintenance.enabled', agentDuties.projectMaintenanceEnabled],
         ['agent.project_maintenance.cooldown_days', Math.max(0, Math.floor(agentDuties.projectMaintenanceCooldownDays) || 0)],
         ['agent.project_maintenance.min_items_for_review', Math.max(1, Math.floor(agentDuties.projectMaintenanceMinItemsForReview) || 1)],
         ['agent.project_maintenance.merge_candidate_max_items', Math.max(1, Math.floor(agentDuties.projectMaintenanceMergeCandidateMaxItems) || 1)],
-        ['background_tasks_enabled', agentDuties.backgroundTasksEnabled],
-        ['background_tasks_held_projects', parseProjectNames(agentDuties.heldBackProjects)],
         ['agent.stale_archival.enabled', agentDuties.staleArchivalEnabled],
         ['agent.stale_archival.active_to_stale_days', Math.max(1, Math.floor(agentDuties.staleActiveToStaleDays) || 1)],
         ['agent.stale_archival.stale_to_archived_days', Math.max(1, Math.floor(agentDuties.staleStaleToArchivedDays) || 1)],
@@ -795,50 +386,7 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
         }
       }
 
-      const providerSettings: Array<[string, unknown]> = [
-        ['ai_provider_primary', primaryProvider],
-        ['ai_provider_fallback', fallbackProvider],
-        // Legacy single-provider key kept in sync for older readers.
-        ['ai_provider', primaryProvider],
-        ['llm_hub_base_url', llmHubBaseUrl.trim()],
-        ['enrichment_model_llm_hub', enrichmentModels['llm-hub']],
-      ];
-      for (const [key, value] of providerSettings) {
-        const response = await window.vaultAPI.setSetting(key, value);
-        if (!response.success) {
-          throw new Error(response.error || `Failed to save ${key}`);
-        }
-      }
-
-      const secretResponse = await window.vaultAPI.setSecretSetting('openrouter_api_key', apiKey.trim());
-      if (!secretResponse.success) {
-        throw new Error(secretResponse.error || 'Failed to save API key');
-      }
-
-      const llmHubSecretResponse = await window.vaultAPI.setSecretSetting('llm_hub_api_key', llmHubApiKey.trim());
-      if (!llmHubSecretResponse.success) {
-        throw new Error(llmHubSecretResponse.error || 'Failed to save LLM-Hub API key');
-      }
-
-      const openRouterRoutingResponse = await window.vaultAPI.setModelRoutingTable(routingTables.openrouter, 'openrouter');
-      if (!openRouterRoutingResponse.success || !openRouterRoutingResponse.data) {
-        throw new Error(openRouterRoutingResponse.error || 'Failed to save task routing');
-      }
-
-      const llmHubRoutingResponse = await window.vaultAPI.setModelRoutingTable(routingTables['llm-hub'], 'llm-hub');
-      if (!llmHubRoutingResponse.success || !llmHubRoutingResponse.data) {
-        throw new Error(llmHubRoutingResponse.error || 'Failed to save LLM-Hub task routing');
-      }
-
-      setRoutingTables({
-        openrouter: openRouterRoutingResponse.data,
-        'llm-hub': llmHubRoutingResponse.data,
-      });
-
-      // Re-initialize the enrichment client with the new settings
-      await window.vaultAPI.refreshEnrichment();
-
-      setMessage('Settings saved locally. API key is stored encrypted at rest and task routing overrides were updated.');
+      setMessage('Settings saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
@@ -928,136 +476,14 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
     }
   }
 
-  function updateRoutingTableForEditor(updater: (current: ModelRoutingTable) => ModelRoutingTable) {
-    setRoutingTables((tables) => ({
-      ...tables,
-      [routingProvider]: updater(tables[routingProvider]),
-    }));
-  }
-
-  function updateRouteModel(taskType: VaultTaskType, modelId: string) {
-    updateRoutingTableForEditor((current) => {
-      const existingRoute = getRouteConfig(current, taskType);
-      const nextRoute = existingRoute
-        ? { ...existingRoute, modelId }
-        : { taskType, modelId };
-
-      return {
-        ...current,
-        routes: [
-          ...current.routes.filter((route) => route.taskType !== taskType),
-          nextRoute,
-        ],
-      };
-    });
-  }
-
-  function updateFallbackRouteModel(taskType: VaultTaskType, fallbackModelId: string) {
-    updateRoutingTableForEditor((current) => {
-      const existingRoute = getRouteConfig(current, taskType);
-      const nextRoute = existingRoute
-        ? {
-            ...existingRoute,
-            fallbackModelId: fallbackModelId || undefined,
-          }
-        : {
-            taskType,
-            modelId: current.defaultModelId,
-            fallbackModelId: fallbackModelId || undefined,
-          };
-
-      return {
-        ...current,
-        routes: [
-          ...current.routes.filter((route) => route.taskType !== taskType),
-          nextRoute,
-        ],
-      };
-    });
-  }
-
-  function getRouteModel(taskType: VaultTaskType): string {
-    return getRouteConfig(routingTable, taskType)?.modelId || routingTable.defaultModelId;
-  }
-
-  function getRouteFallbackModel(taskType: VaultTaskType): string {
-    return getRouteConfig(routingTable, taskType)?.fallbackModelId || '';
-  }
-
-  function applyRoutingPreset(presetId: RoutingPresetId) {
-    const preset = ROUTING_PRESETS.find((entry) => entry.id === presetId);
-    if (!preset) {
-      return;
-    }
-
-    updateRoutingTableForEditor(() => structuredClone(preset.table));
-    setMessage(`Applied the ${preset.label.toLowerCase()} routing preset. Save settings to persist it.`);
-    setError(null);
-  }
-
-  function getSelectedRoutingPreset(): RoutingPresetId | null {
-    const match = ROUTING_PRESETS.find((preset) => routingTablesEqual(routingTable, preset.table));
-    return match?.id || null;
-  }
-
-  function getModelPricingSummary(modelId: string, modelKind: 'text' | 'image'): string {
-    if (modelKind === 'image') {
-      return 'Image pricing varies by provider and is not surfaced in the current text-model list.';
-    }
-
-    const model = models.find((entry) => entry.id === modelId);
-    if (!model) {
-      return 'Pricing unavailable for this saved model.';
-    }
-
-    if (!model.promptPrice && !model.completionPrice) {
-      return 'Pricing unavailable from the current model list.';
-    }
-
-    const promptPrice = model.promptPrice ? formatPerMillionPrice(model.promptPrice) : null;
-    const completionPrice = model.completionPrice ? formatPerMillionPrice(model.completionPrice) : null;
-
-    if (promptPrice && completionPrice) {
-      return `Approx. ${promptPrice} input + ${completionPrice} output per 1M tokens.`;
-    }
-
-    if (promptPrice) {
-      return `Approx. ${promptPrice} input per 1M tokens.`;
-    }
-
-    return `Approx. ${completionPrice} output per 1M tokens.`;
-  }
-
-  function collectSelectedTextModels(
-    enrichmentModel: string | undefined,
-    nextRoutingTable: ModelRoutingTable,
-  ): string[] {
-    const textRouteModels = ROUTING_EDITOR_TASKS
-      .filter((task) => task.modelKind === 'text')
-      .flatMap((task) => {
-        const route = getRouteConfig(nextRoutingTable, task.taskType);
-        return [route?.modelId || '', route?.fallbackModelId || ''];
-      });
-
-    return [
-      enrichmentModel || '',
-      nextRoutingTable.defaultModelId,
-      ...textRouteModels,
-    ].filter(Boolean);
-  }
-
   function renderOverviewTab() {
-    const primaryTable = routingTables[primaryProvider];
-    const selectedPresetLabel = ROUTING_PRESETS.find((preset) => routingTablesEqual(primaryTable, preset.table))?.label
-      || 'Custom';
-
     return (
       <div className="settings-tab-panel">
         <section className="section-intro">
           <div className="section-intro-copy">
             <span className="section-intro-eyebrow">Settings</span>
             <div className="section-intro-title">Where this vault runs and how it is meant to be used</div>
-            <p className="section-intro-text">This tab shows the live runtime and product orientation. Configure the AI provider and model routing under “AI &amp; Models”, and recall sizing plus agent duties under “Memory &amp; Recall”.</p>
+            <p className="section-intro-text">This tab shows the live runtime and product orientation. Project reviews and the clean-up of old memories are under “Memory upkeep”.</p>
           </div>
           <div className="section-intro-meta">
             <span className="section-intro-chip">runtime</span>
@@ -1072,16 +498,9 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
             <span className="hero-card-note">{vaultStatus?.root || 'The current desktop process has not reported a live vault root.'}</span>
           </article>
           <article className="hero-card">
-            <span className="hero-card-label">Recall packing</span>
-            <strong className="hero-card-value hero-card-value-compact">
-              {settings.recall_top_match_limit ?? DEFAULT_SETTINGS.recall_top_match_limit}/{settings.recall_detail_expansion_limit ?? DEFAULT_SETTINGS.recall_detail_expansion_limit}
-            </strong>
-            <span className="hero-card-note">Top compact matches / expanded detail slots in the current recall snapshot.</span>
-          </article>
-          <article className="hero-card hero-card-accent">
-            <span className="hero-card-label">Delegated routing</span>
-            <strong className="hero-card-value hero-card-value-compact">{selectedPresetLabel}</strong>
-            <span className="hero-card-note">{primaryTable.defaultModelId} is the default delegated task model on {primaryProvider === 'llm-hub' ? 'LLM-Hub' : 'OpenRouter'}.</span>
+            <span className="hero-card-label">AI models</span>
+            <strong className="hero-card-value hero-card-value-compact">None</strong>
+            <span className="hero-card-note">Vault never calls one. Your own agents do the thinking, through MCP.</span>
           </article>
         </section>
 
@@ -1148,7 +567,7 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
 
               <label className="field-row">
                 <span className="field-label">Configured default root</span>
-                <input className="text-input" value={String(settings.vault_root || '')} readOnly />
+                <input className="text-input" value={vaultRootSetting} readOnly />
                 <span className="field-help">Shown for visibility only. The current session root is controlled by the running main process.</span>
               </label>
 
@@ -1170,7 +589,6 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
 
             <div className="note-card">
               <p>This desktop UI writes settings to the local vault store and reloads them on refresh.</p>
-              <p>Provider API keys are stored encrypted at rest. On Windows and macOS Vault uses Electron safe storage when available; otherwise it falls back to AES-256-GCM local encryption.</p>
               <p>Core memory, structured save, recall ranking, similarity checks, and file-backed persistence are the product center. The multi-agent control plane is still secondary to this memory workflow.</p>
             </div>
           </section>
@@ -1184,13 +602,13 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
       <div className="settings-tab-panel">
         <section className="section-intro">
           <div className="section-intro-copy">
-            <span className="section-intro-eyebrow">Memory &amp; Recall</span>
-            <div className="section-intro-title">Tune the recall context budget and background maintenance</div>
-            <p className="section-intro-text">Recall sizing controls how much context comes back per query. Agent duties are the opt-in background passes that keep the registry clean — they only produce reviewable proposals.</p>
+            <span className="section-intro-eyebrow">Memory upkeep</span>
+            <div className="section-intro-title">Let Vault review projects and clean up old memories</div>
+            <p className="section-intro-text">Both are off until you turn them on. Reviews only make suggestions, and nothing is deleted for good without your answer.</p>
           </div>
           <div className="section-intro-meta">
-            <span className="section-intro-chip">recall packing</span>
-            <span className="section-intro-chip">agent duties</span>
+            <span className="section-intro-chip">project review</span>
+            <span className="section-intro-chip">clean-up</span>
           </div>
         </section>
 
@@ -1198,128 +616,8 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
           <section className="panel settings-section">
             <div className="panel-header">
               <div>
-                <div className="panel-title">Recall behavior</div>
-                <div className="panel-subtitle">Tune how much context comes back when you query the vault.</div>
-              </div>
-              <Bot size={18} className="panel-icon" />
-            </div>
-
-            <div className="field-grid">
-              <div className="detail-section">
-                <div className="detail-section-title">
-                  <Bot size={16} />
-                  <span>Essential recall sizing</span>
-                </div>
-                <div className="dense-grid">
-                  <label className="field-row">
-                    <span className="field-label">Maximum recall results</span>
-                    <input
-                      className="text-input"
-                      type="number"
-                      min={1}
-                      max={50}
-                      value={settings.recall_max_results}
-                      onChange={(event) => updateSetting('recall_max_results', Number(event.target.value) || 1)}
-                    />
-                    <span className="field-help">Used as the default recall cap when the client does not provide one.</span>
-                  </label>
-
-                  <label className="field-row">
-                    <span className="field-label">Compact candidate limit</span>
-                    <input
-                      className="text-input"
-                      type="number"
-                      min={1}
-                      max={12}
-                      value={settings.recall_compact_limit ?? DEFAULT_SETTINGS.recall_compact_limit}
-                      onChange={(event) => updateSetting('recall_compact_limit', Number(event.target.value) || 1)}
-                    />
-                    <span className="field-help">How many ranked candidates are inspected before compact packing.</span>
-                  </label>
-
-                  <label className="field-row">
-                    <span className="field-label">Compact top matches</span>
-                    <input
-                      className="text-input"
-                      type="number"
-                      min={1}
-                      max={8}
-                      value={settings.recall_top_match_limit ?? DEFAULT_SETTINGS.recall_top_match_limit}
-                      onChange={(event) => updateSetting('recall_top_match_limit', Number(event.target.value) || 1)}
-                    />
-                    <span className="field-help">How many compact match summaries are injected into the model-facing recall snapshot.</span>
-                  </label>
-                </div>
-              </div>
-
-              <div className="detail-section">
-                <div className="detail-section-title">
-                  <Sparkles size={16} />
-                  <span>Advanced recall packing</span>
-                </div>
-                <div className="dense-grid">
-                  <label className="field-row">
-                    <span className="field-label">Expanded detail slots</span>
-                    <input
-                      className="text-input"
-                      type="number"
-                      min={0}
-                      max={4}
-                      value={settings.recall_detail_expansion_limit ?? DEFAULT_SETTINGS.recall_detail_expansion_limit}
-                      onChange={(event) => updateSetting('recall_detail_expansion_limit', Math.max(0, Number(event.target.value) || 0))}
-                    />
-                    <span className="field-help">How many top matches are expanded with fuller detail after the compact recall stage.</span>
-                  </label>
-
-                  <label className="field-row">
-                    <span className="field-label">Related cues</span>
-                    <input
-                      className="text-input"
-                      type="number"
-                      min={0}
-                      max={4}
-                      value={settings.recall_related_limit ?? DEFAULT_SETTINGS.recall_related_limit}
-                      onChange={(event) => updateSetting('recall_related_limit', Math.max(0, Number(event.target.value) || 0))}
-                    />
-                    <span className="field-help">How many related memories should be carried into the compact recall snapshot.</span>
-                  </label>
-
-                  <label className="field-row">
-                    <span className="field-label">Proactive cues</span>
-                    <input
-                      className="text-input"
-                      type="number"
-                      min={0}
-                      max={4}
-                      value={settings.recall_proactive_limit ?? DEFAULT_SETTINGS.recall_proactive_limit}
-                      onChange={(event) => updateSetting('recall_proactive_limit', Math.max(0, Number(event.target.value) || 0))}
-                    />
-                    <span className="field-help">How many proactive same-project cues should be carried into the compact recall snapshot.</span>
-                  </label>
-                </div>
-              </div>
-
-              <label className="toggle-row">
-                <div>
-                  <span className="field-label">Automatic activity logging</span>
-                  <span className="field-help">Keep operational traces for saves, recalls, promotions, and other automated flows.</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={settings.auto_log}
-                  onChange={(event) => updateSetting('auto_log', event.target.checked)}
-                />
-              </label>
-            </div>
-          </section>
-        </div>
-
-        <div className="settings-grid">
-          <section className="panel settings-section">
-            <div className="panel-header">
-              <div>
                 <div className="panel-title">Agent duties</div>
-                <div className="panel-subtitle">Background maintenance the Vault agent runs on the registry. Reviews produce proposals for you to decide on rather than acting silently.</div>
+                <div className="panel-subtitle">Work that Vault does by itself, with fixed rules and no AI.</div>
               </div>
               <Gauge size={18} className="panel-icon" />
             </div>
@@ -1327,32 +625,8 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
             <div className="field-grid">
               <label className="toggle-row">
                 <div>
-                  <span className="field-label">Run background tasks</span>
-                  <span className="field-help">Works through the task queue while the app or a connected client is open, one task at a time. Each task sends its prompt, such as a memory's title, summary and tags, to your AI provider. Start executor and Stop executor on the agent page change this too.</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={agentDuties.backgroundTasksEnabled}
-                  onChange={(event) => setAgentDuties((d) => ({ ...d, backgroundTasksEnabled: event.target.checked }))}
-                />
-              </label>
-
-              <label className="field-row">
-                <span className="field-label">Projects to hold back</span>
-                <textarea
-                  className="text-area-input"
-                  rows={3}
-                  placeholder="One project name per line"
-                  value={agentDuties.heldBackProjects}
-                  onChange={(event) => setAgentDuties((d) => ({ ...d, heldBackProjects: event.target.value }))}
-                />
-                <span className="field-help">One name per line. Background work skips these projects, and tasks that use their memories stay queued. Saving or recalling a memory yourself can still use your AI provider.</span>
-              </label>
-
-              <label className="toggle-row">
-                <div>
                   <span className="field-label">Project review duty</span>
-                  <span className="field-help">Periodically inspects each project and queues description / relationship / merge proposals. Decisions are made via vault_decide_project_proposal.</span>
+                  <span className="field-help">After a save, looks for projects that are probably the same one, and suggests merging them. You answer under Reviews, or when an agent asks you.</span>
                 </div>
                 <input
                   type="checkbox"
@@ -1401,8 +675,8 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
 
               <label className="toggle-row">
                 <div>
-                  <span className="field-label">Lifecycle pipeline (stale → archive → pending delete)</span>
-                  <span className="field-help">Demotes low-usage memory through tiers. Items in pending_delete are excluded from recall but never deleted automatically — vault_confirm_delete is required.</span>
+                  <span className="field-label">Clean-up of old memories (stale → archived → waiting for deletion)</span>
+                  <span className="field-help">Moves memories that nobody uses one step further at a time. Once archived, recall leaves them out. They are deleted only when you say so.</span>
                 </div>
                 <input
                   type="checkbox"
@@ -1452,363 +726,6 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
           </section>
         </div>
 
-      </div>
-    );
-  }
-
-  function renderAiModelsTab() {
-    const selectedPresetId = getSelectedRoutingPreset();
-
-    return (
-      <div className="settings-tab-panel">
-        <section className="section-intro">
-          <div className="section-intro-copy">
-            <span className="section-intro-eyebrow">AI &amp; Models</span>
-            <div className="section-intro-title">One provider, one model list, one routing table</div>
-            <p className="section-intro-text">Pick the AI provider and credentials first — the model dropdowns load from it. Then choose the enrichment model and route each delegated task type to a cheaper or stronger model.</p>
-          </div>
-          <div className="section-intro-meta">
-            <span className="section-intro-chip">provider</span>
-            <span className="section-intro-chip">enrichment</span>
-            <span className="section-intro-chip">task routing</span>
-          </div>
-        </section>
-
-        <div className="settings-grid">
-          <section className="panel settings-section">
-            <div className="panel-header">
-              <div>
-                <div className="panel-title">AI provider &amp; enrichment</div>
-                <div className="panel-subtitle">Credentials, model source, and the enrichment model used for metadata generation.</div>
-              </div>
-              <Sparkles size={18} className="panel-icon" />
-            </div>
-
-            <div className="field-grid">
-              <label className="toggle-row">
-                <div>
-                  <span className="field-label">Enable enrichment</span>
-                  <span className="field-help">Turn this off to stop AI calls when saving, recalling and running background tasks.</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={settings.enrichment_enabled}
-                  onChange={(event) => updateSetting('enrichment_enabled', event.target.checked)}
-                />
-              </label>
-
-              <div className="field-row-pair">
-                <label className="field-row">
-                  <span className="field-label">Primary provider</span>
-                  <select
-                    className="text-input"
-                    value={primaryProvider}
-                    onChange={(event) => changePrimaryProvider(event.target.value === 'llm-hub' ? 'llm-hub' : 'openrouter')}
-                  >
-                    <option value="openrouter">OpenRouter</option>
-                    <option value="llm-hub">LLM-Hub (OpenAI-compatible)</option>
-                  </select>
-                  <span className="field-help">Handles the task executor, enrichment, and the Vault API backend first.</span>
-                </label>
-
-                <label className="field-row">
-                  <span className="field-label">Fallback provider</span>
-                  <select
-                    className="text-input"
-                    value={fallbackProvider}
-                    onChange={(event) => setFallbackProvider(
-                      event.target.value === 'llm-hub' || event.target.value === 'openrouter'
-                        ? event.target.value
-                        : 'none',
-                    )}
-                  >
-                    <option value="none">None</option>
-                    {primaryProvider !== 'openrouter' ? <option value="openrouter">OpenRouter</option> : null}
-                    {primaryProvider !== 'llm-hub' ? <option value="llm-hub">LLM-Hub (OpenAI-compatible)</option> : null}
-                  </select>
-                  <span className="field-help">Tried automatically — with its own models below — when the primary fails.</span>
-                </label>
-              </div>
-
-              <div className="detail-section">
-                <div className="detail-section-title">
-                  <KeyRound size={16} />
-                  <span>OpenRouter{primaryProvider === 'openrouter' ? ' — primary' : fallbackProvider === 'openrouter' ? ' — fallback' : ''}</span>
-                </div>
-
-                <label className="field-row">
-                  <span className="field-label">API key</span>
-                  <input
-                    className="text-input"
-                    type="password"
-                    value={apiKey}
-                    onChange={(event) => setApiKey(event.target.value)}
-                    placeholder="Stored locally in encrypted form"
-                  />
-                  <div className="inline-actions">
-                    <button
-                      type="button"
-                      className="header-button"
-                      onClick={() => void handleTestApiKey()}
-                      disabled={testingKey || loading}
-                    >
-                      <Wifi size={16} />
-                      <span>{testingKey ? 'Testing...' : 'Test API key'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="header-button"
-                      onClick={() => refreshProviderModels('openrouter')}
-                      disabled={loadingModels || !apiKey.trim()}
-                    >
-                      <Sparkles size={16} />
-                      <span>{loadingModels ? 'Loading models...' : 'Refresh models'}</span>
-                    </button>
-                  </div>
-                  <span className="field-help">The key is saved locally in encrypted form and tested against OpenRouter before use.</span>
-                </label>
-
-                <label className="field-row">
-                  <span className="field-label">Enrichment model</span>
-                  <select
-                    className="text-input"
-                    value={enrichmentModels.openrouter}
-                    onChange={(event) => setEnrichmentModels((current) => ({ ...current, openrouter: event.target.value }))}
-                  >
-                    <option value="">Select a model</option>
-                    {modelsByProvider.openrouter.map((model) => (
-                      <option key={`or-enrich-${model.id}`} value={model.id}>
-                        {model.name} ({model.id})
-                      </option>
-                    ))}
-                  </select>
-                  <span className="field-help">Used for enrichment whenever OpenRouter serves the request.</span>
-                </label>
-
-                {testResult ? (
-                  <div className="note-card">
-                    <p>Label: {testResult.label} · Remaining limit: {testResult.limitRemaining ?? 'unknown'} · Usage: {testResult.usage ?? 'unknown'} · Free tier: {testResult.isFreeTier ? 'yes' : 'no'}</p>
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="detail-section">
-                <div className="detail-section-title">
-                  <KeyRound size={16} />
-                  <span>LLM-Hub{primaryProvider === 'llm-hub' ? ' — primary' : fallbackProvider === 'llm-hub' ? ' — fallback' : ''}</span>
-                </div>
-
-                <label className="field-row">
-                  <span className="field-label">Base URL</span>
-                  <input
-                    className="text-input"
-                    type="text"
-                    value={llmHubBaseUrl}
-                    onChange={(event) => setLlmHubBaseUrl(event.target.value)}
-                    placeholder="http://localhost:3000/v1"
-                  />
-                  <span className="field-help">OpenAI-compatible API root of your LLM-Hub instance (the /v1 path).</span>
-                </label>
-
-                <label className="field-row">
-                  <span className="field-label">API key</span>
-                  <input
-                    className="text-input"
-                    type="password"
-                    value={llmHubApiKey}
-                    onChange={(event) => setLlmHubApiKey(event.target.value)}
-                    placeholder="Stored locally in encrypted form"
-                  />
-                  <div className="inline-actions">
-                    <button
-                      type="button"
-                      className="header-button"
-                      onClick={() => void handleTestLlmHubConnection()}
-                      disabled={testingKey || loading}
-                    >
-                      <Wifi size={16} />
-                      <span>{testingKey ? 'Testing...' : 'Test connection'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="header-button"
-                      onClick={() => refreshProviderModels('llm-hub')}
-                      disabled={loadingModels || !llmHubBaseUrl.trim() || !llmHubApiKey.trim()}
-                    >
-                      <Sparkles size={16} />
-                      <span>{loadingModels ? 'Loading models...' : 'Refresh models'}</span>
-                    </button>
-                  </div>
-                  <span className="field-help">The key is saved locally in encrypted form. Testing fetches the model list from your hub.</span>
-                </label>
-
-                <label className="field-row">
-                  <span className="field-label">Enrichment model</span>
-                  <select
-                    className="text-input"
-                    value={enrichmentModels['llm-hub']}
-                    onChange={(event) => setEnrichmentModels((current) => ({ ...current, 'llm-hub': event.target.value }))}
-                  >
-                    <option value="">Select a model</option>
-                    {modelsByProvider['llm-hub'].map((model) => (
-                      <option key={`hub-enrich-${model.id}`} value={model.id}>
-                        {model.name} ({model.id})
-                      </option>
-                    ))}
-                  </select>
-                  <span className="field-help">Used for enrichment whenever LLM-Hub serves the request. Test the connection to load the list.</span>
-                </label>
-
-                {llmHubTestResult ? (
-                  <div className="note-card">
-                    <p>Status: {llmHubTestResult.label} · Models available: {llmHubTestResult.modelCount}</p>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </section>
-
-          <section className="panel settings-section">
-            <div className="panel-header">
-              <div>
-                <div className="panel-title">Task model routing</div>
-                <div className="panel-subtitle">Choose cheaper or stronger models per delegated task type. Each provider keeps its own routing table — the fallback provider uses its own models when it takes over.</div>
-              </div>
-              <Sparkles size={18} className="panel-icon" />
-            </div>
-
-            <div className="field-grid">
-              <label className="field-row">
-                <span className="field-label">Edit routing for</span>
-                <select
-                  className="text-input"
-                  value={routingProvider}
-                  onChange={(event) => setRoutingProvider(event.target.value === 'llm-hub' ? 'llm-hub' : 'openrouter')}
-                >
-                  <option value="openrouter">OpenRouter{primaryProvider === 'openrouter' ? ' (primary)' : fallbackProvider === 'openrouter' ? ' (fallback)' : ''}</option>
-                  <option value="llm-hub">LLM-Hub{primaryProvider === 'llm-hub' ? ' (primary)' : fallbackProvider === 'llm-hub' ? ' (fallback)' : ''}</option>
-                </select>
-                <span className="field-help">The dropdowns below use this provider's model list and save to its own routing table.</span>
-              </label>
-            </div>
-
-            {routingProvider === 'openrouter' ? (
-              <div className="note-card">
-                <div className="detail-section-title">
-                  <Coins size={16} />
-                  <span>Routing presets</span>
-                </div>
-                <div className="inline-actions routing-preset-actions">
-                  {ROUTING_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      className={`header-button routing-preset-button ${selectedPresetId === preset.id ? 'routing-preset-button-active' : ''}`}
-                      onClick={() => applyRoutingPreset(preset.id)}
-                    >
-                      <span>{preset.label}</span>
-                    </button>
-                  ))}
-                </div>
-                <p>
-                  {selectedPresetId
-                    ? `Current preset match: ${ROUTING_PRESETS.find((preset) => preset.id === selectedPresetId)?.label || 'Custom'}.`
-                    : 'Current routing is custom.'}
-                </p>
-                <p>
-                  {selectedPresetId
-                    ? ROUTING_PRESETS.find((preset) => preset.id === selectedPresetId)?.description
-                    : 'Presets overwrite the current route table in the editor. You can still tweak individual task types before saving.'}
-                </p>
-              </div>
-            ) : (
-              <div className="note-card">
-                <p>Presets use OpenRouter model IDs, so they are hidden while editing the LLM-Hub table. Pick models from your hub's list below; test the LLM-Hub connection first to load it.</p>
-              </div>
-            )}
-
-            <div className="field-grid">
-              <label className="field-row">
-                <span className="field-label">Default task model</span>
-                <select
-                  className="text-input"
-                  value={routingTable.defaultModelId}
-                  onChange={(event) => updateRoutingTableForEditor((current) => ({ ...current, defaultModelId: event.target.value }))}
-                >
-                  {models.map((model) => (
-                    <option key={`default-${model.id}`} value={model.id}>
-                      {model.name} ({model.id})
-                    </option>
-                  ))}
-                </select>
-                <span className="field-help">Used when a delegated task type has no specific route override.</span>
-                <span className="field-help routing-cost-hint">{getModelPricingSummary(routingTable.defaultModelId, 'text')}</span>
-              </label>
-
-              {ROUTING_EDITOR_TASKS.map((task) => {
-                const routeOptions = task.modelKind === 'image'
-                  ? IMAGE_ROUTE_MODELS
-                  : models.map((model) => ({ id: model.id, name: `${model.name} (${model.id})` }));
-                const fallbackOptions = [
-                  { id: '', name: 'No fallback' },
-                  ...routeOptions,
-                ];
-
-                return (
-                  <div key={task.taskType} className="detail-section">
-                    <div className="detail-section-title">
-                      <span>{task.label}</span>
-                    </div>
-                    <div className="field-grid">
-                      <label className="field-row">
-                        <span className="field-label">Primary model</span>
-                        <select
-                          className="text-input"
-                          value={getRouteModel(task.taskType)}
-                          onChange={(event) => updateRouteModel(task.taskType, event.target.value)}
-                        >
-                          {routeOptions.map((model) => (
-                            <option key={`${task.taskType}-${model.id}`} value={model.id}>
-                              {model.name}
-                            </option>
-                          ))}
-                        </select>
-                        <span className="field-help">{task.description}</span>
-                        <span className="field-help routing-cost-hint">{getModelPricingSummary(getRouteModel(task.taskType), task.modelKind)}</span>
-                      </label>
-
-                      <label className="field-row">
-                        <span className="field-label">Fallback model</span>
-                        <select
-                          className="text-input"
-                          value={getRouteFallbackModel(task.taskType)}
-                          onChange={(event) => updateFallbackRouteModel(task.taskType, event.target.value)}
-                        >
-                          {fallbackOptions.map((model) => (
-                            <option key={`${task.taskType}-fallback-${model.id || 'none'}`} value={model.id}>
-                              {model.name}
-                            </option>
-                          ))}
-                        </select>
-                        <span className="field-help">Used when the primary route fails or the executor needs to fall back.</span>
-                        <span className="field-help routing-cost-hint">
-                          {getRouteFallbackModel(task.taskType)
-                            ? getModelPricingSummary(getRouteFallbackModel(task.taskType), task.modelKind)
-                            : 'No fallback configured for this task type.'}
-                        </span>
-                      </label>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="note-card">
-              <p>For cost control, keep lightweight flows like organize, enrich, and summarize on cheaper models. Reserve the heavier models for coding and analysis only when the quality difference is worth it.</p>
-              <p>The desktop model still comes from the provider selector above. This routing section is specifically for delegated tasks and the background executor.</p>
-            </div>
-          </section>
-        </div>
       </div>
     );
   }
@@ -2204,7 +1121,7 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
           <div className="section-intro-copy">
             <span className="section-intro-eyebrow">Skills</span>
             <div className="section-intro-title">Install the full guidance file, not a shortened reminder</div>
-            <p className="section-intro-text">These files teach Codex or Claude when to recall, when to save, how brain bootstrap works, and how to use queued work, executor state, and the optional Vault Collab inbox. They are meant to be copied whole.</p>
+            <p className="section-intro-text">These files teach Codex or Claude when to recall, when to save, how brain bootstrap works, and how to use the optional Vault Collab inbox. They are meant to be copied whole.</p>
           </div>
           <div className="section-intro-meta">
             <span className="section-intro-chip">full markdown files</span>
@@ -2431,8 +1348,6 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
     switch (activeTab) {
       case 'overview':
         return renderOverviewTab();
-      case 'ai':
-        return renderAiModelsTab();
       case 'memory':
         return renderMemoryTab();
       case 'extensions':
@@ -2475,7 +1390,7 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
           <h2>Settings control surface</h2>
           <p>
             Configure local runtime behavior, client wiring, skill installs, prompt templates,
-            and model routing without leaving the cockpit layout.
+and memory upkeep without leaving the cockpit layout.
           </p>
         </div>
 
@@ -2514,7 +1429,7 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
               </div>
               <div className="settings-rail-status-row">
                 <span>Save scope</span>
-                <strong>{activeTab === 'overview' ? 'Runtime' : 'Reference'}</strong>
+                <strong>{activeTab === 'memory' ? 'Memory upkeep' : 'Nothing to save'}</strong>
               </div>
             </div>
           </div>
@@ -2573,7 +1488,7 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
                   <span>Try loading again</span>
                 </button>
               ) : null}
-              {activeTab === 'overview' || activeTab === 'ai' || activeTab === 'memory' ? (
+              {activeTab === 'memory' ? (
                 <button type="button" className="primary-button" onClick={() => void saveSettings()} disabled={loading || saving || !settingsLoaded}>
                   <Save size={16} />
                   <span>{saving ? 'Saving...' : 'Save settings'}</span>
@@ -2593,50 +1508,4 @@ export function SettingsView({ vaultStatus }: { vaultStatus: VaultStatus | null 
       </div>
     </div>
   );
-}
-
-function clampNumber(value: number | undefined, fallback: number, min: number, max: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return fallback;
-  }
-
-  return Math.max(min, Math.min(max, Math.floor(value)));
-}
-
-function getRouteConfig(table: ModelRoutingTable, taskType: VaultTaskType): ModelRouteConfig | undefined {
-  return table.routes.find((route) => route.taskType === taskType);
-}
-
-function routingTablesEqual(left: ModelRoutingTable, right: ModelRoutingTable): boolean {
-  return JSON.stringify(normalizeRoutingTable(left)) === JSON.stringify(normalizeRoutingTable(right));
-}
-
-function normalizeRoutingTable(table: ModelRoutingTable): ModelRoutingTable {
-  return {
-    defaultModelId: table.defaultModelId,
-    routes: [...table.routes]
-      .map((route) => ({
-        ...route,
-        fallbackModelId: route.fallbackModelId || undefined,
-      }))
-      .sort((left, right) => left.taskType.localeCompare(right.taskType)),
-  };
-}
-
-function formatPerMillionPrice(rawValue: string): string {
-  const numericValue = Number(rawValue);
-  if (!Number.isFinite(numericValue)) {
-    return rawValue;
-  }
-
-  const perMillion = numericValue * 1_000_000;
-  if (perMillion >= 1) {
-    return `$${perMillion.toFixed(perMillion >= 10 ? 2 : 3)}`;
-  }
-
-  if (perMillion >= 0.01) {
-    return `$${perMillion.toFixed(3)}`;
-  }
-
-  return `$${perMillion.toPrecision(2)}`;
 }

@@ -113,18 +113,6 @@ export function isMergeSettledOrWaiting(db: DB, one: string, other: string): boo
     findSuggestion(db, { type: 'merge', sourceProject: sourceProject!, targetProject: targetProject! }, ['pending', 'rejected']));
 }
 
-export function wasDescriptionRejected(db: DB, project: string): boolean {
-  return db
-    .select({ id: projectProposals.id })
-    .from(projectProposals)
-    .where(and(
-      eq(projectProposals.project, project),
-      eq(projectProposals.proposalType, 'description'),
-      eq(projectProposals.status, 'rejected'),
-    ))
-    .get() !== undefined;
-}
-
 function insertProposal(
   db: DB,
   logsPath: string,
@@ -143,7 +131,6 @@ function insertProposal(
       rationale: input.rationale ?? null,
       confidence: input.confidence ?? null,
       status,
-      sourceTaskUid: input.sourceTaskUid ?? null,
       evidenceItemUidsJson: JSON.stringify(input.evidenceItemUids ?? []),
       createdBy: input.createdBy,
       decidedBy: status === 'pending' ? null : input.createdBy,
@@ -451,7 +438,6 @@ function mapRow(row: typeof projectProposals.$inferSelect): ProjectProposal {
     rationale: row.rationale,
     confidence: row.confidence,
     status,
-    sourceTaskUid: row.sourceTaskUid,
     evidenceItemUids: safeParseEvidence(row.evidenceItemUidsJson),
     createdBy: row.createdBy,
     decidedBy: row.decidedBy,

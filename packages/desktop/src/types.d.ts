@@ -54,7 +54,6 @@ import type {
   SnoozeDecisionResult,
   SaveGraphifyRuntimeConfigInput,
   SaveVaultCollabRuntimeConfigInput,
-  TaskResultMetadata,
   VaultCollabActionResult,
   VaultCollabAgentRequestInput,
   VaultCollabDashboardActionInput,
@@ -123,23 +122,6 @@ declare global {
     | 'task_create'
     | 'task_complete'
     | 'task_fail';
-  type VaultTaskType = 'coding' | 'image' | 'analysis' | 'summarize' | 'organize' | 'research' | 'enrich' | 'general';
-  type VaultTaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
-  type VaultTaskPriority = 'low' | 'normal' | 'high' | 'urgent';
-
-  interface ModelRouteConfig {
-    taskType: VaultTaskType;
-    modelId: string;
-    fallbackModelId?: string;
-    maxTokens?: number;
-    temperature?: number;
-    timeoutMs?: number;
-  }
-
-  interface ModelRoutingTable {
-    routes: ModelRouteConfig[];
-    defaultModelId: string;
-  }
 
   interface VaultProject {
     id: number;
@@ -246,7 +228,6 @@ declare global {
     rationale: string | null;
     confidence: number | null;
     status: VaultProposalStatus;
-    sourceTaskUid: string | null;
     evidenceItemUids: string[];
     createdBy: string;
     decidedBy: string | null;
@@ -266,8 +247,7 @@ declare global {
     | 'disabled'
     | 'cooldown'
     | 'project_not_found'
-    | 'below_item_threshold'
-    | 'held_back';
+    | 'below_item_threshold';
 
   interface VaultProjectReviewResult {
     project: string;
@@ -290,7 +270,6 @@ declare global {
     matchNote?: string;
     totalCandidates: number;
     topScore: number;
-    contextSummary?: string;
     openLoops: VaultOpenLoop[];
   }
 
@@ -300,13 +279,6 @@ declare global {
     reasons: string[];
     matchedWords: string[];
     replaces: VaultMemoryReference[];
-  }
-
-  interface VaultRecallMemoryContext {
-    memoryContext: string;
-    totalCandidates: number;
-    topMatches: number;
-    expandedDetails: number;
   }
 
   interface VaultLogEntry {
@@ -323,73 +295,6 @@ declare global {
     metadata?: Record<string, unknown>;
   }
 
-  interface VaultTask {
-    id: number;
-    taskUid: string;
-    title: string;
-    taskType: VaultTaskType;
-    status: VaultTaskStatus;
-    priority: VaultTaskPriority;
-    project: string | null;
-    prompt: string;
-    context: Record<string, unknown>;
-    routedModel: string | null;
-    resultText: string | null;
-    resultMetadata: TaskResultMetadata | null;
-    errorMessage: string | null;
-    retryCount: number;
-    maxRetries: number;
-    parentTaskUid: string | null;
-    sourceMemoryUid: string | null;
-    targetMemoryUid: string | null;
-    workIntent?: WorkIntent;
-    relatedLoopUid?: string | null;
-    createdBy: string;
-    createdAt: string;
-    startedAt: string | null;
-    completedAt: string | null;
-    updatedAt: string;
-  }
-
-  interface VaultTaskQueueStats {
-    pending: number;
-    running: number;
-    completed: number;
-    failed: number;
-    cancelled: number;
-    byType: Record<string, number>;
-  }
-
-  interface VaultTaskExecutorStatus {
-    running: boolean;
-    pollIntervalMs: number;
-    activeTaskUid: string | null;
-    lastTickAt: string | null;
-    lastCompletedAt: string | null;
-    lastError: string | null;
-    idleReason: string | null;
-    processedCount: number;
-    failedCount: number;
-    queue: VaultTaskQueueStats;
-  }
-
-  type VaultTaskEventType =
-    | 'task-created'
-    | 'task-started'
-    | 'task-completed'
-    | 'task-failed'
-    | 'task-retried'
-    | 'task-cancelled';
-
-  interface VaultTaskEvent {
-    type: VaultTaskEventType;
-    taskUid: string;
-    task: VaultTask | null;
-    timestamp: string;
-    message: string;
-    metadata?: TaskResultMetadata;
-  }
-
   interface VaultStatus {
     initialized: boolean;
     root: string;
@@ -404,32 +309,10 @@ declare global {
     } | null;
   }
 
-  type AiProviderId = 'openrouter' | 'llm-hub';
-
   interface VaultSettings {
     vault_root: string;
-    ai_provider?: AiProviderId;
-    ai_provider_primary?: AiProviderId;
-    ai_provider_fallback?: AiProviderId | 'none';
-    llm_hub_base_url?: string;
-    enrichment_model: string;
-    enrichment_model_llm_hub?: string;
-    enrichment_enabled: boolean;
-    recall_max_results: number;
-    recall_compact_limit?: number;
-    recall_top_match_limit?: number;
-    recall_detail_expansion_limit?: number;
-    recall_related_limit?: number;
-    recall_proactive_limit?: number;
-    auto_log: boolean;
-    model_routing_table?: Partial<ModelRoutingTable> | null;
     project_workspace_registry?: Record<string, ProjectWorkspaceConfig>;
     [key: string]: unknown;
-  }
-
-  interface VaultApiAgentExecutionInput {
-    prompt: string;
-    memoryContext?: string;
   }
 
   interface ProjectWorkspaceConfig {
@@ -455,60 +338,6 @@ declare global {
     isDirectory: boolean;
     gitRootDetected: boolean;
     message: string;
-  }
-
-  interface ProjectContextPackInput {
-    project: string;
-    title?: string;
-    prompt?: string;
-    maxRecall?: number;
-    maxLatest?: number;
-    maxLogs?: number;
-  }
-
-  interface ProjectContextPackSection {
-    kind: 'description' | 'recall' | 'latest' | 'activity';
-    title: string;
-    content: string;
-  }
-
-  interface ProjectContextPack {
-    project: string;
-    queryText: string;
-    markdown: string;
-    sections: ProjectContextPackSection[];
-    generatedAt: string;
-  }
-
-  interface OpenRouterModelSummary {
-    id: string;
-    name: string;
-    contextLength: number | null;
-    promptPrice: string | null;
-    completionPrice: string | null;
-  }
-
-  interface OpenRouterKeyTestResult {
-    label: string;
-    limitRemaining: number | null;
-    usage: number | null;
-    isFreeTier: boolean;
-  }
-
-  interface LlmHubConnectionTestResult {
-    label: string;
-    modelCount: number;
-  }
-
-  interface VaultApiAgentExecutionResult {
-    provider: string;
-    model: string;
-    durationMs: number;
-    output: string;
-    usage: {
-      promptTokens: number;
-      completionTokens: number;
-    };
   }
 
   interface VaultSaveResult {
@@ -686,20 +515,11 @@ declare global {
     saveMemory: (input: any) => Promise<VaultResponse<VaultSaveResult>>;
     findMemory: (query: any) => Promise<VaultResponse<VaultMemory[]>>;
     recallContext: (query: any) => Promise<VaultResponse<VaultRecallPack>>;
-    buildRecallMemoryContext: (input: {
-      queryText: string;
-      limit?: number;
-      topMatchLimit?: number;
-      detailExpansionLimit?: number;
-      relatedLimit?: number;
-      proactiveLimit?: number;
-    }) => Promise<VaultResponse<VaultRecallMemoryContext>>;
     listProjectWorkspaces: () => Promise<VaultResponse<ProjectWorkspaceConfig[]>>;
     getProjectWorkspace: (project: string) => Promise<VaultResponse<ProjectWorkspaceConfig | null>>;
     setProjectWorkspace: (input: SetProjectWorkspaceInput) => Promise<VaultResponse<ProjectWorkspaceConfig>>;
     removeProjectWorkspace: (project: string) => Promise<VaultResponse<ProjectWorkspaceConfig[]>>;
     validateWorkspacePath: (workspacePath: string) => Promise<VaultResponse<WorkspaceValidationResult>>;
-    buildProjectContextPack: (input: ProjectContextPackInput) => Promise<VaultResponse<ProjectContextPack>>;
     getLatest: (project?: string, limit?: number) => Promise<VaultResponse<VaultMemory[]>>;
     /** `countUse: false` for loads the user didn't ask for. */
     getMemoryDetail: (uid: string, options?: { countUse?: boolean }) => Promise<VaultResponse<VaultMemoryDetail | null>>;
@@ -742,37 +562,6 @@ declare global {
     removeEmptyProject: (name: string) => Promise<VaultResponse<void>>;
     addProjectRelationship: (input: Omit<AddProjectRelationshipInput, 'createdBy'>) => Promise<VaultResponse<ProjectRelationship>>;
     deleteMemories: (itemUids: string[]) => Promise<VaultResponse<DeleteMemoriesResult>>;
-    createTask: (input: {
-      title: string;
-      taskType: VaultTaskType;
-      prompt: string;
-      priority?: VaultTaskPriority;
-      project?: string;
-      context?: Record<string, unknown>;
-      maxRetries?: number;
-      parentTaskUid?: string;
-      sourceMemoryUid?: string;
-      targetMemoryUid?: string;
-      workIntent?: WorkIntent;
-      relatedLoopUid?: string;
-      authorizationRequestUid?: string;
-      idempotencyKey?: string;
-    }) => Promise<VaultResponse<VaultTask>>;
-    findTasks: (query?: {
-      status?: VaultTaskStatus;
-      taskType?: VaultTaskType;
-      priority?: VaultTaskPriority;
-      project?: string;
-      createdBy?: string;
-      limit?: number;
-      offset?: number;
-    }) => Promise<VaultResponse<VaultTask[]>>;
-    getTask: (taskUid: string) => Promise<VaultResponse<VaultTask | null>>;
-    cancelTask: (taskUid: string) => Promise<VaultResponse<VaultTask | null>>;
-    getTaskQueueStats: () => Promise<VaultResponse<VaultTaskQueueStats>>;
-    getTaskExecutorStatus: () => Promise<VaultResponse<VaultTaskExecutorStatus>>;
-    startTaskExecutor: () => Promise<VaultResponse<VaultTaskExecutorStatus>>;
-    stopTaskExecutor: () => Promise<VaultResponse<VaultTaskExecutorStatus>>;
     getRecentLogs: (
       limit?: number,
       filters?: {
@@ -785,15 +574,6 @@ declare global {
     ) => Promise<VaultResponse<VaultLogEntry[]>>;
     getAllSettings: () => Promise<VaultResponse<VaultSettings>>;
     setSetting: (key: string, value: unknown) => Promise<VaultResponse<boolean>>;
-    getSecretSetting: (key: string) => Promise<VaultResponse<string>>;
-    setSecretSetting: (key: string, value: string) => Promise<VaultResponse<boolean>>;
-    getModelRoutingTable: (provider?: AiProviderId) => Promise<VaultResponse<ModelRoutingTable>>;
-    setModelRoutingTable: (overrides: Partial<ModelRoutingTable>, provider?: AiProviderId) => Promise<VaultResponse<ModelRoutingTable>>;
-    getOpenRouterModels: (apiKey: string) => Promise<VaultResponse<OpenRouterModelSummary[]>>;
-    testOpenRouterApiKey: (apiKey: string) => Promise<VaultResponse<OpenRouterKeyTestResult>>;
-    getLlmHubModels: (baseUrl: string, apiKey: string) => Promise<VaultResponse<OpenRouterModelSummary[]>>;
-    testLlmHubConnection: (baseUrl: string, apiKey: string) => Promise<VaultResponse<LlmHubConnectionTestResult>>;
-    executeVaultApiAgent: (input: VaultApiAgentExecutionInput) => Promise<VaultResponse<VaultApiAgentExecutionResult>>;
     getGraphifyRuntimeConfig: () => Promise<VaultResponse<GraphifyRuntimeConfig>>;
     saveGraphifyRuntimeConfig: (input: SaveGraphifyRuntimeConfigInput) => Promise<VaultResponse<GraphifyRuntimeConfig>>;
     detectGraphifyRuntime: () => Promise<VaultResponse<GraphifyRuntimeStatus>>;
@@ -863,13 +643,11 @@ declare global {
     connectCodex: () => Promise<VaultResponse<ConnectResult>>;
     connectVaultCollabClients: () => Promise<VaultResponse<ConnectResult>>;
     installSkillFile: (target: string) => Promise<VaultResponse<ConnectResult>>;
-    refreshEnrichment: () => Promise<VaultResponse<{ enrichmentActive: boolean }>>;
     disconnectClaudeDesktop: () => Promise<VaultResponse<ConnectResult>>;
     disconnectClaudeCode: () => Promise<VaultResponse<ConnectResult>>;
     disconnectCodex: () => Promise<VaultResponse<ConnectResult>>;
     disconnectVaultCollabClients: () => Promise<VaultResponse<ConnectResult>>;
     uninstallSkillFile: (target: string) => Promise<VaultResponse<ConnectResult>>;
-    onTaskEvent: (callback: (event: VaultTaskEvent) => void) => () => void;
   }
 
   interface Window {

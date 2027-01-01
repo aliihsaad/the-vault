@@ -100,7 +100,7 @@ export function askAboutSnooze(request: PendingSnoozeRequest): DecisionQuestion<
       request.snoozedUntil && `Until ${showMoment(request.snoozedUntil)}`,
       request.dependencyTrigger && `Until this happens: ${quote(request.dependencyTrigger, LONGEST_REASON)}`,
       describeReason(request.requestedBy, request.reason),
-    ], 'While it is snoozed, it is left out of the open loops and blocks no new tasks.'),
+    ], 'While it is snoozed, it is left out of the open loops, and no gate asks for it.'),
     options: { yes: 'Yes, snooze it', no: 'No, keep it open', later: 'Decide later' },
     fingerprint: String(request.loopVersion),
   };
@@ -126,11 +126,11 @@ export function askAboutBypass({ project, blockers }: Pick<GateBypassPreview, 'p
 }
 
 function describeBlockers(blockers: Blockers): string[] {
-  if (blockers.length === 0) return ['No open loop is blocking it now.'];
+  if (blockers.length === 0) return ['It has no open dedicated loop now.'];
   const named = blockers.slice(0, MOST_LOOPS_NAMED).map(({ title }) => `- ${quote(title)}`);
   const unnamed = blockers.length - named.length;
   return [
-    `It holds back new tasks until ${blockers.length === 1 ? 'this loop is' : `these ${blockers.length} loops are`} closed:`,
+    `It asks agents to finish ${blockers.length === 1 ? 'this dedicated loop' : `these ${blockers.length} dedicated loops`} before other work:`,
     ...named,
     ...(unnamed > 0 ? [`- and ${unnamed} more`] : []),
   ];
@@ -148,7 +148,7 @@ export function askAboutConversion({ project, targetType, gateIsOn, reason, aske
   const toBrain = targetType === 'brain_context';
   return {
     message: write(`Turn ${quote(project)} from ${toBrain ? 'a work project into a brain' : 'a brain into a work project'}?`, [
-      toBrain ? 'A brain holds lessons and preferences, and takes no open work.' : 'A work project can have open loops and tasks.',
+      toBrain ? 'A brain holds lessons and preferences, and takes no open work.' : 'A work project can have open loops.',
       gateIsOn && 'Its gate is on now and will be off.',
       describeReason(askedBy, reason),
     ]),

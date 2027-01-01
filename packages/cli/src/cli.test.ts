@@ -19,7 +19,7 @@ beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), 'vault-cli-'));
   const vault = new Vault(join(home, 'Vault'));
   vault.initialize();
-  for (const name of ['Shop', 'Blog', 'Garden']) {
+  for (const name of ['Shop', 'Blog', 'Garden', 'Museum']) {
     vault.createProject({ name, projectType: 'work_project', description: name, canonicalRoot: home });
   }
   vault.saveMemory({ title: 'Checkout', project: 'Shop', memoryType: 'session', subject: 'checkout', summary: 'Built the checkout.' });
@@ -28,6 +28,18 @@ beforeAll(async () => {
     title: 'Use Postgres', project: 'Shop', memoryType: 'decision', subject: 'database', summary: 'For JSON.', supersedes: [item.itemUid],
   });
   vault.saveMemory({ title: 'Comments', project: 'Blog', memoryType: 'session', subject: 'comments', summary: 'Readers can answer.' });
+  vault.transitionProjectLifecycle({
+    project: 'Museum',
+    nextState: 'gate_active',
+    reason: 'Finish open work first.',
+    evidence: [{ kind: 'test', reference: 'suite', description: 'Passed.' }],
+    actor: vault.userActor('desktop'),
+    expectedVersion: vault.getProject('Museum')!.version,
+    idempotencyKey: 'gate-museum',
+  });
+  for (let day = 1; day <= 120; day += 1) {
+    vault.saveMemory({ title: `Day ${day}`, project: 'Garden', memoryType: 'session', subject: `day ${day}`, summary: `Watered bed ${day}.` });
+  }
   for (const queryText of ['comments', 'refunds', 'refunds for the comments of partners']) await vault.recallContext({ project: 'Blog', queryText });
   vault.close();
 });
@@ -75,6 +87,20 @@ it('shows the memory that counts now, and names the one it replaced', async () =
   const [recall, find] = await Promise.all([run('recall', '-p', 'Shop', '-q', 'MySQL host'), run('find', '-p', 'Shop', '-s', 'database')]);
   expect(recall.output).toMatch(/Use Postgres.*\n.*replaces Use MySQL/);
   expect(find.output).toMatch(/Use MySQL\n(.*\n)*?.*Replaced by: Use Postgres/);
+});
+
+it('counts every memory, and shows the version of the program', async () => {
+  const [status, version] = await Promise.all([run('status'), run('--version')]);
+
+  expect(status).toMatchObject({ exitCode: 0, output: expect.stringMatching(/Total Memories:\s+124\n/) });
+  expect(status.output).not.toMatch(/enrichment/i);
+  expect(version.output.trim()).toBe(createRequire(import.meta.url)('../package.json').version);
+});
+
+it('says first that a project has a gate', async () => {
+  const [museum, shop] = await Promise.all([run('recall', '-p', 'museum'), run('recall', '-p', 'Shop')]);
+  expect(museum.output).toMatch(/^The gate of "Museum" is on/);
+  expect(shop.output).not.toContain('gate');
 });
 
 it('asks the questions from the activity log again', async () => {

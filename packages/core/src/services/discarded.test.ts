@@ -91,11 +91,6 @@ describe.each(['archived', 'pending_delete'])('a memory that is %s', (status) =>
     expect(vault.getLatest(undefined, 2).map(({ itemUid }) => itemUid)).toEqual([kept, older]);
   });
 
-  it('is not a duplicate of anything', async () => {
-    const again = save('Zebra migration');
-    expect((await vault.executeDuplicateDetection(again)).matches.map(({ itemUid }) => itemUid)).not.toContain(discarded);
-  });
-
   it('does not count in a project review', async () => {
     save('Third');
     setStatus(kept, status);

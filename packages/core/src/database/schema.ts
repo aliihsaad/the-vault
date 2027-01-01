@@ -252,51 +252,6 @@ export const settings = sqliteTable('settings', {
 });
 
 // ---------------------------------------------------------------------------
-// tasks — First-class task queue for delegated work
-// ---------------------------------------------------------------------------
-export const tasks = sqliteTable(
-  'tasks',
-  {
-    id: integer('id').primaryKey({ autoIncrement: true }),
-    taskUid: text('task_uid').unique().notNull(),
-    title: text('title').notNull(),
-    taskType: text('task_type').notNull(),
-    status: text('status').notNull().default('pending'),
-    priority: text('priority').notNull().default('normal'),
-    project: text('project'),
-    prompt: text('prompt').notNull(),
-    contextJson: text('context_json').notNull().default('{}'),
-    routedModel: text('routed_model'),
-    resultText: text('result_text'),
-    resultMetadataJson: text('result_metadata_json'),
-    errorMessage: text('error_message'),
-    retryCount: integer('retry_count').notNull().default(0),
-    maxRetries: integer('max_retries').notNull().default(2),
-    parentTaskUid: text('parent_task_uid'),
-    sourceMemoryUid: text('source_memory_uid'),
-    targetMemoryUid: text('target_memory_uid'),
-    idempotencyKey: text('idempotency_key').unique(),
-    createdBy: text('created_by').notNull().default('system'),
-    createdAt: text('created_at')
-      .notNull()
-      .$defaultFn(() => new Date().toISOString()),
-    startedAt: text('started_at'),
-    completedAt: text('completed_at'),
-    updatedAt: text('updated_at')
-      .notNull()
-      .$defaultFn(() => new Date().toISOString()),
-  },
-  (table) => [
-    index('idx_tasks_status').on(table.status),
-    index('idx_tasks_task_type').on(table.taskType),
-    index('idx_tasks_priority').on(table.priority),
-    index('idx_tasks_project').on(table.project),
-    index('idx_tasks_created_at').on(table.createdAt),
-    index('idx_tasks_parent_task_uid').on(table.parentTaskUid),
-  ],
-);
-
-// ---------------------------------------------------------------------------
 // graphify_project_state — Queryable product state for the optional Graphify
 // extension. Machine-local runtime paths live in JSON config, not here.
 // ---------------------------------------------------------------------------

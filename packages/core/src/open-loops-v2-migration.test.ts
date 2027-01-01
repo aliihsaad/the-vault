@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -36,6 +36,12 @@ const LEGACY_V062_TASKS_DDL = `
     updated_at TEXT NOT NULL
   );
 `;
+
+/** What the first start of a Vault without a task list wrote about the old tasks. */
+function readTaskLists(root: string): string[] {
+  const folder = join(root, 'exports');
+  return readdirSync(folder).map((name) => readFileSync(join(folder, name), 'utf-8'));
+}
 
 function openLegacyDatabase(dbPath: string): Database.Database {
   const nativeBinding = process.env.VAULT_BETTER_SQLITE3_NATIVE_BINDING?.trim();
@@ -217,7 +223,7 @@ describe.sequential('Open-Loops v2 Phase A migration and safeguards', () => {
     expect(raw.prepare('SELECT COUNT(*) AS count FROM loop_events').get()).toEqual({ count: 0 });
   });
 
-  it('upgrades a v0.6.2 tasks table lacking idempotency_key and preserves data across repeated init', () => {
+  it('upgrades a v0.6.2 tasks table lacking idempotency_key and keeps its tasks in a file', () => {
     root = mkdtempSync(join(tmpdir(), 'vault-v062-idempotency-'));
     const registry = join(root, 'registry');
     const dbPath = join(registry, 'vault.db');
@@ -238,16 +244,17 @@ describe.sequential('Open-Loops v2 Phase A migration and safeguards', () => {
     expect(columns).toContain('idempotency_key');
     const indexes = raw.prepare('PRAGMA index_list(tasks)').all() as Array<{ name: string; unique: number }>;
     expect(indexes.some((i) => i.name === 'idx_tasks_idempotency_key' && i.unique === 1)).toBe(true);
-    expect(raw.prepare('SELECT title FROM tasks WHERE task_uid = ?').get('vt_legacy_keep')).toEqual({ title: 'Legacy task' });
+    expect(raw.prepare('SELECT COUNT(*) AS count FROM tasks').get()).toEqual({ count: 0 });
+    expect(readTaskLists(root)).toEqual([expect.stringMatching(/Legacy task[^]*Preserve me/)]);
 
     // Second initialization on the upgraded database must remain idempotent.
     vault.reset();
     vault = new Vault(root);
     expect(() => vault!.initialize()).not.toThrow();
-    expect(getRawDatabase()!.prepare('SELECT COUNT(*) AS count FROM tasks').get()).toEqual({ count: 1 });
+    expect(readTaskLists(root)).toHaveLength(1);
   });
 
-  it('consolidates duplicate active duties from a v0.6.2 database before enforcing the unique index', () => {
+  it('opens a v0.6.2 database with duplicate active duties, which the unique index refuses', () => {
     root = mkdtempSync(join(tmpdir(), 'vault-v062-dup-duty-'));
     const registry = join(root, 'registry');
     const dbPath = join(registry, 'vault.db');
@@ -270,21 +277,7 @@ describe.sequential('Open-Loops v2 Phase A migration and safeguards', () => {
     expect(() => vault!.initialize()).not.toThrow();
 
     const raw = getRawDatabase()!;
-    const rowOf = (uid: string) => raw.prepare('SELECT status, error_message, completed_at FROM tasks WHERE task_uid = ?')
-      .get(uid) as { status: string; error_message: string | null; completed_at: string | null };
-    expect(rowOf('vt_dup_oldest').status).toBe('pending');
-    expect(rowOf('vt_dup_mid')).toMatchObject({ status: 'cancelled', error_message: expect.stringMatching(/duplicate active duty/i) });
-    expect(rowOf('vt_dup_mid').completed_at).not.toBeNull();
-    expect(rowOf('vt_dup_new').status).toBe('cancelled');
-    expect(rowOf('vt_control').status).toBe('pending');
     const indexes = raw.prepare('PRAGMA index_list(tasks)').all() as Array<{ name: string }>;
     expect(indexes.some((i) => i.name === 'idx_tasks_active_duty_unique')).toBe(true);
-
-    // Repeated initialization must not cancel anything further.
-    vault.reset();
-    vault = new Vault(root);
-    expect(() => vault!.initialize()).not.toThrow();
-    expect(getRawDatabase()!.prepare("SELECT COUNT(*) AS count FROM tasks WHERE status = 'cancelled'").get())
-      .toEqual({ count: 2 });
   });
 });

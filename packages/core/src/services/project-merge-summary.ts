@@ -16,17 +16,15 @@ export function describeProjectMerge(plan: ProjectMergePlan): string[] {
     count(plan.memories, 'memory', 'memories'),
     plan.dedicatedLoops > 0
       && `${count(plan.dedicatedLoops, 'dedicated loop')}${plan.openDedicatedLoops > 0 ? ` (${plan.openDedicatedLoops} open)` : ''}`,
-    count(plan.tasks, 'task'),
     count(plan.relationships, 'link to other projects', 'links to other projects'),
   ].filter((part): part is string => Boolean(part));
-  const total = plan.memories + plan.dedicatedLoops + plan.tasks + plan.relationships;
+  const total = plan.memories + plan.dedicatedLoops + plan.relationships;
 
   return [
     total === 0 ? `${source} is empty, so nothing moves.` : `${joinWords(moving)} ${total === 1 ? 'moves' : 'move'}.`,
     `${source} is removed.`,
     plan.losesGate && `The gate of ${source} is on. ${target} has none, so it no longer applies.`,
-    plan.blocksTarget && `The gate of ${target} is on, so the open loops that move there will block new tasks.`,
-    plan.becomesHeldBack && `${target} will be held back from background tasks, like ${source}.`,
+    plan.blocksTarget && `The gate of ${target} is on, so agents will be asked to finish the open loops that move there first.`,
     ...plan.folders.moved.map((folder) => `${target} takes over the folder ${quote(folder, LONGEST_FOLDER)}.`),
     ...plan.folders.dropped.map((folder) =>
       `Vault forgets the folder ${quote(folder, LONGEST_FOLDER)}: ${target} has its own. The folder itself stays.`),

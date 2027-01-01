@@ -7,6 +7,9 @@ import { DayGroupedList } from './DayGroupedList.js';
 import { MemoryHistory } from './MemoryHistory.js';
 import { MemoryReplacement } from './MemoryReplacement.js';
 
+/** From here on a draft is probably an update of a memory. Half reworded ones are around 0.6. */
+const VERY_SIMILAR = 0.9;
+
 const ROUTINE_TYPE_OPTIONS = [
   '',
   'debugging',
@@ -865,7 +868,7 @@ export function MemoryView({
                 <span>Duplicate and similarity check</span>
               </div>
 
-              {strongestComposerMatch && strongestComposerMatch.similarity >= 0.92 ? (
+              {strongestComposerMatch && strongestComposerMatch.similarity >= VERY_SIMILAR ? (
                 <div className="note-card">
                   <p>This draft looks like an update to an existing memory, not a brand new one.</p>
                   <div className="inline-actions">
@@ -1597,13 +1600,13 @@ function getComposerQualityHints(
   }
 
   const strongestMatch = similarMemories[0];
-  if (strongestMatch && strongestMatch.similarity >= 0.92) {
+  if (strongestMatch && strongestMatch.similarity >= VERY_SIMILAR) {
     hints.push({
       level: 'warn',
       message: 'A very similar memory already exists.',
       detail: `Open ${strongestMatch.title} first. If this save is still valid, make the title or summary state what changed so recall can distinguish the two items.`,
     });
-  } else if (strongestMatch && strongestMatch.similarity >= 0.75) {
+  } else if (strongestMatch) {
     hints.push({
       level: 'warn',
       message: 'This draft overlaps with an existing memory.',
@@ -1612,7 +1615,7 @@ function getComposerQualityHints(
   } else {
     hints.push({
       level: 'pass',
-      message: 'No high-overlap memory was detected in the current project sample.',
+      message: 'No memory of this project says nearly the same.',
     });
   }
 

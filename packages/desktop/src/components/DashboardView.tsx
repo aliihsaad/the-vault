@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { DayGroupedList } from './DayGroupedList.js';
 import { buildPendingDeleteReviewQuery } from '../agent-review-query.js';
+import { estimateTokensSaved } from '../cockpit-metrics.js';
 import {
   buildOpenLoopFocusList,
   describeLoopSource,
@@ -38,15 +39,7 @@ import {
   type OpenLoopStalenessTone,
 } from '../open-loop-ui.js';
 
-const ESTIMATED_FULL_CANDIDATE_TOKENS = 120;
-const ESTIMATED_COMPACT_MATCH_TOKENS = 28;
-const ESTIMATED_DETAIL_EXPANSION_TOKENS = 90;
 const TREND_DAYS = 7;
-
-const DEFAULT_RECALL_PACKING = {
-  topMatchLimit: 4,
-  detailExpansionLimit: 2,
-};
 
 type RecallDayMetric = {
   key: string;
@@ -66,7 +59,6 @@ interface DashboardViewProps {
 export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: DashboardViewProps) {
   const [logs, setLogs] = useState<VaultLogEntry[]>([]);
   const [latest, setLatest] = useState<VaultMemory[]>([]);
-  const [settings, setSettings] = useState<VaultSettings | null>(null);
   const [pendingProposalCount, setPendingProposalCount] = useState(0);
   const [pendingDeleteCount, setPendingDeleteCount] = useState(0);
   const [momentum, setMomentum] = useState<VaultProjectMomentum[]>([]);
@@ -82,7 +74,6 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
       const [
         latestResponse,
         logsResponse,
-        settingsResponse,
         proposalsResponse,
         snoozesResponse,
         pendingDeleteResponse,
@@ -91,7 +82,6 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
       ] = await Promise.all([
         window.vaultAPI.getLatest(undefined, 8),
         window.vaultAPI.getRecentLogs(240),
-        window.vaultAPI.getAllSettings(),
         window.vaultAPI.listProjectProposals({ status: 'pending' }),
         window.vaultAPI.listSnoozeRequests(),
         window.vaultAPI.findMemory(buildPendingDeleteReviewQuery()),
@@ -105,10 +95,6 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
 
       if (logsResponse.success) {
         setLogs(logsResponse.data || []);
-      }
-
-      if (settingsResponse.success) {
-        setSettings(settingsResponse.data || null);
       }
 
       if (proposalsResponse.success && Array.isArray(proposalsResponse.data)) {
@@ -129,7 +115,6 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
     } catch {
       setLatest([]);
       setLogs([]);
-      setSettings(null);
       setPendingProposalCount(0);
       setPendingDeleteCount(0);
       setMomentum([]);
@@ -147,7 +132,6 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
     () => new Map(momentum.map((entry) => [entry.name, entry])),
     [momentum],
   );
-  const recallPacking = getRecallPackingSettings(settings);
 
   const recallLogs = useMemo(
     () => logs.filter((log) => log.actionType === 'recall'),
@@ -159,12 +143,12 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
   );
   const todayCandidates = recallLogsToday.reduce((sum, log) => sum + extractTotalCandidates(log), 0);
   const todayReturned = recallLogsToday.reduce((sum, log) => sum + extractResultCount(log), 0);
-  const todayTokensSaved = estimateTokensSaved(todayCandidates, todayReturned, recallPacking);
+  const todayTokensSaved = estimateTokensSaved(todayCandidates, todayReturned);
   const todayReductionRatio = todayCandidates > 0 ? 1 - (todayReturned / todayCandidates) : 0;
   const averageReturnedRatio = todayCandidates > 0 ? todayReturned / todayCandidates : 0;
   const recallTrend = useMemo(
-    () => buildRecallTrend(recallLogs, TREND_DAYS, recallPacking),
-    [recallLogs, recallPacking],
+    () => buildRecallTrend(recallLogs, TREND_DAYS),
+    [recallLogs],
   );
   const trendMaxTokensSaved = Math.max(...recallTrend.map((day) => day.tokensSaved), 1);
   const trendMaxRecalls = Math.max(...recallTrend.map((day) => day.recallCount), 1);
@@ -312,9 +296,8 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
               <div className="note-card recall-analytics-note">
                 <Coins size={16} />
                 <p>
-                  Estimate formula now assumes compact two-stage recall:
-                  <code>{` full_candidates * ${ESTIMATED_FULL_CANDIDATE_TOKENS} - (min(returned, ${recallPacking.topMatchLimit}) * ${ESTIMATED_COMPACT_MATCH_TOKENS} + min(min(returned, ${recallPacking.topMatchLimit}), ${recallPacking.detailExpansionLimit}) * ${ESTIMATED_DETAIL_EXPANSION_TOKENS}) `}</code>.
-                  It remains an estimate, but it now tracks the actual prompt-packing strategy used by the agent flow more closely.
+                  Estimated from the memories a recall looked at and left out:
+                  <code>(candidates - returned) * 120</code>.
                 </p>
               </div>
             </div>
@@ -607,18 +590,6 @@ function parseRecallMessageCounts(message: string | undefined): { returned: numb
   };
 }
 
-function estimateTokensSaved(
-  totalCandidates: number,
-  returned: number,
-  recallPacking: { topMatchLimit: number; detailExpansionLimit: number },
-): number {
-  const baseline = totalCandidates * ESTIMATED_FULL_CANDIDATE_TOKENS;
-  const compactMatches = Math.min(returned, recallPacking.topMatchLimit);
-  const compactCost = compactMatches * ESTIMATED_COMPACT_MATCH_TOKENS;
-  const detailCost = Math.min(compactMatches, recallPacking.detailExpansionLimit) * ESTIMATED_DETAIL_EXPANSION_TOKENS;
-  return Math.max(Math.round(baseline - compactCost - detailCost), 0);
-}
-
 function isSameLocalDay(timestamp: string | undefined, referenceDate: Date): boolean {
   if (!timestamp) {
     return false;
@@ -633,7 +604,6 @@ function isSameLocalDay(timestamp: string | undefined, referenceDate: Date): boo
 function buildRecallTrend(
   logs: VaultLogEntry[],
   days: number,
-  recallPacking: { topMatchLimit: number; detailExpansionLimit: number },
 ): RecallDayMetric[] {
   const trend: RecallDayMetric[] = [];
   const now = new Date();
@@ -653,29 +623,11 @@ function buildRecallTrend(
       recallCount: dayLogs.length,
       candidates,
       returned,
-      tokensSaved: estimateTokensSaved(candidates, returned, recallPacking),
+      tokensSaved: estimateTokensSaved(candidates, returned),
     });
   }
 
   return trend;
-}
-
-function getRecallPackingSettings(settings: VaultSettings | null): {
-  topMatchLimit: number;
-  detailExpansionLimit: number;
-} {
-  return {
-    topMatchLimit: clampNumber(settings?.recall_top_match_limit, DEFAULT_RECALL_PACKING.topMatchLimit, 1, 8),
-    detailExpansionLimit: clampNumber(settings?.recall_detail_expansion_limit, DEFAULT_RECALL_PACKING.detailExpansionLimit, 0, 4),
-  };
-}
-
-function clampNumber(value: number | undefined, fallback: number, min: number, max: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return fallback;
-  }
-
-  return Math.max(min, Math.min(max, Math.floor(value)));
 }
 
 function formatCompactNumber(value: number): string {

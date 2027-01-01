@@ -148,15 +148,12 @@ describe.sequential('v0.6.3 governance security regressions', () => {
     });
   });
 
-  it('blocks Work-to-Brain conversion while executable tasks are pending', () => {
+  it('blocks Work-to-Brain conversion while a task of an older process waits', () => {
     const project = createWorkProject('Conversion with pending work');
-    vault.createTask({
-      title: 'Pending executable task',
-      taskType: 'analysis',
-      prompt: 'This work must not survive a Brain conversion.',
-      project: project.name,
-      createdBy: 'test',
-    });
+    getRawDatabase()!.prepare(`
+      INSERT INTO tasks (task_uid, title, task_type, project, prompt, created_at, updated_at)
+      VALUES ('vt_old', 'From an older Vault process', 'analysis', ?, 'Look into it.', ?, ?)
+    `).run(project.name, new Date().toISOString(), new Date().toISOString());
 
     expect(() => vault.convertProjectType({
       project: project.projectUid!,
@@ -197,147 +194,6 @@ describe.sequential('v0.6.3 governance security regressions', () => {
       'Execute work in a Brain context.', JSON.stringify({ $vaultLifecycle: { workIntent: 'normal_work' } }),
       new Date().toISOString(), new Date().toISOString(),
     )).toThrow(/brain/i);
-  });
-
-  it('rejects missing projects and caller-forged maintenance intent', () => {
-    // Deliberately omit the now-required project to prove runtime admission
-    // still rejects a malformed caller, not only the compile-time contract.
-    expect(() => vault.createTask({
-      title: 'Projectless bypass',
-      taskType: 'analysis',
-      prompt: 'Attempt to bypass project governance by omitting the project.',
-      createdBy: 'test',
-    } as unknown as Parameters<typeof vault.createTask>[0])).toThrow(/project/i);
-
-    const brain = vault.createProject({
-      name: 'Maintenance forgery Brain',
-      projectType: 'brain_context',
-      memoryPurpose: 'Reference only.',
-    });
-    expect(() => vault.createTask({
-      title: 'Forged maintenance task',
-      taskType: 'organize',
-      prompt: 'Attempt to self-declare trusted maintenance.',
-      project: brain.name,
-      workIntent: 'memory_maintenance',
-      createdBy: 'system',
-    })).toThrow(/trusted internal duty writers/i);
-  });
-
-  it('rejects unknown and memory-mismatched task projects', () => {
-    expect(() => vault.createTask({
-      title: 'Unknown project bypass',
-      taskType: 'analysis',
-      prompt: 'Bypass a governed project using an unknown name.',
-      project: 'does-not-exist',
-      createdBy: 'test',
-    })).toThrow(/project/i);
-
-    const owner = createWorkProject('Memory owner');
-    const other = createWorkProject('Wrong task project');
-    const memory = vault.saveMemory({
-      title: 'Owned memory',
-      project: owner.name,
-      memoryType: 'reference',
-      subject: 'Owned memory',
-      summary: 'This memory belongs to its canonical project.',
-    }).item;
-    expect(() => vault.createTask({
-      title: 'Mismatched memory target',
-      taskType: 'enrich',
-      prompt: 'Attempt to target a memory through another project.',
-      project: other.name,
-      targetMemoryUid: memory.itemUid,
-      createdBy: 'test',
-    })).toThrow(/project|memory/i);
-  });
-
-  it('deduplicates task creation by idempotency key and rejects conflicting reuse', () => {
-    const project = createWorkProject('Idempotent tasks');
-    const input = {
-      title: 'One durable task',
-      taskType: 'analysis' as const,
-      prompt: 'Create exactly one task row.',
-      project: project.name,
-      idempotencyKey: 'task-idempotency-security',
-      createdBy: 'test',
-    };
-    const first = vault.createTask(input);
-    const replay = vault.createTask(input);
-    expect(replay.taskUid).toBe(first.taskUid);
-    expect(() => vault.createTask({ ...input, prompt: 'Conflicting mutation.' })).toThrow(/idempotency/i);
-  });
-
-  it('preserves governed intent on claim and revalidates queued tasks before execution', () => {
-    const project = createWorkProject('Claim revalidation');
-    const loop = vault.createOpenLoop(loopInput(project.projectUid!, 'claim-loop', 'claim-loop-create')).loop;
-    const evidenceTask = vault.createTask({
-      title: 'Gather loop evidence',
-      taskType: 'analysis',
-      prompt: 'Gather evidence for the loop.',
-      project: project.name,
-      workIntent: 'gather_evidence',
-      relatedLoopUid: loop.loopUid,
-      createdBy: 'test',
-    });
-    const claimedEvidence = vault.claimNextTask('analysis');
-    expect(claimedEvidence).toMatchObject({
-      taskUid: evidenceTask.taskUid,
-      workIntent: 'gather_evidence',
-      relatedLoopUid: loop.loopUid,
-    });
-    vault.cancelTask(evidenceTask.taskUid);
-
-    const queued = vault.createTask({
-      title: 'Queued normal work',
-      taskType: 'research',
-      prompt: 'This was admitted before gate activation.',
-      project: project.name,
-      createdBy: 'test',
-    });
-    vault.transitionProjectLifecycle({
-      project: project.projectUid!,
-      nextState: 'gate_active',
-      reason: 'Activate with a known blocker.',
-      actor,
-      expectedVersion: project.version,
-      idempotencyKey: 'claim-revalidation-activate',
-      evidence: [{
-        kind: 'test',
-        reference: 'vitest://claim/revalidation',
-        description: 'Claim-time revalidation fixture.',
-      }],
-    } as Parameters<typeof vault.transitionProjectLifecycle>[0] & { evidence: unknown[] });
-
-    expect(vault.claimNextTask('research')).toBeNull();
-    expect(vault.getTask(queued.taskUid)).toMatchObject({
-      status: 'failed',
-      errorMessage: expect.stringMatching(/admission|gate|blocked/i),
-    });
-  });
-
-  it('fails legacy projectless and unknown-project tasks at claim time instead of running them', () => {
-    const raw = getRawDatabase()!;
-    const insertLegacy = (uid: string, project: string | null) => raw.prepare(`
-      INSERT INTO tasks (
-        task_uid, title, task_type, status, priority, project, prompt, context_json,
-        retry_count, max_retries, created_by, created_at, updated_at
-      ) VALUES (?, ?, 'analysis', 'pending', 'normal', ?, ?, '{}', 0, 2, 'system', ?, ?)
-    `).run(uid, `Legacy ${uid}`, project, 'Legacy work admitted under v0.6.2.',
-      new Date().toISOString(), new Date().toISOString());
-    // Both rows model tasks that existed before v0.6.3 required a canonical project.
-    insertLegacy('vt_legacy_projectless', null);
-    insertLegacy('vt_legacy_unknown', 'does-not-exist');
-
-    expect(vault.claimNextTask('analysis')).toBeNull();
-    expect(vault.getTask('vt_legacy_projectless')).toMatchObject({
-      status: 'failed',
-      errorMessage: expect.stringMatching(/project/i),
-    });
-    expect(vault.getTask('vt_legacy_unknown')).toMatchObject({
-      status: 'failed',
-      errorMessage: expect.stringMatching(/project/i),
-    });
   });
 
   it('authorizes only a trusted external decision whose persisted provider matches the policy', () => {

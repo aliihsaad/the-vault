@@ -119,11 +119,11 @@ export function describeGate(
   const gated = inView.filter((project) => project.lifecycleState === 'gate_active').map((project) => project.name);
 
   if (gated.length > 0) {
-    return `The project gate is on in ${gated.join(', ')}: new tasks there are refused while a dedicated loop holds it.`;
+    return `The project gate is on in ${gated.join(', ')}: agents are asked to finish ${gated.length === 1 ? 'its' : 'their'} dedicated loops before other work.`;
   }
   return projectFilter === 'all'
-    ? 'The project gate is off in every project: open loops do not block new tasks.'
-    : `The project gate is off in ${projectFilter}: open loops do not block new tasks there.`;
+    ? 'The project gate is off in every project.'
+    : `The project gate is off in ${projectFilter}.`;
 }
 
 export function buildOpenLoopFocusList(loops: VaultOpenLoop[], limit = 3): VaultOpenLoop[] {

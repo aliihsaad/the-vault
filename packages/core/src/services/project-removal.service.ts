@@ -19,7 +19,6 @@ import {
   projectProposals,
   projectRelationships,
   projects,
-  tasks,
 } from '../database/schema.js';
 import { slugify } from '../rules/naming.js';
 import { now } from '../utils/datetime.js';
@@ -84,7 +83,6 @@ export function getProjectContents(db: DB, name: string): string[] {
 function listContents(db: DB, { name, projectUid }: ProjectRow): string[] {
   return [
     count(db.select({ id: memoryItems.id }).from(memoryItems).where(eq(memoryItems.project, name)).all(), 'memory', 'memories'),
-    count(db.select({ id: tasks.id }).from(tasks).where(eq(tasks.project, name)).all(), 'task', 'tasks'),
     count(projectUid
       ? db.select({ id: openLoops.id }).from(openLoops).where(eq(openLoops.projectUid, projectUid)).all()
       : [], 'dedicated loop', 'dedicated loops'),

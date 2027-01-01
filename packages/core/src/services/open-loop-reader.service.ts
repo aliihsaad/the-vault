@@ -25,6 +25,7 @@ import {
 } from '../rules/controlled-values.js';
 import { CountOpenLoopsInputSchema, ListOpenLoopsInputSchema } from '../rules/validation.js';
 import { now } from '../utils/datetime.js';
+import { cleanStrings, parseList, parseNextSteps } from '../utils/stored-list.js';
 import type { MemoryRow } from './memory-record.js';
 import type {
   CountOpenLoopsInput,
@@ -124,9 +125,9 @@ export function countOpenLoops(db: DB, input: CountOpenLoopsInput = {}): CountOp
   };
 }
 
-/** Open loops by urgency, for recall and the desktop app. Snoozed ones are only counted. */
-export function rankOpenLoops(db: DB, project?: string): RankedOpenLoops {
-  const loops = readOpenLoops(db, project);
+/** Open loops of one kind or both by urgency, for recall, a gate and the desktop app. Snoozed ones are only counted. */
+export function rankOpenLoops(db: DB, project?: string, kind?: OpenLoopKind): RankedOpenLoops {
+  const loops = readOpenLoops(db, project).filter((loop) => !kind || loop.kind === kind);
   const at = Date.now();
   const bucketOrder: Record<OpenLoopBucket, number> = { high: 0, medium: 1, low: 2 };
 
@@ -140,19 +141,6 @@ export function rankOpenLoops(db: DB, project?: string): RankedOpenLoops {
         || right.daysOpen - left.daysOpen),
     snoozed: loops.filter((loop) => loop.snoozed).length,
   };
-}
-
-/** Next steps are stored as a JSON list. Very old rows hold plain text. */
-export function parseNextSteps(raw: string | null): string[] {
-  const value = raw?.trim();
-  if (!value) return [];
-
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return typeof parsed === 'string' ? cleanStrings([parsed]) : cleanStrings(parsed);
-  } catch {
-    return [value];
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -308,22 +296,6 @@ function bucketForScore(score: number): OpenLoopBucket {
 /** Compared as a moment. An unreadable date hides nothing. */
 function isInFuture(value: string | null): boolean {
   return value !== null && Date.parse(value) > Date.now();
-}
-
-function parseList(raw: string | null): string[] {
-  try {
-    return cleanStrings(JSON.parse(raw || '[]'));
-  } catch {
-    return [];
-  }
-}
-
-function cleanStrings(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((entry): entry is string => typeof entry === 'string')
-    .map((entry) => entry.trim())
-    .filter(Boolean);
 }
 
 function compareText(left: string, right: string): number {

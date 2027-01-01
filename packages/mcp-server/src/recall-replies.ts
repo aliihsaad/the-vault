@@ -4,7 +4,15 @@
 // memories a result stands for.
 // ============================================================================
 
-import type { MemoryItem, MemoryPack, MemoryReference, RecallMatch, SaveMemoryResult } from '@the-vault/core';
+import { describeActiveGate } from '@the-vault/core';
+import type {
+  ActiveGate,
+  MemoryItem,
+  MemoryPack,
+  MemoryReference,
+  RecallMatch,
+  SaveMemoryResult,
+} from '@the-vault/core';
 
 /** The description of the field in both recall tools. */
 export const OTHER_WORDS = '3 to 6 other words for the same thing, as a memory might say it. '
@@ -29,6 +37,11 @@ export function matchStrength({ match, matchNote }: MemoryPack) {
   return { ...(match ? { match } : {}), ...(matchNote ? { match_note: matchNote } : {}) };
 }
 
+/** For a project whose gate is on. It comes first, because it says what to do before anything else. */
+export function gateNote({ activeGate }: { activeGate?: ActiveGate }) {
+  return activeGate ? { gate_note: describeActiveGate(activeGate) } : {};
+}
+
 /** The results by kind. Only their IDs: the memories themselves are in top_matches. */
 export function groupByKind({ related, summaries, decisions, plans, other }: MemoryPack) {
   return {
@@ -40,12 +53,12 @@ export function groupByKind({ related, summaries, decisions, plans, other }: Mem
   };
 }
 
-/** For a saved decision that looks like a newer version of others. Nothing when there are none. */
+/** For a saved memory that looks like a newer version of others. Nothing when there are none. */
 export function possiblyReplaced({ mayReplace }: SaveMemoryResult): object {
   if (mayReplace.length === 0) return {};
   return {
     may_replace: mayReplace.map(nameMemory),
-    may_replace_note: 'These older decisions are about something similar. If this one takes the place of any of them, '
+    may_replace_note: 'These older memories say nearly the same or are about the same thing. If this one takes the place of any of them, '
       + 'call vault_update_memory for this one, with their IDs in supersedes. Recall then shows this one instead. If not, do nothing.',
   };
 }

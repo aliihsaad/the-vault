@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Makes promotion honest: only you promote, and promoting never hides open work. Makes the tools and skills say what Vault really does, and shows all open loops in one list. Asks you before anything that can't be undone. Keeps every older version of a memory, and makes "saved" mean saved. Finds the right memory, and says so when there is none.
+Makes promotion honest: only you promote, and promoting never hides open work. Makes the tools and skills say what Vault really does, and shows all open loops in one list. Asks you before anything that can't be undone. Keeps every older version of a memory, and makes "saved" mean saved. Finds the right memory, and says so when there is none. Takes AI out of Vault: your agents do the thinking.
 
 - Promotion: promoted is now a label next to the status. Before, it replaced the status, so a promoted memory's open loop disappeared from every list and could not be closed in a batch. Merging into a promoted memory did the same.
 - Promotion: Vault no longer promotes memories by itself, neither for being recalled often nor on the AI's advice when saving. Being in the same project was enough to count as used, so a handful of recalls that found nothing could promote a whole project. Memories in heavy use are now suggested in Agent Review and through `vault_list_project_proposals`, at most 10 at a time, and only promoted when you accept.
@@ -19,7 +19,7 @@ Makes promotion honest: only you promote, and promoting never hides open work. M
 - MCP: project names work in any casing. An unknown project is an error with the closest names, instead of an empty result. Recall still answers, with a note.
 - MCP: date filters take a day or a timestamp and refuse anything else. `vault_find_memory` can filter by creation date and page through results.
 - Projects: `vault_list_projects` shows the type, version, ID and gate of each project. Projects from before v0.6.4 can be given their type in the desktop app under Projects, and the refusal on saving says how.
-- Project gate: tools and screens no longer say that the gate is never enforced. When it refuses a task, it names the loops that hold it.
+- Project gate: every recall and briefing of a project whose gate is on now starts with `gate_note`, which names the dedicated loops to finish before other work. Before, the gate only refused new tasks in Vault's own queue, and nothing told agents about it.
 - Brains: the briefing shows a brain's canonical and reference memories, and says what was left out. Brains refuse unfinished work, but keep closed entries.
 - Clean-up: the lifecycle no longer archives memories with open or snoozed work.
 - Skills: corrected for both clients. They create a project before saving to it, cover both kinds of loops, save a finished fix as `resolved`, and link memories to their session. Vault Collab is explained only in its own skills. Install them again under Settings -> Client setup, which now shows when an installed guide is out of date and backs it up before replacing it.
@@ -41,16 +41,24 @@ Makes promotion honest: only you promote, and promoting never hides open work. M
 - Files: once a day Vault compares every memory with its Markdown file and repairs what differs, without deleting anything. `vault verify` does it at once. After a restored backup it brings back what was saved since, from the files.
 - Files: the vault folder can move to another computer, also from Windows to Linux. Before, files weren't found, and changes were written to the old place.
 - Files: restoring an archived memory moves its file out of the archive folder.
-- Recall: says when AI ranking or the AI summary failed, and why. The log records AI as used only when it was.
 - Recall: searches whole words and their forms in every part of a memory, also the full text, next steps and file names. Before, promoted or important memories could come before the one that answers the question, and "port" found "support".
 - Recall: `match` says how well the best result fits: `strong`, `weak` or `none`, and `match_note` names the missing words. Each result lists the words it has.
 - Recall: agents add other words for the same thing in `keywords`. The skills and the tool say how.
 - Recall: results from other projects and linked memories only show up when they clearly fit.
-- Replaced decisions: a memory can name the older ones it replaces, with `supersedes` on `vault_save_memory` and `vault_update_memory`. Recall, the start of a session and briefings show the current one in their place. Nothing is hidden for good or deleted. After saving a decision, `may_replace` names older ones about the same thing.
+- Replaced decisions: a memory can name the older ones it replaces, with `supersedes` on `vault_save_memory` and `vault_update_memory`. Recall, the start of a session and briefings show the current one in their place. Nothing is hidden for good or deleted. After a save, `may_replace` names older memories it may replace: decisions about the same thing, and for every type those that say nearly the same.
 - MCP: a recall holds each memory once, in `top_matches`. `related`, `summaries`, `decisions`, `plans` and `other` now hold IDs, and with a question `score` is the share of it that was found, from 0 to 100. Scripts that read these need a change.
 - MCP: `vault_find_memory` matches whole tags, so `auth` no longer finds `author`, and says which memories were replaced.
 - CLI: `vault recall-check` asks the questions from the activity log again and counts strong, weak and missing answers.
 - Upgrade: the search index is built at the first start and makes the database bigger: by about 5% in a test with short memories, and by a third with long ones. The database keeps it up to date itself, also when an older Vault process saves something, and the daily check repairs it.
+- No AI inside: Vault calls no AI model and keeps no API key any more. Saving and recalling never wait for a provider, and no memory is sent to one. Before, every save could send the whole memory, and a provider that didn't answer held up a recall for 6 to 12 seconds.
+- No AI inside: gone are the task queue, image generation and summaries on request with their 9 MCP tools, the agent page, and the AI settings. Agents do this work themselves and save the result. An agent with an old skill may look for these tools and not find them, so install the skills again.
+- Upgrade: the first start takes out what the AI left. Tasks that someone asked for go into `exports/tasks-<date>.md`, and those still waiting become an open loop in their project. Task results are memories and stay. Short summaries that AI rewrote get their original text back unless they were edited since, and the AI's text stays as an older version. An older Vault process that is still open stops calling AI too.
+- Upgrade: API keys are removed from the database and wiped from its file, and the copies Vault makes before an upgrade leave them out. Older backups can still contain them: delete an old key on the provider's website.
+- Deleting: a memory deleted for good no longer leaves its text in the task list.
+- Saving: a similar older memory no longer counts as changed today, which put it at the top of briefings.
+- Recall: one memory with a damaged list in the database no longer stops every recall that finds it.
+- Desktop: Settings has "Memory upkeep" in place of "AI & Models" and "Memory & Recall". Recall limits and "Automatic activity logging" are gone, because nothing read them. New projects are created by agents, with your OK.
+- CLI: `vault status` counts every memory instead of at most 100, and shows the real version.
 - Tests: 75 questions with known answers, asked in vaults of up to 4,561 memories, fail when search gets worse.
 
 ## v0.7.0 - 2026-12-25

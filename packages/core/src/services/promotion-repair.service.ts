@@ -7,9 +7,9 @@
 // ============================================================================
 
 import { eq, or } from 'drizzle-orm';
-import { existsSync, renameSync, rmSync } from 'node:fs';
 import { getSetting, setSetting } from '../config/settings.js';
 import { getRawDatabase } from '../database/connection.js';
+import { backUpBefore } from '../database/pre-migration-backup.js';
 import { memoryItems, migrationLedger } from '../database/schema.js';
 import { now } from '../utils/datetime.js';
 import { isLightlyUsed } from './agent-duties.service.js';
@@ -46,7 +46,7 @@ interface Plan {
 export function repairPromotions(db: DB, dbPath: string, logsPath: string): boolean {
   if (!isRepairNeeded(db)) return false;
 
-  const backupPath = backUp(dbPath);
+  const backupPath = backUpBefore('honest-promotion', dbPath);
   // Takes the write lock first: several Vault processes can start at once.
   return getRawDatabase()!.transaction(() => {
     const plan = planRepair(db);
@@ -66,22 +66,6 @@ export function repairPromotions(db: DB, dbPath: string, logsPath: string): bool
 function isRepairNeeded(db: DB): boolean {
   const oldStatus = getRawDatabase()!.prepare("SELECT 1 FROM memory_items WHERE status = 'promoted' LIMIT 1").get();
   return Boolean(oldStatus) || findAutomaticRuns(db).size > 0;
-}
-
-/** Copies the database once, before the first repair, and keeps that copy. */
-function backUp(dbPath: string): string {
-  const backupPath = `${dbPath}.honest-promotion.pre-migration.bak`;
-  if (existsSync(backupPath)) return backupPath;
-
-  const partial = `${backupPath}.${process.pid}.partial`;
-  try {
-    getRawDatabase()!.prepare('VACUUM INTO ?').run(partial);
-    // Another process may have finished its copy, and its repair, meanwhile.
-    if (!existsSync(backupPath)) renameSync(partial, backupPath);
-  } finally {
-    rmSync(partial, { force: true });
-  }
-  return backupPath;
 }
 
 function planRepair(db: DB): Plan {

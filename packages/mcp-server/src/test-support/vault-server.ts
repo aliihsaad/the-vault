@@ -39,6 +39,7 @@ export interface VaultServerOptions {
   canAsk?: boolean;
   /** Connect to the vault of another server instead of a new one. */
   home?: string;
+  env?: Record<string, string>;
 }
 
 export interface VaultServer {
@@ -85,7 +86,7 @@ export async function startVaultServer(options: VaultServerOptions = {}): Promis
       ...process.env as Record<string, string>,
       HOME: home,
       USERPROFILE: home,
-      VAULT_AUTO_START_TASK_EXECUTOR: 'false',
+      ...options.env,
     },
     stderr: 'ignore',
   });

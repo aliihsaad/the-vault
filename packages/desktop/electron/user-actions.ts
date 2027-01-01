@@ -6,7 +6,6 @@ import {
   type ClassifyProjectInput,
   type ConvertProjectTypeInput,
   type CreateOpenLoopInput,
-  type CreateTaskInput,
   type DecideProjectProposalInput,
   type EvaluateProjectGateInput,
   type MemoryUpdates,
@@ -70,7 +69,6 @@ export function userActions(vault: Vault) {
     classifyProject: (input: Omit<ClassifyProjectInput, 'actor'>) => vault.classifyProject({ ...input, actor: user() }),
     convertProjectType: (input: Omit<ConvertProjectTypeInput, 'actor'>) => vault.convertProjectType({ ...input, actor: user() }),
 
-    createTask: (input: Omit<CreateTaskInput, 'actor' | 'createdBy'>) => vault.createTask({ ...input, actor: user(), createdBy: 'user' }),
     addProjectRelationship: (input: Omit<AddProjectRelationshipInput, 'createdBy'>) =>
       vault.addProjectRelationship({ ...input, createdBy: 'user' }),
     decideProjectProposal: (input: Omit<DecideProjectProposalInput, 'actor'>) => vault.decideProjectProposal({ ...input, actor: user() }),

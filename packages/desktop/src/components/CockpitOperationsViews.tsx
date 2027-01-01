@@ -60,7 +60,6 @@ import {
   formatCompactNumber,
   getOperationalAnalyticsDateFrom,
   getRecallAnalyticsDateFrom,
-  getRecallPackingSettings,
   matchesStatusFilter,
   OPERATIONAL_ANALYTICS_DAYS,
   OPERATIONAL_ANALYTICS_LOG_LIMIT,
@@ -204,7 +203,7 @@ export function ProjectsOperationsView({
                 kind="work"
                 icon={<FolderOpen size={17} />}
                 title="Work projects"
-                description="Execution spaces for repositories, tasks, loops, and delivery."
+                description="Execution spaces for repositories, loops, and delivery."
                 rows={visibleGroups.workProjects}
                 onDelete={setDeleteCandidate}
               />
@@ -1208,7 +1207,6 @@ export function GraphOperationsView({
 
 export function RecallOperationsView() {
   const [logs, setLogs] = useState<VaultLogEntry[]>([]);
-  const [settings, setSettings] = useState<VaultSettings | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -1218,23 +1216,17 @@ export function RecallOperationsView() {
   async function hydrate() {
     setLoading(true);
     try {
-      const [logsResponse, settingsResponse] = await Promise.all([
-        window.vaultAPI.getRecentLogs(RECALL_ANALYTICS_LOG_LIMIT, { actionType: 'recall', dateFrom: getRecallAnalyticsDateFrom() }),
-        window.vaultAPI.getAllSettings(),
-      ]);
+      const logsResponse = await window.vaultAPI.getRecentLogs(RECALL_ANALYTICS_LOG_LIMIT, { actionType: 'recall', dateFrom: getRecallAnalyticsDateFrom() });
       if (logsResponse.success) setLogs(logsResponse.data || []);
-      if (settingsResponse.success) setSettings(settingsResponse.data || null);
     } finally {
       setLoading(false);
     }
   }
 
-  const recallPacking = useMemo(() => getRecallPackingSettings(settings), [settings]);
-  const trend = useMemo(() => buildRecallTrend(logs, 14, recallPacking), [logs, recallPacking]);
-  const summary = useMemo(() => buildRecallSummary(logs, recallPacking), [logs, recallPacking]);
+  const trend = useMemo(() => buildRecallTrend(logs, 14), [logs]);
+  const summary = useMemo(() => buildRecallSummary(logs), [logs]);
   const candidateReduction = formatPercent(summary.candidateReductionRatio);
   const latestLabel = formatRelativeTime(summary.latestTimestamp);
-  const packedLimitLabel = `${recallPacking.topMatchLimit} compact / ${recallPacking.detailExpansionLimit} expanded`;
 
   return (
     <div className="ops-layout">
@@ -1246,7 +1238,6 @@ export function RecallOperationsView() {
           `${summary.recallCount} recalls`,
           `${formatCompactNumber(summary.tokensSaved14d)} tokens saved / 14d`,
           `${candidateReduction} candidates pruned`,
-          `packing ${packedLimitLabel}`,
         ]}
         onRefresh={() => void hydrate()}
         loading={loading}
@@ -1265,7 +1256,7 @@ export function RecallOperationsView() {
           icon={<Search size={18} />}
           label="Candidate reduction"
           value={candidateReduction}
-          detail={`${formatCompactNumber(Math.max(summary.totalCandidates - summary.totalReturned, 0))} candidates skipped before prompt packing.`}
+          detail={`${formatCompactNumber(Math.max(summary.totalCandidates - summary.totalReturned, 0))} candidates left out of the answers.`}
         />
         <RecallCtaCard
           tone="green"
@@ -1279,7 +1270,7 @@ export function RecallOperationsView() {
           icon={<Gauge size={18} />}
           label="Signal strength"
           value={summary.averageTopScore.toFixed(1)}
-          detail={`Average top score with ${packedLimitLabel} packing limits.`}
+          detail="Average score of the best match."
         />
       </section>
 
@@ -1289,7 +1280,6 @@ export function RecallOperationsView() {
           <div className="recall-chart-strip" aria-label="Recall chart totals">
             <span><strong>{formatCompactNumber(summary.totalCandidates)}</strong> candidates scanned</span>
             <span><strong>{formatCompactNumber(summary.totalReturned)}</strong> matches surfaced</span>
-            <span><strong>{packedLimitLabel}</strong> current packing</span>
           </div>
           <div className="ops-chart-tall">
             <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1} initialDimension={{ width: 1, height: 1 }}>
@@ -1338,7 +1328,6 @@ export function RecallOperationsView() {
 export function AnalyticsOperationsView() {
   const [logs, setLogs] = useState<VaultLogEntry[]>([]);
   const [latest, setLatest] = useState<VaultMemory[]>([]);
-  const [queueStats, setQueueStats] = useState<VaultTaskQueueStats | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -1348,14 +1337,12 @@ export function AnalyticsOperationsView() {
   async function hydrate() {
     setLoading(true);
     try {
-      const [logsResponse, latestResponse, queueResponse] = await Promise.all([
+      const [logsResponse, latestResponse] = await Promise.all([
         window.vaultAPI.getRecentLogs(OPERATIONAL_ANALYTICS_LOG_LIMIT, { dateFrom: getOperationalAnalyticsDateFrom() }),
         window.vaultAPI.getLatest(undefined, 220),
-        window.vaultAPI.getTaskQueueStats(),
       ]);
       if (logsResponse.success) setLogs(logsResponse.data || []);
       if (latestResponse.success) setLatest(latestResponse.data || []);
-      if (queueResponse.success) setQueueStats(queueResponse.data || null);
     } finally {
       setLoading(false);
     }
@@ -1364,17 +1351,14 @@ export function AnalyticsOperationsView() {
   const activitySeries = useMemo(() => buildActivitySeries(logs, OPERATIONAL_ANALYTICS_DAYS), [logs]);
   const typeMetrics = useMemo(() => buildMemoryTypeMetrics(latest), [latest]);
   const statusMetrics = useMemo(() => buildStatusMetrics(latest), [latest]);
-  const queueTotal = queueStats
-    ? queueStats.pending + queueStats.running + queueStats.completed + queueStats.failed + queueStats.cancelled
-    : 0;
 
   return (
     <div className="ops-layout">
       <OpsIntro
         label="Analytics"
         title="Operational analytics"
-        text="Analytics are assembled from Vault activity logs, loaded memory records, and task queue counters."
-        chips={[`${logs.length} events`, `${latest.length} memories sampled`, `${queueTotal} queue records`]}
+        text="Analytics are assembled from Vault activity logs and loaded memory records."
+        chips={[`${logs.length} events`, `${latest.length} memories sampled`]}
         onRefresh={() => void hydrate()}
         loading={loading}
       />
@@ -1412,24 +1396,6 @@ export function AnalyticsOperationsView() {
                 <strong>{entry.count}</strong>
               </div>
             ))}
-          </div>
-        </div>
-
-        <div className="panel">
-          <PanelHeader icon={<ListChecks size={18} />} title="Task queue" subtitle="Current delegated queue counters." />
-          <div className="ops-side-list">
-            {queueStats ? Object.entries({
-              pending: queueStats.pending,
-              running: queueStats.running,
-              completed: queueStats.completed,
-              failed: queueStats.failed,
-              cancelled: queueStats.cancelled,
-            }).map(([label, value]) => (
-              <div key={label} className="ops-meter-row">
-                <span>{label}</span>
-                <strong>{value}</strong>
-              </div>
-            )) : <div className="empty-state">Task queue metrics are unavailable.</div>}
           </div>
         </div>
       </section>

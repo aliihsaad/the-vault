@@ -7,13 +7,13 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { Vault, TaskExecutor, createProviderClient, FailoverEnrichmentClient, isProviderConfigUsable, getEnrichmentModelKey, portableDecrypt, slugify, MEMORY_TYPES, ROUTINE_TYPES, STATUS_INPUT_VALUES, PRIORITY_VALUES, SOURCE_APPS, TASK_TYPES, TASK_STATUSES, TASK_PRIORITIES, PROPOSAL_STATUSES, PROPOSAL_TYPES, PROJECT_LINK_TYPES, OUTCOME_VALUES, MEMORY_CONTENT_MAX_CHARS, type AiProviderChain, type AiProviderConfig, type AiProviderId, type EnrichmentClient } from '@the-vault/core';
+import { Vault, slugify, MEMORY_TYPES, ROUTINE_TYPES, STATUS_INPUT_VALUES, PRIORITY_VALUES, SOURCE_APPS, PROPOSAL_STATUSES, PROPOSAL_TYPES, PROJECT_LINK_TYPES, OUTCOME_VALUES, MEMORY_CONTENT_MAX_CHARS } from '@the-vault/core';
 import { clientName } from './actor.js';
 import { registerConfirmedTools } from './confirmed-tools.js';
 import { registerHistoryTools } from './history-tools.js';
 import { fileState, memoryNotFound, repeatedSave } from './memory-replies.js';
 import { registerGraphifyMcpTools } from './graphify-tools.js';
-import { describeMatch, groupByKind, matchStrength, nameMemory, OTHER_WORDS, possiblyReplaced } from './recall-replies.js';
+import { describeMatch, gateNote, groupByKind, matchStrength, nameMemory, OTHER_WORDS, possiblyReplaced } from './recall-replies.js';
 import { registerOpenLoopsV2McpTools } from './open-loops-v2-tools.js';
 import { closingStepsFrom, describeSavedLoop, howToCloseDedicatedLoop, loopIdentity, recallScope } from './loop-replies.js';
 import { requireTypedProjectForAgentWrite } from './project-admission.js';
@@ -38,7 +38,6 @@ function openVault(): void {
   const startedAt = performance.now();
   try {
     vault.initialize();
-    initializeEnrichment();
   } catch (error) {
     const message = `Vault could not be opened: ${error instanceof Error ? error.message : String(error)}`;
     logToStderr(message);
@@ -48,116 +47,7 @@ function openVault(): void {
   vaultOpen = true;
   logToStderr(`vault opened in ${Math.round(performance.now() - startedAt)} ms`);
   vault.startMaintenance(logToStderr);
-  if (process.env.VAULT_AUTO_START_TASK_EXECUTOR !== 'false') {
-    // Two minutes by default: after the client's first calls, and after the
-    // backup check, because the first run also cleans up old memories.
-    taskExecutor.startAfter(taskExecutorPollMs * 24);
-    logToStderr('background tasks are on');
-  }
 }
-
-// Resolve a provider API key from the shared vault settings (written by the
-// desktop app). Priority: env var > portable-encrypted key > plain key.
-function resolveProviderApiKey(envVar: string, settingKey: string): string {
-  // 1. Env var override (highest priority)
-  const envValue = process.env[envVar];
-  if (envValue) {
-    return envValue;
-  }
-
-  // 2. Portable-encrypted blob (written by the desktop app — shared format)
-  const portableBlob = vault.getSetting(`${settingKey}_portable`);
-  if (portableBlob) {
-    try {
-      const decrypted = portableDecrypt(portableBlob, vault.getVaultRoot());
-      if (decrypted) return decrypted;
-    } catch (err) {
-      console.error('[vault-mcp] portableDecrypt failed:', err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  // 3. Plain unencrypted key stored directly in settings DB.
-  //    Guard against the desktop format (encrypted object) being mistaken
-  //    for a plain string — the MCP has no safeStorage/DPAPI context.
-  const plainKey = vault.getSetting(settingKey);
-  if (typeof plainKey === 'string' && plainKey.trim()) {
-    return plainKey.trim();
-  }
-
-  return '';
-}
-
-function getOpenRouterApiKey(): string {
-  return resolveProviderApiKey('VAULT_OPENROUTER_API_KEY', 'openrouter_api_key');
-}
-
-function getLlmHubApiKey(): string {
-  return resolveProviderApiKey('VAULT_LLM_HUB_API_KEY', 'llm_hub_api_key');
-}
-
-// Build the runtime config for one provider.
-function buildProviderConfig(provider: AiProviderId): AiProviderConfig {
-  if (provider === 'llm-hub') {
-    return {
-      provider: 'llm-hub',
-      apiKey: getLlmHubApiKey(),
-      baseUrl: (process.env.VAULT_LLM_HUB_BASE_URL || String(vault.getSetting('llm_hub_base_url') || '')).trim(),
-    };
-  }
-
-  return { provider: 'openrouter', apiKey: getOpenRouterApiKey() };
-}
-
-// Resolve the primary + fallback provider chain shared with the desktop app.
-// VAULT_AI_PROVIDER overrides the primary role.
-function getAiProviderChain(): AiProviderChain {
-  const envPrimary = (process.env.VAULT_AI_PROVIDER || '').trim();
-  const primaryId: AiProviderId = envPrimary === 'llm-hub' || envPrimary === 'openrouter'
-    ? envPrimary
-    : vault.getPrimaryProviderId();
-  const fallbackId = vault.getFallbackProviderId();
-
-  return {
-    primary: buildProviderConfig(primaryId),
-    fallback: fallbackId && fallbackId !== primaryId ? buildProviderConfig(fallbackId) : null,
-  };
-}
-
-// Build a provider's enrichment client using that provider's saved
-// enrichment model. VAULT_ENRICHMENT_MODEL overrides the primary's model.
-function buildEnrichmentClientFor(config: AiProviderConfig, isPrimary: boolean): EnrichmentClient | null {
-  const model = (isPrimary && process.env.VAULT_ENRICHMENT_MODEL)
-    || String(vault.getSetting(getEnrichmentModelKey(config.provider)) || '').trim();
-
-  if (!isProviderConfigUsable(config) || !model) {
-    return null;
-  }
-
-  return createProviderClient(config, model);
-}
-
-function initializeEnrichment(): void {
-  const chain = getAiProviderChain();
-  const primaryClient = buildEnrichmentClientFor(chain.primary, true);
-  const fallbackClient = chain.fallback ? buildEnrichmentClientFor(chain.fallback, false) : null;
-
-  if (!primaryClient && !fallbackClient) {
-    return;
-  }
-
-  vault.setEnrichmentClient(primaryClient && fallbackClient
-    ? new FailoverEnrichmentClient(primaryClient, fallbackClient)
-    : (primaryClient ?? fallbackClient));
-}
-
-const taskExecutorPollMs = Number(process.env.VAULT_TASK_EXECUTOR_POLL_MS || 5000);
-const taskExecutor = new TaskExecutor({
-  vault,
-  getApiKey: () => getOpenRouterApiKey(),
-  getProviderChain: () => getAiProviderChain(),
-  emitEvent: () => {},
-  pollIntervalMs: taskExecutorPollMs,
-});
 
 // Create MCP server
 const server = new McpServer({
@@ -176,7 +66,7 @@ const CREATED_TO = 'Only include items created up to and including this date (20
 // ============================================================================
 server.tool(
   'vault_save_memory',
-  'Save a structured memory item to an existing, classified Vault project. If the project does not exist, ask the user, then call vault_create_project. The reply says when the memory now counts as an open loop, and which older decisions a new one may_replace. Saving the same memory again is safe: the reply says already_saved and nothing is added twice.',
+  'Save a structured memory item to an existing, classified Vault project. If the project does not exist, ask the user, then call vault_create_project. The reply says when the memory now counts as an open loop, and which older memories it may_replace: ones that say nearly the same, or older decisions about the same thing. Saving the same memory again is safe: the reply says already_saved and nothing is added twice.',
   {
     title: z.string().describe('Human-readable title for the memory item'),
     project: z.string().describe('Project name this memory belongs to (always honoured; project_suggestion flags related files that point elsewhere)'),
@@ -319,7 +209,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_recall_context',
-  'Find the memories that answer a question, best first, or with only a project, the ones to start a session with. Vault looks for words, in every part of a memory, so put other words for the same thing in keywords. match says how well the best result fits: strong, weak (match_note says what is missing) or none. Results under replaces are older memories that the shown one took the place of. related, summaries, decisions, plans and other hold the IDs of results in top_matches. cross_project_matches lists up to 3 strong matches from other projects. open_loops holds the most urgent open loops of both kinds.',
+  'Find the memories that answer a question, best first, or with only a project, the ones to start a session with. gate_note, if it is there, says what the user wants finished before other work. Vault looks for words, in every part of a memory, so put other words for the same thing in keywords. match says how well the best result fits: strong, weak (match_note says what is missing) or none. Results under replaces are older memories that the shown one took the place of. related, summaries, decisions, plans and other hold the IDs of results in top_matches. cross_project_matches lists up to 3 strong matches from other projects. open_loops holds the most urgent open loops of both kinds.',
   {
     project: z.string().optional().describe('Project to search within'),
     subject: z.string().optional().describe('What the question is about'),
@@ -343,10 +233,10 @@ server.tool(
         content: [{
           type: 'text' as const,
           text: JSON.stringify({
+            ...gateNote(pack),
             ...matchStrength(pack),
             total_candidates: pack.totalCandidates,
             top_score: pack.topScore,
-            context_summary: pack.contextSummary ?? null,
             ...recallScope(pack),
             top_matches: pack.topMatches.map((match) => ({ ...briefItem(match.item), ...describeMatch(match) })),
             cross_project_matches: (pack.crossProject ?? []).map((match) => ({ ...briefItem(match.item), ...describeMatch(match) })),
@@ -830,286 +720,11 @@ server.tool(
 );
 
 // ============================================================================
-// Tool: vault_create_task
-// ============================================================================
-server.tool(
-  'vault_create_task',
-  'Create a new task in the Vault task queue. The task will be routed to an appropriate AI model based on its type and executed by the Vault agent.',
-  {
-    title: z.string().describe('Human-readable task title'),
-    task_type: z.enum(TASK_TYPES).describe('Type of work: coding, image, analysis, summarize, organize, research, enrich, general'),
-    prompt: z.string().describe('The instruction/prompt for the AI model'),
-    priority: z.enum(TASK_PRIORITIES).optional().describe('Execution priority (default: normal)'),
-    project: z.string().min(1).describe('Canonical project scope'),
-    context: z.record(z.string(), z.unknown()).optional().describe('Additional context: related memory UIDs (item_uids), file paths (related_files), etc. Recall-quality keys for the persisted result memory: subject (string — the topic used for recall matching), tags (string[] — topical tags), keywords (string[] — search terms), skipResultMemory (true — do not persist the result as a memory).'),
-    max_retries: z.number().optional().describe('Max retry attempts (default: 2)'),
-    source_memory_uid: z.string().optional().describe('Memory item that triggered this task'),
-    target_memory_uid: z.string().optional().describe('Memory item this task should update'),
-    idempotency_key: z.string().optional(),
-  },
-  async (args) => {
-    try {
-      const task = vault.createTask({
-        title: args.title,
-        taskType: args.task_type,
-        prompt: args.prompt,
-        priority: args.priority,
-        project: args.project,
-        context: args.context,
-        maxRetries: args.max_retries,
-        sourceMemoryUid: args.source_memory_uid,
-        targetMemoryUid: args.target_memory_uid,
-        idempotencyKey: args.idempotency_key,
-        createdBy: clientName(server),
-      });
-
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({
-            success: true,
-            task_uid: task.taskUid,
-            title: task.title,
-            task_type: task.taskType,
-            status: task.status,
-            routed_model: task.routedModel,
-            message: `Created task: ${task.title}`,
-          }, null, 2),
-        }],
-      };
-    } catch (error) {
-      return toolError(error);
-    }
-  },
-);
-
-// ============================================================================
-// Tool: vault_list_tasks
-// ============================================================================
-server.tool(
-  'vault_list_tasks',
-  'List tasks in the Vault task queue, optionally filtered by status, type, priority, or project.',
-  {
-    status: z.enum(TASK_STATUSES).optional().describe('Filter by status'),
-    task_type: z.enum(TASK_TYPES).optional().describe('Filter by task type'),
-    priority: z.enum(TASK_PRIORITIES).optional().describe('Filter by priority'),
-    project: z.string().optional().describe('Filter by project'),
-    limit: z.number().optional().describe('Max results (default: 20)'),
-  },
-  async (args) => {
-    try {
-      const tasks = vault.findTasks({
-        status: args.status,
-        taskType: args.task_type,
-        priority: args.priority,
-        project: args.project,
-        limit: args.limit,
-      });
-
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({
-            count: tasks.length,
-            tasks: tasks.map(briefTask),
-          }, null, 2),
-        }],
-      };
-    } catch (error) {
-      return toolError(error);
-    }
-  },
-);
-
-// ============================================================================
-// Tool: vault_get_task
-// ============================================================================
-server.tool(
-  'vault_get_task',
-  'Get full detail of a task by its UID, including prompt, result, metadata, and retry info.',
-  {
-    task_uid: z.string().describe('The unique ID of the task'),
-  },
-  async (args) => {
-    try {
-      const task = vault.getTask(args.task_uid);
-      if (!task) {
-        return {
-          content: [{ type: 'text' as const, text: `Task not found: ${args.task_uid}` }],
-          isError: true,
-        };
-      }
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({
-            task_uid: task.taskUid,
-            title: task.title,
-            task_type: task.taskType,
-            status: task.status,
-            priority: task.priority,
-            project: task.project,
-            prompt: task.prompt,
-            context: task.context,
-            routed_model: task.routedModel,
-            result_text: task.resultText,
-            result_metadata: task.resultMetadata,
-            error_message: task.errorMessage,
-            retry_count: task.retryCount,
-            max_retries: task.maxRetries,
-            parent_task_uid: task.parentTaskUid,
-            source_memory_uid: task.sourceMemoryUid,
-            target_memory_uid: task.targetMemoryUid,
-            created_by: task.createdBy,
-            created_at: task.createdAt,
-            started_at: task.startedAt,
-            completed_at: task.completedAt,
-          }, null, 2),
-        }],
-      };
-    } catch (error) {
-      return toolError(error);
-    }
-  },
-);
-
-// ============================================================================
-// Tool: vault_cancel_task
-// ============================================================================
-server.tool(
-  'vault_cancel_task',
-  'Cancel a pending or running task.',
-  {
-    task_uid: z.string().describe('The unique ID of the task to cancel'),
-  },
-  async (args) => {
-    try {
-      const task = vault.cancelTask(args.task_uid);
-      if (!task) {
-        return {
-          content: [{ type: 'text' as const, text: `Task not found or not cancellable: ${args.task_uid}` }],
-          isError: true,
-        };
-      }
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({ success: true, task_uid: task.taskUid, message: `Cancelled: ${task.title}` }, null, 2),
-        }],
-      };
-    } catch (error) {
-      return toolError(error);
-    }
-  },
-);
-
-// ============================================================================
-// Tool: vault_get_task_queue_stats
-// ============================================================================
-server.tool(
-  'vault_get_task_queue_stats',
-  'Get a summary of the current task queue: counts by status and by type.',
-  {},
-  async () => {
-    try {
-      const stats = vault.getTaskQueueStats();
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({
-            pending: stats.pending,
-            running: stats.running,
-            completed: stats.completed,
-            failed: stats.failed,
-            cancelled: stats.cancelled,
-            active_by_type: stats.byType,
-          }, null, 2),
-        }],
-      };
-    } catch (error) {
-      return toolError(error);
-    }
-  },
-);
-
-// ============================================================================
-// Tool: vault_get_task_executor_status
-// ============================================================================
-server.tool(
-  'vault_get_task_executor_status',
-  'Get the current MCP task executor status and queue counts. Use this before starting work or polling an async task queue.',
-  {},
-  async () => {
-    try {
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({
-            ...taskExecutor.getStatus(),
-            queue: vault.getTaskQueueStats(),
-          }, null, 2),
-        }],
-      };
-    } catch (error) {
-      return toolError(error);
-    }
-  },
-);
-
-// ============================================================================
-// Tool: vault_start_task_executor
-// ============================================================================
-server.tool(
-  'vault_start_task_executor',
-  'Turn background tasks on, for every Vault process and future sessions, and start working through the queue here. This is the user\'s "Run background tasks" setting: call it only when the user wants tasks to run. Tasks use the configured AI provider.',
-  {},
-  async () => {
-    try {
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({
-            ...taskExecutor.turnOn(),
-            queue: vault.getTaskQueueStats(),
-          }, null, 2),
-        }],
-      };
-    } catch (error) {
-      return toolError(error);
-    }
-  },
-);
-
-// ============================================================================
-// Tool: vault_stop_task_executor
-// ============================================================================
-server.tool(
-  'vault_stop_task_executor',
-  'Turn background tasks off, for every Vault process and future sessions, until they are turned on again here or in the app. A task that is already running finishes.',
-  {},
-  async () => {
-    try {
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({
-            ...taskExecutor.turnOff(),
-            queue: vault.getTaskQueueStats(),
-          }, null, 2),
-        }],
-      };
-    } catch (error) {
-      return toolError(error);
-    }
-  },
-);
-
-// ============================================================================
 // Tool: vault_get_project_briefing
 // ============================================================================
 server.tool(
   'vault_get_project_briefing',
-  'Get a curated briefing for a project: key knowledge (promoted and canonical memories, and for a brain its other memories too), promoted decisions, active plans, recent summaries and handoffs, and proactive context. totals says how many each section holds in all. Memories that were replaced by a newer one are left out, and replaced_left_out says how many. Ideal for session start.',
+  'Get a curated briefing for a project: gate_note if its gate is on, key knowledge (promoted and canonical memories, and for a brain its other memories too), promoted decisions, active plans, recent summaries and handoffs, and proactive context. totals says how many each section holds in all. Memories that were replaced by a newer one are left out, and replaced_left_out says how many. Ideal for session start.',
   {
     project: z.string().describe('Project name'),
     keywords: z.array(z.string()).optional().describe('Session keywords for proactive context surfacing'),
@@ -1126,6 +741,7 @@ server.tool(
         content: [{
           type: 'text' as const,
           text: JSON.stringify({
+            ...gateNote(briefing),
             project: briefing.project,
             key_knowledge: briefing.keyKnowledge.map(briefItem),
             promoted_decisions: briefing.promotedDecisions.map(briefItem),
@@ -1143,48 +759,6 @@ server.tool(
               promoted_items: briefing.totals.promotedItems,
             },
             replaced_left_out: briefing.replacedLeftOut,
-          }, null, 2),
-        }],
-      };
-    } catch (error) {
-      return toolError(error);
-    }
-  },
-);
-
-// ============================================================================
-// Tool: vault_request_summary
-// ============================================================================
-server.tool(
-  'vault_request_summary',
-  'Request an AI-generated summary of specific memory items. Creates an async summarize task — poll the task UID for the result.',
-  {
-    item_uids: z.array(z.string()).min(1).max(20).describe('Memory item UIDs to summarize'),
-    query_context: z.string().optional().describe('What the summary should focus on'),
-    project: z.string().optional().describe('Project scope for the task'),
-  },
-  async (args) => {
-    try {
-      const task = vault.requestClusterSummary({
-        itemUids: args.item_uids,
-        queryContext: args.query_context,
-        project: args.project,
-        createdBy: clientName(server),
-      });
-      if (!task) {
-        return {
-          content: [{ type: 'text' as const, text: 'No valid memory items found for the given UIDs.' }],
-          isError: true,
-        };
-      }
-
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({
-            success: true,
-            task_uid: task.taskUid,
-            message: `Created summarize task for ${args.item_uids.length} items. Poll vault_get_task with this UID for the result.`,
           }, null, 2),
         }],
       };
@@ -1332,23 +906,7 @@ function briefItem(item: { itemUid: string; title: string; project: string; memo
   };
 }
 
-function briefTask(task: { taskUid: string; title: string; taskType: string; status: string; priority: string; project: string | null; routedModel: string | null; createdBy: string; createdAt: string; startedAt: string | null; completedAt: string | null }) {
-  return {
-    task_uid: task.taskUid,
-    title: task.title,
-    task_type: task.taskType,
-    status: task.status,
-    priority: task.priority,
-    project: task.project,
-    routed_model: task.routedModel,
-    created_by: task.createdBy,
-    created_at: task.createdAt,
-    started_at: task.startedAt,
-    completed_at: task.completedAt,
-  };
-}
-
-function briefProposal(p: { id: number; proposalUid: string; project: string; proposalType: string; payload: unknown; rationale: string | null; confidence: number | null; status: string; sourceTaskUid: string | null; evidenceItemUids: string[]; createdBy: string; decidedBy: string | null; decidedAt: string | null; decisionNote: string | null; createdAt: string }) {
+function briefProposal(p: { id: number; proposalUid: string; project: string; proposalType: string; payload: unknown; rationale: string | null; confidence: number | null; status: string; evidenceItemUids: string[]; createdBy: string; decidedBy: string | null; decidedAt: string | null; decisionNote: string | null; createdAt: string }) {
   return {
     id: p.id,
     proposal_uid: p.proposalUid,
@@ -1358,7 +916,6 @@ function briefProposal(p: { id: number; proposalUid: string; project: string; pr
     rationale: p.rationale,
     confidence: p.confidence,
     status: p.status,
-    source_task_uid: p.sourceTaskUid,
     evidence_item_uids: p.evidenceItemUids,
     created_by: p.createdBy,
     decided_by: p.decidedBy,
@@ -1383,11 +940,10 @@ async function main() {
   logToStderr(`listening ${Math.round(performance.now())} ms after launch`);
 }
 
-// Background work and an open question would otherwise keep the process alive
-// after the client is gone. The SDK doesn't notice by itself that it is.
+// An open question would otherwise keep the process alive after the client is
+// gone. The SDK doesn't notice by itself that it is.
 function shutDown(reason: string): void {
   logToStderr(reason);
-  taskExecutor.stop();
   void server.close();
 }
 

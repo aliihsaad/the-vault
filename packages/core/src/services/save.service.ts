@@ -23,9 +23,7 @@ import {
 import { refuseNextStepsInBrain } from './brain-guard.js';
 import { logActivity } from './log.service.js';
 import { openLoopReason } from './open-loop-reader.service.js';
-import { describeAiError, enrichAfterSave, isEnrichmentAvailable } from './enrichment.service.js';
-import { schedulePostSaveDuties } from './agent-duties.service.js';
-import { updateMemory } from './memory-update.service.js';
+import { executeProjectReview } from './agent-duties.service.js';
 import { mapMemoryRow } from './memory-record.js';
 import { listSupersedes } from './memory-references.js';
 import { setSupersedes, suggestReplaced } from './memory-replacement.service.js';
@@ -40,8 +38,7 @@ type DB = BetterSQLite3Database<typeof schema>;
  * Save a memory item to the registry, and then write its Markdown file.
  *
  * Validates and normalizes the input, makes sure the project exists, and stores
- * record, tags and log entry in one step. Tag suggestions and the other duties
- * after a save run in the background and never affect it.
+ * record, tags and log entry in one step. No other memory is changed.
  */
 export function saveMemory(
   db: DB,
@@ -170,7 +167,7 @@ export function saveMemory(
       message: `This is already saved as "${saved.title}" (${saved.itemUid}), so nothing was saved again.`,
     };
   }
-  startBackgroundWork(db, vaultRoot, logsPath, saved);
+  reviewProjectLater(db, logsPath, saved.project);
 
   const suggestionNote = projectSuggestion
     ? ` Its related files point to project "${projectSuggestion}"; it was saved under "${normalizedProject}" as requested. Re-save there if that was intended.`
@@ -208,7 +205,7 @@ function findSameMemory(db: DB, item: MemoryItem): MemoryItem | null {
   return row ? mapMemoryRow(row) : null;
 }
 
-/** What the input asks for and the memory doesn't have. More than asked for, such as tags from AI, is fine. */
+/** What the input asks for and the memory doesn't have. More than asked for, such as tags added later, is fine. */
 function listMissing(wanted: MemoryItem, existing: MemoryItem, input: SaveMemoryInput): SaveMemoryResult['notApplied'] {
   const lists = (['tags', 'keywords', 'relatedFiles', 'relatedItemIds'] as const)
     .filter((field) => !includesAll(existing[field], wanted[field]));
@@ -229,20 +226,13 @@ function registerTags(db: DB, names: string[], createdAt: string): void {
     .run();
 }
 
-/** The memory is saved by now, so nothing here may fail loudly. */
-function startBackgroundWork(db: DB, vaultRoot: string, logsPath: string, item: MemoryItem): void {
-  if (isEnrichmentAvailable()) {
-    enrichAfterSave(item, (uid, updates) => updateMemory(db, logsPath, uid, updates))
-      .catch((error: unknown) => logActivity(db, logsPath, {
-        sourceClient: 'system',
-        project: item.project,
-        actionType: 'enrich',
-        targetItemId: item.itemUid,
-        status: 'error',
-        message: `AI could not suggest tags for: ${item.title}`,
-        metadata: { error: describeAiError(error) },
-      }))
-      .catch(() => {});
-  }
-  schedulePostSaveDuties(db, logsPath, item, { vaultRoot }).catch(() => {});
+/** Only looks for projects to merge, and that is off by default. The memory is saved by now, so it may not fail loudly. */
+function reviewProjectLater(db: DB, logsPath: string, project: string): void {
+  setImmediate(() => {
+    try {
+      executeProjectReview(db, logsPath, project);
+    } catch {
+      // The vault may be closed by now. The next save tries again.
+    }
+  });
 }

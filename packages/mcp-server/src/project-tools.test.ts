@@ -19,7 +19,7 @@ describe('projects', () => {
     await server.save('Login fix', { next_steps: ['Ship it'] });
     expect((await server.call('vault_find_memory', { project: 'SHOP' })).count).toBe(1);
     for (const tool of ['vault_find_memory', 'vault_get_latest', 'vault_list_open_loops', 'vault_count_open_loops',
-      'vault_list_tasks', 'vault_get_project_briefing', 'vault_list_project_proposals', 'vault_list_pending_deletes']) {
+      'vault_get_project_briefing', 'vault_list_project_proposals', 'vault_list_pending_deletes']) {
       expect(await server.refusal(tool, { project: 'Shpo' }), tool).toContain('Did you mean "Shop"?');
     }
   });
@@ -90,9 +90,6 @@ it('tells the truth about the project gate', async () => {
   expect((await telemetry()).gateEnforced).toBe(false);
   await server.activateGate();
   expect((await telemetry()).gateEnforced).toBe(true);
-  expect(await server.refusal('vault_create_task', {
-    title: 'New', task_type: 'general', prompt: 'Something new', project: 'Shop',
-  })).toMatch(/loop/i);
 
   const { tools } = await server.client.listTools();
   const untrue = tools.filter((tool) => /does not enforce|always false|Phases? A|remains the legacy|Legacy compatibility/i.test(tool.description ?? ''));

@@ -5,6 +5,7 @@
 
 import { inArray } from 'drizzle-orm';
 import { memoryItems } from '../database/schema.js';
+import { parseList, parseNextSteps } from '../utils/stored-list.js';
 import { locateMemoryFile } from './memory-path.js';
 import type { MemoryItem } from '../types/index.js';
 import type { VaultDB } from '../database/connection.js';
@@ -23,15 +24,15 @@ export function mapMemoryRow(row: MemoryRow): MemoryItem {
     subject: row.subject,
     summary: row.summary,
     content: row.content,
-    keywords: JSON.parse(row.keywordsJson || '[]'),
-    tags: JSON.parse(row.tagsJson || '[]'),
+    keywords: parseList(row.keywordsJson),
+    tags: parseList(row.tagsJson),
     routineType: row.routineType as MemoryItem['routineType'],
     status: row.status as MemoryItem['status'],
     priority: row.priority as MemoryItem['priority'],
     promoted: row.promoted,
-    nextSteps: JSON.parse(row.nextStepsJson || '[]'),
-    relatedItemIds: JSON.parse(row.relatedItemIdsJson || '[]'),
-    relatedFiles: JSON.parse(row.relatedFilesJson || '[]'),
+    nextSteps: parseNextSteps(row.nextStepsJson),
+    relatedItemIds: parseList(row.relatedItemIdsJson),
+    relatedFiles: parseList(row.relatedFilesJson),
     vaultPath: row.vaultPath && locateMemoryFile(row.vaultPath),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,

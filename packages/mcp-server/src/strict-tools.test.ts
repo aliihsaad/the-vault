@@ -28,8 +28,8 @@ function describedObjects(schema: any, path = ''): Array<{ path: string; schema:
   ];
 }
 
-it('publishes 56 tools that all say they take no other fields', () => {
-  expect(tools).toHaveLength(56);
+it('publishes 47 tools that all say they take no other fields', () => {
+  expect(tools).toHaveLength(47);
   const open = tools.flatMap((tool) => describedObjects(tool.inputSchema)
     .filter(({ schema }) => schema.additionalProperties !== false)
     .map(({ path }) => `${tool.name} ${path}`));
@@ -61,6 +61,7 @@ describe('the refusal', () => {
     ['vault_decide_loop_snooze', 'decision', 'Vault asks the user itself now'],
     ['vault_add_project_relationship', 'created_by', 'Vault records who did it'],
     ['vault_graphify_build_project_graph', 'graphify_command', 'desktop app'],
+    ['vault_create_open_loop', 'source_task_uid', 'no task list'],
   ])('tells an old skill what became of %s %s', async (tool, field, hint) => {
     const text = await server.refusal(tool, { [field]: 'x' });
     expect(text).toContain(`\`${field}\` is gone.`);

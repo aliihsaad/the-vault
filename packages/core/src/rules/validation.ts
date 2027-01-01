@@ -11,9 +11,6 @@ import {
   StatusInputSchema,
   PrioritySchema,
   SourceAppSchema,
-  TaskTypeSchema,
-  TaskStatusSchema,
-  TaskPrioritySchema,
   OutcomeSchema,
   ProjectTypeSchema,
   ProjectLifecycleStateSchema,
@@ -294,7 +291,6 @@ export const CreateOpenLoopInputSchema = z.object({
   blockingScope: LoopBlockingScopeSchema.optional().default('project'),
   dedupeKey: NonEmptyTrimmedString.max(300),
   sourceMemoryUid: z.string().trim().min(1).max(200).optional(),
-  sourceTaskUid: z.string().trim().min(1).max(200).optional(),
   sourceSessionUid: z.string().trim().min(1).max(200).optional(),
   sourceHandoffUid: z.string().trim().min(1).max(200).optional(),
   externalReference: z.string().trim().min(1).max(2000).optional(),
@@ -407,42 +403,3 @@ export const EvaluateProjectGateInputSchema = z.object({
   idempotencyKey: IdempotencyKeySchema,
   authorizationRequestUid: z.string().trim().min(1).max(200).optional(),
 });
-
-// ---------------------------------------------------------------------------
-// Create Task Input
-// ---------------------------------------------------------------------------
-export const CreateTaskInputSchema = z.object({
-  title: z.string().min(1).max(200),
-  taskType: TaskTypeSchema,
-  prompt: z.string().min(1).max(50000),
-  priority: TaskPrioritySchema.optional().default('normal'),
-  project: z.string().trim().min(1).max(100),
-  context: z.record(z.string(), z.unknown()).optional().default({}),
-  maxRetries: z.number().int().min(0).max(10).optional().default(2),
-  parentTaskUid: z.string().optional(),
-  sourceMemoryUid: z.string().optional(),
-  targetMemoryUid: z.string().optional(),
-  workIntent: WorkIntentSchema.optional().default('normal_work'),
-  relatedLoopUid: z.string().trim().min(1).max(200).optional(),
-  actor: ActorContextSchema.optional(),
-  authorizationRequestUid: z.string().trim().min(1).max(200).optional(),
-  idempotencyKey: z.string().trim().min(1).max(200).optional(),
-  createdBy: z.string().trim().min(1).max(50),
-});
-
-export type ValidatedCreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
-
-// ---------------------------------------------------------------------------
-// Find Task Query
-// ---------------------------------------------------------------------------
-export const FindTaskQuerySchema = z.object({
-  status: TaskStatusSchema.optional(),
-  taskType: TaskTypeSchema.optional(),
-  priority: TaskPrioritySchema.optional(),
-  project: z.string().optional(),
-  createdBy: z.string().optional(),
-  limit: z.number().int().min(1).max(100).optional().default(20),
-  offset: z.number().int().min(0).optional().default(0),
-});
-
-export type ValidatedFindTaskQuery = z.infer<typeof FindTaskQuerySchema>;

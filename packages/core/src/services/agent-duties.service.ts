@@ -1,27 +1,21 @@
 import { and, desc, eq, type SQL } from 'drizzle-orm';
 import {
   memoryItems,
-  memoryLinks,
   projects,
   projectRelationships,
-  tasks,
 } from '../database/schema.js';
-import { getSetting, isProjectHeldBack, setSetting, getPrimaryProviderId } from '../config/settings.js';
+import { getSetting, setSetting } from '../config/settings.js';
 import { slugify } from '../rules/naming.js';
-import {
-  detectDuplicates,
-  getEnrichmentClient,
-  isEnrichmentAvailable,
-} from './enrichment.service.js';
 import { logActivity } from './log.service.js';
 import { lifetimeUses, mapMemoryRow, readMemories } from './memory-record.js';
 import { countReferences, MANY_REFERENCES } from './memory-references.js';
 import { readReplacements, replaceByMerge } from './memory-replacement.service.js';
 import { searchMemories, toSearchWords } from './memory-search.service.js';
 import { openMemoryLoopUids } from './open-loop-reader.service.js';
+import { readActiveGate } from './gate-note.service.js';
 import { findProjectRow } from './project-lookup.service.js';
 import { isDiscarded, NOT_DISCARDED } from './discarded.js';
-import { createProjectProposal, wasDescriptionRejected, isMergeSettledOrWaiting } from './proposal.service.js';
+import { createProjectProposal, isMergeSettledOrWaiting } from './proposal.service.js';
 import {
   scoreProjectSimilarity,
   type ProjectSimilarityDocument,
@@ -34,14 +28,9 @@ import {
   updateMemory,
 } from './memory-update.service.js';
 import { writeMemories } from './memory-write.service.js';
-import { createTask, getRoutingTable as getProviderRoutingTable } from './task.service.js';
 import { now } from '../utils/datetime.js';
 import type {
-  ClusterSummaryInput,
   AgentDutyMaintenanceResult,
-  AgentDutyScheduleResult,
-  DuplicateDetectionResult,
-  DuplicateMatch,
   MemoryItem,
   MergeMemoryItemsResult,
   BriefingSection,
@@ -50,16 +39,12 @@ import type {
   ProjectReviewOptions,
   ProjectReviewResult,
   StaleArchivalOptions,
-  VaultTask,
 } from '../types/index.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type * as schema from '../database/schema.js';
 
 type DB = BetterSQLite3Database<typeof schema>;
 
-const SUMMARY_ENRICH_THRESHOLD = 100;
-const DUPLICATE_MERGE_THRESHOLD = 0.72;
-const DUTY_TASK_ACTIVE_STATUSES = new Set(['pending', 'running']);
 const NON_ARCHIVABLE_MEMORY_TYPES = new Set(['decision', 'plan', 'handoff']);
 
 // Items used at least this many times are considered actively useful and stay
@@ -73,214 +58,6 @@ const PRIORITY_RANK: Record<MemoryItem['priority'], number> = {
   critical: 3,
   canonical: 4,
 };
-
-export async function schedulePostSaveDuties(
-  db: DB,
-  logsPath: string,
-  item: MemoryItem,
-  options: { vaultRoot?: string } = {},
-): Promise<AgentDutyScheduleResult> {
-  if (shouldSkipPostSaveDuties(item)) {
-    return {
-      sourceItemUid: item.itemUid,
-      createdTasks: [],
-      duplicateDetection: {
-        sourceItemUid: item.itemUid,
-        matches: [],
-        linkedItemUids: [],
-      },
-    };
-  }
-
-  const duplicateDetection = await executeDuplicateDetection(db, logsPath, item.itemUid);
-  const createdTasks: AgentDutyScheduleResult['createdTasks'] = [];
-
-  const organizeReasons = [
-    ...collectMetadataGaps(item),
-    ...duplicateDetection.matches.map((match) =>
-      match.suggestedAction === 'merge'
-        ? `Potential duplicate to review for merge: ${match.title} (${match.similarity})`
-        : `Related memory to link and cross-reference: ${match.title} (${match.similarity})`,
-    ),
-  ];
-
-  if (organizeReasons.length > 0) {
-    const organizeTask = createDutyTaskIfMissing(db, logsPath, item, 'organize', {
-      title: `Organize ${item.title}`,
-      prompt: buildOrganizePrompt(item, organizeReasons, duplicateDetection.matches),
-      context: {
-        dutyType: 'post_save_organize',
-        // Duty results are applied to the source memory (or kept as task
-        // recommendations) — persisting them as standalone memories would
-        // flood the project with agent-activity noise.
-        skipResultMemory: true,
-        source_item_uid: item.itemUid,
-        duty_reasons: organizeReasons,
-        duplicate_matches: duplicateDetection.matches,
-        current_metadata: {
-          tags: item.tags,
-          keywords: item.keywords,
-          relatedItemIds: item.relatedItemIds,
-          relatedFiles: item.relatedFiles,
-        },
-      },
-    });
-
-    if (organizeTask) {
-      createdTasks.push({
-        taskUid: organizeTask.taskUid,
-        taskType: organizeTask.taskType,
-        reason: duplicateDetection.matches.length > 0 ? 'duplicate_review' : 'metadata_organize',
-      });
-    }
-  }
-
-  if (item.summary.trim().length < SUMMARY_ENRICH_THRESHOLD) {
-    const enrichTask = createDutyTaskIfMissing(db, logsPath, item, 'enrich', {
-      title: `Enrich ${item.title}`,
-      prompt: buildEnrichPrompt(item),
-      context: {
-        dutyType: 'post_save_enrich',
-        skipResultMemory: true,
-        source_item_uid: item.itemUid,
-        summary_length: item.summary.trim().length,
-        current_summary: item.summary,
-      },
-    });
-
-    if (enrichTask) {
-      createdTasks.push({
-        taskUid: enrichTask.taskUid,
-        taskType: enrichTask.taskType,
-        reason: 'quality_check',
-      });
-    }
-  }
-
-  if (createdTasks.length > 0) {
-    logActivity(db, logsPath, {
-      sourceClient: 'system',
-      project: item.project,
-      actionType: 'task_create',
-      targetItemId: item.itemUid,
-      status: 'success',
-      message: `Scheduled ${createdTasks.length} post-save duty task(s) for ${item.title}`,
-      metadata: {
-        sourceItemUid: item.itemUid,
-        tasks: createdTasks,
-      },
-    });
-  }
-
-  // Project-level review (Layer 2 step 3). Gated by settings + cooldown
-  // inside executeProjectReview, so it's safe to call on every save —
-  // the duty short-circuits when disabled or recently run.
-  void executeProjectReview(db, options.vaultRoot ?? '', logsPath, item.project, {})
-    .catch(() => {
-      // Silent — project review must never block save scheduling
-    });
-
-  return {
-    sourceItemUid: item.itemUid,
-    createdTasks,
-    duplicateDetection,
-  };
-}
-
-export async function executeDuplicateDetection(
-  db: DB,
-  logsPath: string,
-  sourceItemUid: string,
-): Promise<DuplicateDetectionResult> {
-  const source = getMemoryItemByUid(db, sourceItemUid);
-  if (!source) {
-    return {
-      sourceItemUid,
-      matches: [],
-      linkedItemUids: [],
-    };
-  }
-
-  const candidates = db
-    .select()
-    .from(memoryItems)
-    .all()
-    .map(mapMemoryRow)
-    .filter((item) =>
-      item.itemUid !== sourceItemUid
-      && item.project === source.project
-      && !isDiscarded(item),
-    );
-
-  if (!source.summary.trim() || candidates.length === 0) {
-    return {
-      sourceItemUid,
-      matches: [],
-      linkedItemUids: [],
-    };
-  }
-
-  const duplicates = await detectDuplicates(
-    source.summary,
-    candidates.map((candidate) => ({
-      itemUid: candidate.itemUid,
-      summary: candidate.summary,
-    })),
-  );
-
-  const candidateMap = new Map(candidates.map((candidate) => [candidate.itemUid, candidate]));
-  const sourceRelated = new Set(source.relatedItemIds);
-  const linkedItemUids: string[] = [];
-  const matches: DuplicateMatch[] = [];
-
-  for (const duplicate of duplicates) {
-    const candidate = candidateMap.get(duplicate.itemUid);
-    if (!candidate) {
-      continue;
-    }
-
-    const suggestedAction = duplicate.similarity >= DUPLICATE_MERGE_THRESHOLD ? 'merge' : 'link';
-    matches.push({
-      itemUid: candidate.itemUid,
-      title: candidate.title,
-      similarity: Number(duplicate.similarity.toFixed(3)),
-      suggestedAction,
-    });
-
-    if (!sourceRelated.has(candidate.itemUid)) {
-      sourceRelated.add(candidate.itemUid);
-      linkedItemUids.push(candidate.itemUid);
-    }
-
-    if (!candidate.relatedItemIds.includes(source.itemUid)) {
-      relateTo(db, logsPath, candidate.itemUid, [source.itemUid]);
-    }
-
-    linkAsRelated(db, source.itemUid, candidate.itemUid);
-  }
-
-  if (linkedItemUids.length > 0) {
-    relateTo(db, logsPath, source.itemUid, linkedItemUids);
-
-    logActivity(db, logsPath, {
-      sourceClient: 'system',
-      project: source.project,
-      actionType: 'enrich',
-      targetItemId: source.itemUid,
-      status: 'success',
-      message: `Detected ${matches.length} duplicate candidate(s) for ${source.title}`,
-      metadata: {
-        matches,
-      },
-    });
-  }
-
-  return {
-    sourceItemUid,
-    matches,
-    linkedItemUids,
-  };
-}
 
 export function mergeMemoryItems(
   db: DB,
@@ -551,6 +328,7 @@ export function buildProjectBriefing(
 
   return {
     project,
+    activeGate: readActiveGate(db, project),
     keyKnowledge: sections.keyKnowledge.slice(0, limit),
     promotedDecisions: sections.promotedDecisions.slice(0, limit),
     activePlans: sections.activePlans.slice(0, limit),
@@ -568,209 +346,6 @@ export function buildProjectBriefing(
     },
     replacedLeftOut: replaced.length,
   };
-}
-
-export function requestClusterSummary(
-  db: DB,
-  logsPath: string,
-  { itemUids, queryContext, project, createdBy }: ClusterSummaryInput,
-): VaultTask | null {
-  const items = Array.from(new Set(itemUids))
-    .map((itemUid) => getMemoryItemByUid(db, itemUid))
-    .filter((item): item is MemoryItem => Boolean(item));
-
-  if (items.length === 0) {
-    return null;
-  }
-
-  const effectiveProject = project || items[0].project;
-  const itemSummaries = items
-    .map((item) => `- [${item.memoryType}] ${item.title}: ${item.summary}`)
-    .join('\n');
-  const focusLine = queryContext ? `\nFocus: ${queryContext}` : '';
-
-  return createTask(db, logsPath, {
-    title: `Summarize ${items.length} memory items`,
-    taskType: 'summarize',
-    prompt: `Summarize these memory items into a concise, coherent briefing (2-5 sentences):${focusLine}\n\n${itemSummaries}`,
-    project: effectiveProject,
-    context: {
-      item_uids: items.map((item) => item.itemUid),
-      query_context: queryContext,
-      cluster_summary: true,
-    },
-    createdBy,
-  });
-}
-
-export function getMemoryItemSnapshot(
-  db: DB,
-  itemUid: string,
-): MemoryItem | null {
-  return getMemoryItemByUid(db, itemUid);
-}
-
-function shouldSkipPostSaveDuties(item: MemoryItem): boolean {
-  return item.memoryType === 'artifact'
-    || isDiscarded(item)
-    || item.tags.includes('task-result');
-}
-
-function collectMetadataGaps(item: MemoryItem): string[] {
-  const reasons: string[] = [];
-
-  if (item.tags.length < 2) {
-    reasons.push('Tags are sparse and should be tightened for later recall.');
-  }
-  if (item.keywords.length < 2) {
-    reasons.push('Keywords are sparse and should be expanded for searchability.');
-  }
-  if (item.relatedFiles.length === 0) {
-    reasons.push('Related files are missing, so code context is harder to recover later.');
-  }
-
-  return reasons;
-}
-
-function buildOrganizePrompt(
-  item: MemoryItem,
-  reasons: string[],
-  duplicates: DuplicateMatch[],
-): string {
-  const duplicateBlock = duplicates.length > 0
-    ? `Potential duplicates:\n${duplicates.map((match) =>
-      `- ${match.title} (${match.itemUid}) similarity=${match.similarity} suggested_action=${match.suggestedAction}`,
-    ).join('\n')}`
-    : 'Potential duplicates: none detected.';
-
-  return [
-    'Review this saved memory and suggest metadata improvements.',
-    'Vault validates your suggestions and applies safe ones (tags and keywords are merged additively);',
-    'duplicate actions are recommendations only and require a human decision.',
-    '',
-    `Memory title: ${item.title}`,
-    `Subject: ${item.subject}`,
-    `Project: ${item.project}`,
-    `Summary: ${item.summary}`,
-    `Current tags: ${item.tags.join(', ') || '(none)'}`,
-    `Current keywords: ${item.keywords.join(', ') || '(none)'}`,
-    '',
-    'Why this task was scheduled:',
-    ...reasons.map((reason) => `- ${reason}`),
-    '',
-    duplicateBlock,
-    '',
-    'Return ONLY a JSON object (no markdown fences, no prose) with this exact shape:',
-    '{',
-    '  "tags": ["2-6 short topical tags, lowercase"],',
-    '  "keywords": ["3-8 search-friendly terms, lowercase"],',
-    '  "duplicate_actions": [{"item_uid": "vm_...", "action": "merge" or "link", "rationale": "one sentence"}],',
-    '  "notes": "one-sentence curation rationale"',
-    '}',
-    'Only suggest tags/keywords that describe the actual topic. Omit duplicate_actions if there are no duplicates.',
-  ].join('\n');
-}
-
-function buildEnrichPrompt(item: MemoryItem): string {
-  return [
-    'Improve this saved memory without changing its technical meaning.',
-    'Vault validates your suggestions and applies safe ones: the summary replaces the current one',
-    'only if it is genuinely more informative; tags and keywords are merged additively;',
-    'next steps are only used if the memory has none yet.',
-    '',
-    `Title: ${item.title}`,
-    `Subject: ${item.subject}`,
-    `Current summary (${item.summary.trim().length} chars): ${item.summary}`,
-    item.content ? `Content excerpt: ${item.content.slice(0, 600)}` : '',
-    `Current tags: ${item.tags.join(', ') || '(none)'}`,
-    `Current keywords: ${item.keywords.join(', ') || '(none)'}`,
-    '',
-    'Return ONLY a JSON object (no markdown fences, no prose) with this exact shape:',
-    '{',
-    '  "summary": "improved 1-3 sentence summary, 40-400 chars, concrete and reusable",',
-    '  "tags": ["2-6 short topical tags, lowercase"],',
-    '  "keywords": ["3-8 search-friendly terms, lowercase"],',
-    '  "next_steps": ["only if clearly implied by the memory, else empty array"]',
-    '}',
-  ].filter(Boolean).join('\n');
-}
-
-function createDutyTaskIfMissing(
-  db: DB,
-  logsPath: string,
-  item: MemoryItem,
-  taskType: 'organize' | 'enrich',
-  input: {
-    title: string;
-    prompt: string;
-    context: Record<string, unknown>;
-  },
-): VaultTask | null {
-  const existing = findActiveDutyTask(db, item.itemUid, taskType);
-  if (existing) return null;
-
-  return createTask(db, logsPath, {
-    title: input.title,
-    taskType,
-    prompt: input.prompt,
-    priority: taskType === 'organize' ? 'high' : 'normal',
-    project: item.project,
-    context: input.context,
-    maxRetries: 1,
-    sourceMemoryUid: item.itemUid,
-    targetMemoryUid: item.itemUid,
-    workIntent: 'memory_maintenance',
-    idempotencyKey: `duty:${item.itemUid}:${taskType}:${item.updatedAt}`,
-    createdBy: 'system',
-  }, { allowMemoryMaintenance: true });
-}
-
-function findActiveDutyTask(
-  db: DB,
-  sourceMemoryUid: string,
-  taskType: 'organize' | 'enrich',
-): VaultTask | null {
-  const rows = db
-    .select()
-    .from(tasks)
-    .where(and(
-      eq(tasks.sourceMemoryUid, sourceMemoryUid),
-      eq(tasks.taskType, taskType),
-    ))
-    .all()
-    .map(mapTaskRow)
-    .filter((task) => DUTY_TASK_ACTIVE_STATUSES.has(task.status));
-
-  return rows[0] ?? null;
-}
-
-function linkAsRelated(
-  db: DB,
-  sourceItemUid: string,
-  targetItemUid: string,
-): void {
-  const existing = db
-    .select()
-    .from(memoryLinks)
-    .where(and(
-      eq(memoryLinks.sourceItemId, sourceItemUid),
-      eq(memoryLinks.targetItemId, targetItemUid),
-      eq(memoryLinks.linkType, 'related'),
-    ))
-    .get();
-
-  if (existing) {
-    return;
-  }
-
-  db.insert(memoryLinks)
-    .values({
-      sourceItemId: sourceItemUid,
-      targetItemId: targetItemUid,
-      linkType: 'related',
-      createdAt: now(),
-    })
-    .run();
 }
 
 function replaceMergedReferences(
@@ -859,48 +434,25 @@ function getMemoryItemByUid(db: DB, itemUid: string): MemoryItem | null {
   return row ? mapMemoryRow(row) : null;
 }
 
-/** Adds to the related memories it has by now. */
-function relateTo(db: DB, logsPath: string, itemUid: string, related: string[]): void {
-  updateMemory(db, logsPath, itemUid, ({ relatedItemIdsJson }) => ({
-    relatedItemIds: [...JSON.parse(relatedItemIdsJson) as string[], ...related],
-  }));
-}
-
 function sortNewestFirst(left: MemoryItem, right: MemoryItem): number {
   return Date.parse(right.updatedAt) - Date.parse(left.updatedAt);
 }
 
 // ===========================================================================
-// Project Review duty (Layer 2 step 3)
-// Inspects a single project and proposes:
-//   - description (when missing, AI-drafted if enrichment is available)
-//   - merge candidates (deterministic — slug containment + tiny size)
-// Each proposal goes through createProjectProposal so dedupe rules apply.
-// Settings-gated via agent.project_maintenance.enabled with per-project
-// cooldown and minimum-item threshold.
+// Project review
+// Looks for projects that are probably the same as this one, and suggests
+// merging them. Off by default: agent.project_maintenance.enabled, with a pause
+// between two reviews of a project and a minimum number of memories.
 // ===========================================================================
 
 const PROJECT_REVIEW_LAST_KEY = 'agent.project_maintenance.last_review_per_project';
-const PROJECT_REVIEW_DESCRIPTION_MIN_ITEMS = 3;
-const PROJECT_REVIEW_AI_TIMEOUT_MS = 15000;
-const PROJECT_REVIEW_AI_MAX_TOKENS = 420;
-const PROJECT_REVIEW_DESCRIPTION_ATTEMPTS = 2;
-const PROJECT_REVIEW_DESCRIPTION_MIN_CHARS = 40;
-const PROJECT_REVIEW_DESCRIPTION_MAX_CHARS = 360;
-const PROJECT_REVIEW_EVIDENCE_SUMMARY_CHARS = 360;
-const PROJECT_REVIEW_RECENT_ITEMS_FOR_PROMPT = 8;
-const PROJECT_REVIEW_TOP_TAGS_FOR_PROMPT = 6;
-// Auto-generated bookkeeping tags that describe how a memory was created,
-// not what the project is about — useless as description evidence.
-const PROJECT_REVIEW_NOISE_TAGS = new Set(['task-result', 'delegated']);
 
-export async function executeProjectReview(
+export function executeProjectReview(
   db: DB,
-  vaultRoot: string,
   logsPath: string,
   projectName: string,
   options: ProjectReviewOptions = {},
-): Promise<ProjectReviewResult> {
+): ProjectReviewResult {
   const reviewedAt = now();
   const force = options.force === true;
   const dryRun = options.dryRun === true;
@@ -917,11 +469,6 @@ export async function executeProjectReview(
 
   const canonicalName = projectRow.name;
   const projectSlug = slugify(canonicalName);
-
-  // Drafting a description sends memory summaries to the AI provider.
-  if (!force && isProjectHeldBack(db, canonicalName)) {
-    return emptyReviewResult(canonicalName, 'held_back', reviewedAt);
-  }
 
   // Cooldown gate
   const cooldownDays = getNumberSetting(db, 'agent.project_maintenance.cooldown_days', 7);
@@ -953,40 +500,6 @@ export async function executeProjectReview(
   const proposalsCreated: ProjectProposal[] = [];
   let candidatesEvaluated = 0;
 
-  // ---- Description proposal ----
-  const mayDescribe = force || !wasDescriptionRejected(db, canonicalName);
-  if (mayDescribe && !projectRow.description?.trim() && activeItems.length >= PROJECT_REVIEW_DESCRIPTION_MIN_ITEMS) {
-    candidatesEvaluated += 1;
-    const draft = await draftProjectDescription(canonicalName, activeItems);
-    if (draft.description && !dryRun) {
-      const created = createProjectProposal(db, logsPath, {
-        project: canonicalName,
-        payload: { type: 'description', description: draft.description },
-        rationale: `Project has no description. Validated against ${draft.evidenceItemUids.length} representative item(s) from ${activeItems.length} active item(s).`,
-        confidence: draft.attempts === 1 ? 78 : 70,
-        evidenceItemUids: draft.evidenceItemUids,
-        createdBy: 'agent',
-      });
-      proposalsCreated.push(created);
-    } else if (!draft.description && draft.attempts > 0) {
-      logActivity(db, logsPath, {
-        timestamp: reviewedAt,
-        sourceClient: 'system',
-        project: canonicalName,
-        actionType: 'enrich',
-        status: 'error',
-        aiUsed: true,
-        message: `Project review rejected ${draft.attempts} low-quality description draft(s) for ${canonicalName}`,
-        metadata: {
-          dutyType: 'project_review',
-          rejectionReasons: draft.rejectionReasons,
-          evidenceItemUids: draft.evidenceItemUids,
-        },
-      });
-    }
-  }
-
-  // ---- Merge candidates ----
   const mergeMaxItems = getNumberSetting(db, 'agent.project_maintenance.merge_candidate_max_items', 2);
   const mergeCandidates = findMergeCandidates(db, projectRow.id, canonicalName, mergeMaxItems);
   for (const candidate of mergeCandidates) {
@@ -1018,7 +531,6 @@ export async function executeProjectReview(
       project: canonicalName,
       actionType: 'enrich',
       status: 'success',
-      aiUsed: isEnrichmentAvailable(),
       message: `Project review created ${proposalsCreated.length} proposal(s) for ${canonicalName}`,
       metadata: {
         dutyType: 'project_review',
@@ -1028,7 +540,6 @@ export async function executeProjectReview(
     });
   }
 
-  void vaultRoot;
   return {
     project: canonicalName,
     skipped: false,
@@ -1178,281 +689,6 @@ function projectRetentionScore(project: typeof projects.$inferSelect): number {
     + Number(Boolean(project.projectUid));
 }
 
-interface ProjectDescriptionDraft {
-  description: string | null;
-  evidenceItemUids: string[];
-  attempts: number;
-  rejectionReasons: string[];
-}
-
-async function draftProjectDescription(
-  projectName: string,
-  items: MemoryItem[],
-): Promise<ProjectDescriptionDraft> {
-  // Description proposals are only worth surfacing when an AI draft is
-  // possible. The old deterministic fallback produced item-count boilerplate
-  // ("Active project with N memory items...") that is a statistic, not a
-  // description — skipping here lets a later review retry once enrichment
-  // is configured instead of filing a junk proposal now.
-  if (!isEnrichmentAvailable()) return emptyProjectDescriptionDraft();
-
-  const client = getEnrichmentClient();
-  if (!client) return emptyProjectDescriptionDraft();
-
-  const evidence = selectDescriptionEvidence(items);
-  const evidenceItemUids = evidence.map((item) => item.itemUid);
-  if (evidence.length === 0) return emptyProjectDescriptionDraft(evidenceItemUids);
-
-  const itemsBlock = evidence
-    .map((item) => [
-      `- [${item.memoryType}${item.promoted ? ', promoted' : ''}] ${item.title}`,
-      `  Subject: ${item.subject}`,
-      `  Evidence: ${item.summary.slice(0, PROJECT_REVIEW_EVIDENCE_SUMMARY_CHARS)}`,
-    ].join('\n'))
-    .join('\n');
-  const topTags = collectTopProjectTags(items);
-  const tagsLine = topTags.length > 0 ? `\nRepeated project terms: ${topTags.join(', ')}` : '';
-  const rejectionReasons: string[] = [];
-
-  for (let attempt = 1; attempt <= PROJECT_REVIEW_DESCRIPTION_ATTEMPTS; attempt += 1) {
-    try {
-      const retryLine = rejectionReasons.length > 0
-        ? `\nPrevious draft was rejected for: ${rejectionReasons.at(-1)}. Correct that defect.`
-        : '';
-      const result = await client.complete({
-        systemPrompt:
-          'You produce validated project metadata for an engineering memory system. '
-          + 'Return ONLY one JSON object in this exact shape: {"description":"..."}. '
-          + `The description must begin with the exact project name, contain one or two complete factual sentences, and be ${PROJECT_REVIEW_DESCRIPTION_MIN_CHARS}-${PROJECT_REVIEW_DESCRIPTION_MAX_CHARS} characters. `
-          + 'Describe the stable identity and purpose of the whole project, not a recent task, review status, one feature, or implementation checkpoint. '
-          + 'Do not echo these instructions, narrate your reasoning, use marketing language, or end mid-sentence. '
-          + 'If the evidence is insufficient to identify the whole project, return {"description":null}.',
-        userPrompt: `Exact project name: ${projectName}\nActive evidence count: ${items.length}${tagsLine}\n\nRepresentative evidence:\n${itemsBlock}${retryLine}`,
-        maxTokens: PROJECT_REVIEW_AI_MAX_TOKENS,
-        temperature: 0.1,
-        timeoutMs: PROJECT_REVIEW_AI_TIMEOUT_MS,
-      });
-      const extracted = extractProjectDescription(result.text);
-      if (!extracted.description) {
-        rejectionReasons.push(extracted.reason || 'empty or malformed response');
-        continue;
-      }
-
-      const validation = validateProjectDescription(
-        projectName,
-        extracted.description,
-        evidence,
-        result.finishReason,
-      );
-      if (validation.valid) {
-        return {
-          description: validation.description,
-          evidenceItemUids,
-          attempts: attempt,
-          rejectionReasons,
-        };
-      }
-      rejectionReasons.push(validation.reason);
-    } catch {
-      rejectionReasons.push('provider request failed');
-    }
-  }
-
-  return {
-    description: null,
-    evidenceItemUids,
-    attempts: PROJECT_REVIEW_DESCRIPTION_ATTEMPTS,
-    rejectionReasons,
-  };
-}
-
-function extractProjectDescription(responseText: string | undefined): {
-  description: string | null;
-  reason?: string;
-} {
-  const text = responseText?.trim();
-  if (!text) return { description: null, reason: 'empty response' };
-
-  const unwrapped = text
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/, '')
-    .trim();
-  const jsonCandidate = unwrapped.startsWith('{')
-    ? unwrapped
-    : unwrapped.match(/\{[\s\S]*\}/)?.[0];
-
-  if (jsonCandidate) {
-    try {
-      const parsed = JSON.parse(jsonCandidate) as { description?: unknown };
-      if (parsed.description === null) return { description: null, reason: 'model reported insufficient evidence' };
-      if (typeof parsed.description === 'string') return { description: parsed.description };
-      return { description: null, reason: 'JSON response omitted a string description' };
-    } catch {
-      return { description: null, reason: 'malformed JSON response' };
-    }
-  }
-
-  // Compatibility for providers that ignore the JSON response contract. The
-  // same strict quality validation still applies before a proposal is stored.
-  return { description: unwrapped.replace(/^description\s*:\s*/i, '') };
-}
-
-function validateProjectDescription(
-  projectName: string,
-  description: string,
-  evidence: MemoryItem[],
-  finishReason?: string | null,
-): { valid: true; description: string } | { valid: false; reason: string } {
-  const cleaned = description
-    .trim()
-    .replace(/^['"]|['"]$/g, '')
-    .replace(/\s+/g, ' ');
-
-  if (finishReason === 'length') return { valid: false, reason: 'provider hit its token limit' };
-  if (cleaned.length < PROJECT_REVIEW_DESCRIPTION_MIN_CHARS) return { valid: false, reason: 'draft is too short or incomplete' };
-  if (cleaned.length > PROJECT_REVIEW_DESCRIPTION_MAX_CHARS) return { valid: false, reason: 'draft exceeds the description length limit' };
-  if (/\.\.\.$|…$/.test(cleaned)) return { valid: false, reason: 'draft ends with an ellipsis' };
-  if (!/[.!?]$/.test(cleaned)) return { valid: false, reason: 'draft does not end with a complete sentence' };
-  if (/^(?:we need|i need|let me|from (?:the )?(?:key )?items|based on|analysis\s*:|reasoning\s*:)/i.test(cleaned)) {
-    return { valid: false, reason: 'draft contains model reasoning instead of a description' };
-  }
-  if (/(?:output only|one or two sentences|max \d+ characters|no marketing|provide concise|exact project name|key items)/i.test(cleaned)) {
-    return { valid: false, reason: 'draft echoes prompt instructions' };
-  }
-
-  const normalizedProjectName = normalizeDescriptionAnchor(projectName);
-  if (normalizedProjectName && !normalizeDescriptionAnchor(cleaned).startsWith(normalizedProjectName)) {
-    return { valid: false, reason: 'draft does not begin with the reviewed project name' };
-  }
-
-  const groundingTerms = getDescriptionGroundingTerms(projectName, cleaned, evidence);
-  if (groundingTerms.length < 2) {
-    return { valid: false, reason: 'draft is not sufficiently grounded in representative project evidence' };
-  }
-
-  const sentenceCount = cleaned.match(/[.!?](?:\s|$)/g)?.length || 0;
-  if (sentenceCount > 2) return { valid: false, reason: 'draft contains more than two sentences' };
-  return { valid: true, description: cleaned };
-}
-
-const DESCRIPTION_GROUNDING_NOISE = new Set([
-  'about', 'application', 'build', 'first', 'from', 'into', 'local', 'platform',
-  'project', 'provide', 'provides', 'software', 'solution', 'support', 'supports',
-  'system', 'that', 'their', 'this', 'tool', 'using', 'version', 'with',
-]);
-
-function getDescriptionGroundingTerms(
-  projectName: string,
-  description: string,
-  evidence: MemoryItem[],
-): string[] {
-  const projectTokens = new Set(normalizeDescriptionAnchor(projectName).split(' '));
-  const descriptionTokens = new Set(
-    meaningfulDescriptionTokens(description).filter((token) => !projectTokens.has(token)),
-  );
-  const evidenceTokens = new Set(meaningfulDescriptionTokens(evidence.map((item) => [
-    item.title,
-    item.subject,
-    item.summary,
-    item.tags.join(' '),
-    item.keywords.join(' '),
-  ].join(' ')).join(' ')));
-
-  return [...descriptionTokens].filter((token) => evidenceTokens.has(token));
-}
-
-function meaningfulDescriptionTokens(value: string): string[] {
-  return normalizeDescriptionAnchor(value)
-    .split(' ')
-    .filter((token) => token.length >= 4 && !DESCRIPTION_GROUNDING_NOISE.has(token) && !/^\d+$/.test(token));
-}
-
-function normalizeDescriptionAnchor(value: string): string {
-  return value
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function emptyProjectDescriptionDraft(evidenceItemUids: string[] = []): ProjectDescriptionDraft {
-  return {
-    description: null,
-    evidenceItemUids,
-    attempts: 0,
-    rejectionReasons: [],
-  };
-}
-
-/**
- * Pick the items that best describe what the project IS: promoted items,
- * decisions, plans, and references first, then recent summaries/sessions.
- * Delegated task-result noise and artifacts describe agent activity, not
- * the project, and are excluded unless nothing else exists.
- */
-function selectDescriptionEvidence(items: MemoryItem[]): MemoryItem[] {
-  const informative = [...items]
-    .filter((item) =>
-      item.memoryType !== 'artifact'
-      && !item.tags.some((tag) => PROJECT_REVIEW_NOISE_TAGS.has(tag)),
-    )
-    .sort(sortNewestFirst);
-  const pool = informative.length > 0 ? informative : [...items].sort(sortNewestFirst);
-
-  const isHighSignal = (item: MemoryItem) =>
-    item.promoted
-    || item.memoryType === 'decision'
-    || item.memoryType === 'plan'
-    || item.memoryType === 'reference';
-
-  const oldestHighSignal = [...pool.filter(isHighSignal)]
-    .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt))
-    .slice(0, 2);
-  const candidates = [
-    ...oldestHighSignal,
-    ...pool.filter(isHighSignal),
-    ...pool,
-  ];
-  const selected: MemoryItem[] = [];
-  const seen = new Set<string>();
-  for (const item of candidates) {
-    if (seen.has(item.itemUid)) continue;
-    if (selected.length > 0 && selected.every((existing) => descriptionEvidenceOverlap(existing, item) >= 0.82)) {
-      continue;
-    }
-    seen.add(item.itemUid);
-    selected.push(item);
-    if (selected.length >= PROJECT_REVIEW_RECENT_ITEMS_FOR_PROMPT) break;
-  }
-
-  return selected;
-}
-
-function descriptionEvidenceOverlap(left: MemoryItem, right: MemoryItem): number {
-  const leftTokens = new Set(normalizeDescriptionAnchor(`${left.title} ${left.subject}`).split(' '));
-  const rightTokens = new Set(normalizeDescriptionAnchor(`${right.title} ${right.subject}`).split(' '));
-  const union = new Set([...leftTokens, ...rightTokens]);
-  if (union.size === 0) return 0;
-  return [...leftTokens].filter((token) => rightTokens.has(token)).length / union.size;
-}
-
-function collectTopProjectTags(items: MemoryItem[]): string[] {
-  const counts = new Map<string, number>();
-  for (const item of items) {
-    for (const tag of item.tags) {
-      if (PROJECT_REVIEW_NOISE_TAGS.has(tag)) continue;
-      counts.set(tag, (counts.get(tag) ?? 0) + 1);
-    }
-  }
-
-  return [...counts.entries()]
-    .filter(([, count]) => count > 1)
-    .sort((left, right) => right[1] - left[1])
-    .slice(0, PROJECT_REVIEW_TOP_TAGS_FOR_PROMPT)
-    .map(([tag]) => tag);
-}
-
 function emptyReviewResult(
   projectName: string,
   skipReason: ProjectReviewResult['skipReason'],
@@ -1488,32 +724,4 @@ function getBooleanSetting(db: DB, key: string, fallback: boolean): boolean {
 function getNumberSetting(db: DB, key: string, fallback: number): number {
   const value = getSetting(db, key);
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-}
-
-function mapTaskRow(row: typeof tasks.$inferSelect): VaultTask {
-  return {
-    id: row.id,
-    taskUid: row.taskUid,
-    title: row.title,
-    taskType: row.taskType as VaultTask['taskType'],
-    status: row.status as VaultTask['status'],
-    priority: row.priority as VaultTask['priority'],
-    project: row.project,
-    prompt: row.prompt,
-    context: row.contextJson ? JSON.parse(row.contextJson) : {},
-    routedModel: row.routedModel,
-    resultText: row.resultText,
-    resultMetadata: row.resultMetadataJson ? JSON.parse(row.resultMetadataJson) : null,
-    errorMessage: row.errorMessage,
-    retryCount: row.retryCount,
-    maxRetries: row.maxRetries,
-    parentTaskUid: row.parentTaskUid,
-    sourceMemoryUid: row.sourceMemoryUid,
-    targetMemoryUid: row.targetMemoryUid,
-    createdBy: row.createdBy,
-    createdAt: row.createdAt,
-    startedAt: row.startedAt,
-    completedAt: row.completedAt,
-    updatedAt: row.updatedAt,
-  };
 }

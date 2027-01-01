@@ -168,10 +168,10 @@ describe('how much of the question a memory has', () => {
 
   it('is all of it, a part, or nothing', () => {
     const uid = save('Login redirect loop');
-    expect(measure('login redirect', uid)).toEqual({ share: 1, matchedWords: ['login', 'redirect'] });
+    expect(measure('login redirect', uid)).toEqual({ share: 1, coverage: 1, matchedWords: ['login', 'redirect'] });
     expect(measure('login banana', uid).matchedWords).toEqual(['login']);
     expect(measure('login banana', uid).share).toBeLessThan(1);
-    expect(measure('banana', uid)).toEqual({ share: 0, matchedWords: [] });
+    expect(measure('banana', uid)).toEqual({ share: 0, coverage: 0, matchedWords: [] });
   });
 
   it('counts rare words more', () => {
@@ -189,6 +189,8 @@ describe('how much of the question a memory has', () => {
     const sixteen = `session token expiry login renewal ${Array.from({ length: 11 }, (_, index) => `extra${index}`).join(' ')}`;
     expect(measure(sixteen, uid).share).toBeGreaterThanOrEqual(CLEAR_MATCH);
     expect(measure(sixteen, uid).share).toBeLessThan(1);
+    // A copy of a whole text has most of it, not only eight words.
+    expect(measure(sixteen, uid).coverage).toBeLessThan(CLEAR_MATCH);
   });
 
   it('is enough with three words out of five, also in a vault with one memory', () => {
@@ -200,7 +202,7 @@ describe('how much of the question a memory has', () => {
   it('comes with each result', () => {
     const uid = save('Login redirect loop');
     expect(search('login redirect')).toEqual([
-      { itemUid: uid, rank: expect.any(Number), share: 1, matchedWords: ['login', 'redirect'] },
+      { itemUid: uid, rank: expect.any(Number), share: 1, coverage: 1, matchedWords: ['login', 'redirect'] },
     ]);
   });
 

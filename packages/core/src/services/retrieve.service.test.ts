@@ -11,8 +11,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getDatabase, initializeSchema, resetConnection, type VaultDB } from '../database/connection.js';
 import { memoryItems, projects } from '../database/schema.js';
 import { recallContext, findMemory, getLatest } from './retrieve.service.js';
-import { setEnrichmentClient } from './enrichment.service.js';
-import type { EnrichmentClient } from './openrouter-client.js';
 import { now } from '../utils/datetime.js';
 
 let db: VaultDB;
@@ -233,70 +231,6 @@ describe('recallContext cross-project matches', () => {
 
     expect(unscoped.crossProject).toEqual([]);
     expect(queryless.crossProject).toEqual([]);
-  });
-});
-
-describe('recallContext context summary grounding', () => {
-  function mockClient(summaryReply: { text: string; finishReason?: string }, prompts: string[] = []): EnrichmentClient {
-    return {
-      isAvailable: () => true,
-      complete: async (params) => {
-        if (params.systemPrompt.includes('Rate the relevance')) {
-          return { text: '[]', model: 'mock', usage: { promptTokens: 0, completionTokens: 0 } };
-        }
-        prompts.push(`${params.systemPrompt}\n${params.userPrompt}`);
-        return { ...summaryReply, model: 'mock', usage: { promptTokens: 0, completionTokens: 0 } };
-      },
-    } as EnrichmentClient;
-  }
-
-  afterEach(() => {
-    setEnrichmentClient(null);
-  });
-
-  it('skips the summary when no memory is a strong match', async () => {
-    const prompts: string[] = [];
-    setEnrichmentClient(mockClient({ text: 'Use gh auth login to switch accounts.' }, prompts));
-    seedItem({ title: 'Unrelated deploy note', summary: 'Deploys run from CI.' });
-
-    const pack = await recallContext(db, logsPath, { project: 'Vault Collab', queryText: 'gh auth switch' });
-
-    expect(pack.contextSummary).toBeUndefined();
-    expect(prompts).toHaveLength(0);
-  });
-
-  it('grounds the summary in strong matches only and tells the model not to add knowledge', async () => {
-    const prompts: string[] = [];
-    setEnrichmentClient(mockClient({ text: 'Run gh auth switch before pushing to the work org.' }, prompts));
-    seedItem({
-      title: 'GitHub two-account rule',
-      subject: 'gh auth switch',
-      summary: 'Run gh auth switch before pushing to the work org.',
-      keywords: ['gh auth switch'],
-    });
-
-    const pack = await recallContext(db, logsPath, { project: 'Vault Collab', subject: 'gh auth switch' });
-
-    expect(pack.contextSummary).toBe('Run gh auth switch before pushing to the work org.');
-    expect(prompts[0]).toContain('ONLY');
-    expect(prompts[0]).toContain('GitHub two-account rule');
-  });
-
-  it('drops a summary the model marks as unsupported or that was cut off', async () => {
-    seedItem({
-      title: 'GitHub two-account rule',
-      subject: 'gh auth switch',
-      summary: 'Run gh auth switch before pushing to the work org.',
-      keywords: ['gh auth switch'],
-    });
-
-    setEnrichmentClient(mockClient({ text: 'NONE' }));
-    const none = await recallContext(db, logsPath, { project: 'Vault Collab', subject: 'gh auth switch' });
-    expect(none.contextSummary).toBeUndefined();
-
-    setEnrichmentClient(mockClient({ text: 'Run gh auth switch before', finishReason: 'length' }));
-    const cut = await recallContext(db, logsPath, { project: 'Vault Collab', subject: 'gh auth switch' });
-    expect(cut.contextSummary).toBeUndefined();
   });
 });
 

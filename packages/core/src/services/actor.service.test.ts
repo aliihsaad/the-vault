@@ -248,19 +248,6 @@ describe('what only the user decides', () => {
     expect(bypass(user)).toMatchObject({ allowed: true, reasonCode: 'URGENT_SAFETY_AUTHORIZED' });
   });
 
-  it('bypasses a gate for a task', () => {
-    createLoop(agent);
-    setGate(agent, 'gate_active');
-    const createTask = (actor: ActorContext) => vault.createTask({
-      createdBy: 'test',
-      taskType: 'coding', title: 'Stop the leak', prompt: 'Fix it.', project: 'Shop', workIntent: 'urgent_safety', actor,
-    });
-
-    expect(refusal(() => createTask(agent))).toBe('USER_DECISION_REQUIRED');
-    expect(vault.findTasks({ project: 'Shop' })).toEqual([]);
-    expect(createTask(user).status).toBe('pending');
-  });
-
   it('is not needed for a gate that stops nothing', () => {
     createLoop(agent);
     expect(vault.previewGateBypass(shop.projectUid!).needed).toBe(false);

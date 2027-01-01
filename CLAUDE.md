@@ -29,7 +29,7 @@ Tests go in `packages/*/src/**/*.test.ts` or `tests/**/*.test.ts`. `tests/skills
 
 - **`packages/core`** (`@the-vault/core`) — The engine. All domain logic lives here. Other packages are thin wrappers.
 - **`packages/cli`** (`@the-vault/cli`) — Commander-based CLI test harness. Single file.
-- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server over stdio. `index.ts` has the memory, task and project tools, `open-loops-v2-tools.ts` the dedicated loops, `graphify-tools.ts` the project graph, `history-tools.ts` the older versions of a memory, `recall-replies.ts` what a recall says about its results, `confirmed-tools.ts` deleting, merging and answering suggestions. Every tool is registered through `register-tool.ts`, which rejects unknown fields. What only the user may decide goes through `user-decision.ts`: it asks them a question from `questions.ts` with MCP elicitation (`ask-user.ts`).
+- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server over stdio. `index.ts` has the memory and project tools, `open-loops-v2-tools.ts` the dedicated loops, `graphify-tools.ts` the project graph, `history-tools.ts` the older versions of a memory, `recall-replies.ts` what a recall says about its results and a save about older memories, `confirmed-tools.ts` deleting, merging and answering suggestions. Every tool is registered through `register-tool.ts`, which rejects unknown fields. What only the user may decide goes through `user-decision.ts`: it asks them a question from `questions.ts` with MCP elicitation (`ask-user.ts`).
 - **`packages/desktop`** (`@the-vault/desktop`) — Electron + React desktop app (Vite build).
 - **`skills/`** — Claude and Codex skill Markdown files (behavioral instructions for how agents should use Vault).
 - **`docs/`** — Planning and status docs. `plan.md` at root is the full master plan.
@@ -51,7 +51,7 @@ services/
   retrieve.service.ts — findMemory (filter), recallContext (recall), getLatest, getMemoryDetail
   memory-search.service.ts — Finds the memories that have the words of a question, and how much of it each one has
   recall-answer.service.ts — Turns search results into an answer: strong, weak or no match, and the current memory in place of a replaced one
-  memory-replacement.service.ts — Which memory takes the place of which (`supersedes` links), and older decisions a new one may replace
+  memory-replacement.service.ts — Which memory takes the place of which (`supersedes` links), and older ones a new one may replace: decisions about the same thing, and near-copies
   recall-check.service.ts — Asks the questions from the activity log again and counts clear answers
   promotion.service.ts — The promoted flag: what promoting does to a memory, and counting real use
   promotion-suggestion.service.ts — Proposes promoting memories in heavy use. Only an accepted proposal promotes
@@ -75,7 +75,9 @@ services/
   project.service.ts  — Project CRUD. A project has to exist before anything is saved to it
   project-lookup.service.ts — Finds a project in any casing, and suggests the closest name for an unknown one
   log.service.ts      — Activity logging to DB + JSON log files
-  enrichment.service.ts — Duplicate detection (text similarity)
+  gate-note.service.ts — What every recall and briefing says first while a project's gate is on
+  ai-removal.service.ts — Runs at every start. Takes out what v0.7 and older left: tasks, API keys and summaries that AI rewrote
+  housekeeping.service.ts — Lets one of the open Vault processes clean up the memories each hour
 rules/
   controlled-values.ts — All enums: MEMORY_TYPES, ROUTINE_TYPES, STATUS_VALUES, PRIORITY_VALUES, SOURCE_APPS, LINK_TYPES, ACTION_TYPES + ranking weight maps
   validation.ts       — Zod schemas for save/find/recall/update inputs
@@ -89,7 +91,7 @@ utils/                — UID generation (nanoid), datetime helpers
 
 ### Desktop app architecture
 
-- **Electron main** (`packages/desktop/electron/main.ts`): Creates Vault instance, registers IPC handlers for vault operations, manages encrypted settings (Electron safeStorage or AES-256-GCM fallback), integrates OpenRouter API for enrichment models, and manages MCP client setup for external Codex/Claude clients.
+- **Electron main** (`packages/desktop/electron/main.ts`): Creates Vault instance, registers IPC handlers for vault operations, and manages MCP client setup for external Codex/Claude clients.
 - **User actions** (`electron/user-actions.ts`): Everything the user does in the window that Vault records under their name. The window never says who acts.
 - **Preload** (`electron/preload.ts`): Exposes `window.vaultAPI` bridge via contextBridge.
 - **React renderer** (`src/`): Tab-based UI — Dashboard, Memory Bank, Recall, Activity Logs, Settings. Uses lucide-react for icons.
@@ -107,6 +109,7 @@ utils/                — UID generation (nanoid), datetime helpers
 
 - **Registry is source of truth**, not the filesystem. DB for fast retrieval, Markdown files for portability. Only Vault writes those files.
 - **"Saved" means saved, "failed" means nothing happened** — change a memory only through `memory-write.service.ts`. A file or log file that can't be written never fails a change that was made.
+- **No AI inside** — Vault calls no model and keeps no API key. What needs judgment is left to the agent that saves or recalls: replies name what it should look at, such as `may_replace` and `gate_note`.
 - **Words, not vectors** — recall is a full-text search with fixed rules, so the same question gives the same answer. No vector DB and no model. Agents bridge different wording: they add other words in `keywords`, and the skills tell them to.
 - **Say when nothing fits** — a recall says `strong`, `weak` or `none`. Only an opened memory or the first result of a strong match counts as used.
 - **Controlled vocabulary** — memory types, statuses, priorities, etc. are enforced enums, not free-form.

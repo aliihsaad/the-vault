@@ -32,7 +32,8 @@ import {
   transitionOpenLoop,
 } from './services/open-loop.service.js';
 import { countOpenLoops, listOpenLoops, rankOpenLoops } from './services/open-loop-reader.service.js';
-import { closestProjectNames, requireProjectRow } from './services/project-lookup.service.js';
+import { findCopies } from './services/memory-replacement.service.js';
+import { closestProjectNames, findProjectRow, requireProjectRow } from './services/project-lookup.service.js';
 import { agentActor, userActor } from './services/actor.service.js';
 import { decideLoopSnooze, listSnoozeRequests, requestLoopSnooze } from './services/loop-snooze.service.js';
 import { evaluateProjectGate, previewGateBypass } from './services/project-gate.service.js';
@@ -52,10 +53,6 @@ import {
   getSetting,
   setSetting,
   getAllSettings,
-  isProjectHeldBack,
-  getPrimaryProviderId,
-  getFallbackProviderId,
-  getRoutingTableKey,
 } from './config/settings.js';
 import { saveMemory } from './services/save.service.js';
 import { findMemory, recallContext, getLatest, getMemoryDetail } from './services/retrieve.service.js';
@@ -84,34 +81,14 @@ import {
 import { deleteMemories, planMemoryDeletion } from './services/memory-deletion.service.js';
 import { getProjectContents, removeEmptyProject } from './services/project-removal.service.js';
 import { mergeProject, planProjectMerge } from './services/project-merge.service.js';
+import { removeAi, wipeRemovedKeys } from './services/ai-removal.service.js';
 import { repairPromotions } from './services/promotion-repair.service.js';
-import { claimMemoryCleanUp, claimTaskRunner, releaseTaskRunner, type TaskRunnerClaim } from './services/task-runner.service.js';
+import { claimMemoryCleanUp } from './services/housekeeping.service.js';
 import {
-  createTask as createTaskService,
-  findTasks as findTasksService,
-  getTask as getTaskService,
-  claimNextTask as claimNextTaskService,
-  completeTask as completeTaskService,
-  failTask as failTaskService,
-  cancelTask as cancelTaskService,
-  retryTask as retryTaskService,
-  recoverStaleRunningTasks as recoverStaleRunningTasksService,
-  getTaskQueueStats as getTaskQueueStatsService,
-  type StaleTaskRecoveryResult,
-} from './services/task.service.js';
-import {
-  applyDutyTaskResult as applyDutyTaskResultService,
-  type DutyApplyResult,
-} from './services/duty-apply.service.js';
-import {
-  schedulePostSaveDuties as schedulePostSaveDutiesService,
-  executeDuplicateDetection as executeDuplicateDetectionService,
   mergeMemoryItems as mergeMemoryItemsService,
   executeStaleArchival as executeStaleArchivalService,
   executeProjectReview as executeProjectReviewService,
-  getMemoryItemSnapshot,
   buildProjectBriefing as buildProjectBriefingService,
-  requestClusterSummary as requestClusterSummaryService,
 } from './services/agent-duties.service.js';
 import {
   listProjects,
@@ -137,7 +114,6 @@ import {
   setProjectWorkspace,
   validateWorkspacePath,
 } from './services/workspace-registry.service.js';
-import { buildProjectContextPack } from './services/project-context-pack.service.js';
 import {
   getGraphifyRuntimeConfig,
   resetGraphifyRuntimeConfig,
@@ -195,18 +171,7 @@ import {
 import { buildRecallWithGraphContext } from './services/graphify-recall.service.js';
 import { toGraphifyTelemetryLogMetadata } from './services/graphify-telemetry.service.js';
 import { markGraphifyProjectStaleForMemoryChange } from './services/graphify-build-queue.service.js';
-import {
-  setEnrichmentClient as setGlobalEnrichmentClient,
-  isEnrichmentAvailable as checkEnrichmentAvailable,
-} from './services/enrichment.service.js';
 import { generateVaultPath, slugify } from './rules/naming.js';
-import {
-  DEFAULT_MODEL_ROUTING,
-  resolveModelRoute,
-  mergeRoutingTable,
-} from './rules/model-routing.js';
-import type { AiProviderId, EnrichmentClient } from './services/openrouter-client.js';
-import type { TaskType } from './rules/controlled-values.js';
 import type {
   SaveMemoryInput,
   SaveMemoryResult,
@@ -214,6 +179,7 @@ import type {
   RecallCheck,
   RecallCheckOptions,
   RecallQuery,
+  MemoryDraft,
   MemoryItem,
   MemoryUpdates,
   WrittenMemory,
@@ -223,6 +189,7 @@ import type {
   RestoredMemory,
   ListedMemory,
   MemoryItemDetail,
+  SimilarMemory,
   MemoryPack,
   OpenLoop,
   Project,
@@ -261,17 +228,9 @@ import type {
   ProjectMomentum,
   ProjectWorkspaceConfig,
   ProjectWorkspaceRegistry,
-  ProjectContextPack,
-  ProjectContextPackInput,
   SetProjectWorkspaceInput,
   WorkspaceValidationResult,
   ActivityLogEntry,
-  CreateTaskInput,
-  FindTaskQuery,
-  VaultTask,
-  TaskQueueStats,
-  AgentDutyScheduleResult,
-  DuplicateDetectionResult,
   MergeMemoryItemsResult,
   AgentDutyMaintenanceResult,
   StaleArchivalOptions,
@@ -283,7 +242,6 @@ import type {
   DecideProjectProposalInput,
   DecideProjectProposalResult,
   FindProjectProposalsQuery,
-  ClusterSummaryInput,
   DeleteMemoriesInput,
   DeleteMemoriesResult,
   MemoryDeletionPlan,
@@ -292,8 +250,6 @@ import type {
   ProjectMergePlan,
   ProjectReviewOptions,
   ProjectReviewResult,
-  ModelRoutingTable,
-  ModelRouteConfig,
   ResolveLoopInput,
   ListOpenLoopsInput,
   ListOpenLoopsResult,
@@ -397,20 +353,22 @@ export class Vault {
     // 4. See whether an older database was put back, before anything is logged
     if (isBehindLogFile(this.db, this.logsPath)) requestFileCheck(this.db);
 
-    // 5. Repair what older versions promoted, and then write the files that are
-    // behind, such as those of the repaired memories
-    this.repairPromotions();
+    // 5. Repair what older versions promoted, take out the AI they used, and then
+    // write the files that are behind, such as those of the memories this changed
+    this.attemptAtStart('Repairing promotions', () => repairPromotions(this.db, this.dbPath, this.logsPath));
+    this.attemptAtStart('Taking AI out', () => removeAi(this.db, { dbPath: this.dbPath, vaultRoot: this.vaultRoot, logsPath: this.logsPath }));
+    this.attemptAtStart('Wiping removed API keys from the database file', () => wipeRemovedKeys(this.db));
     this.finishFileJobs();
 
     this.initialized = true;
   }
 
-  /** A failed repair must not keep the vault from opening. The next start tries again. */
-  private repairPromotions(): void {
+  /** What fails here must not keep the vault from opening. The next start tries again. */
+  private attemptAtStart(what: string, work: () => void): void {
     try {
-      repairPromotions(this.db, this.dbPath, this.logsPath);
+      work();
     } catch (error) {
-      this.logError(`Repairing promotions failed: ${error instanceof Error ? error.message : String(error)}`);
+      this.logError(`${what} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -481,9 +439,10 @@ export class Vault {
   }
 
   /**
-   * Once a day for as long as this process runs: back up the database, and then
-   * check the memory files. Looks whether that is due shortly after start-up,
-   * then hourly, because clients stay open for days.
+   * For as long as this process runs: once a day, back up the database and check
+   * the memory files. Once an hour, clean up memories that nobody uses and
+   * propose promoting those in heavy use. Looks what is due shortly after
+   * start-up, then hourly, because clients stay open for days.
    */
   startMaintenance(
     report: (line: string) => void,
@@ -506,6 +465,11 @@ export class Vault {
     await this.maintain('database backup', report, async () => {
       const path = await backupDatabaseIfDue(this.vaultRoot);
       if (path) report(`database backed up to ${path}`);
+    });
+    await this.maintain('memory clean-up', report, async () => {
+      if (!this.initialized || !claimMemoryCleanUp(this.db)) return;
+      this.executeStaleArchival(); // Has its own switch in Settings.
+      this.suggestPromotions();
     });
     await this.maintain('memory file check', report, async () => {
       if (!this.initialized || !claimFileCheck(this.db)) return;
@@ -562,6 +526,16 @@ export class Vault {
   }
 
   /**
+   * Memories that already say most of what a draft says, the best first. A
+   * project that doesn't exist yet has none.
+   */
+  findSimilarMemories({ project, title = '', subject = '', summary = '' }: MemoryDraft, limit?: number): SimilarMemory[] {
+    this.ensureInitialized();
+    const known = project ? findProjectRow(this.db, project) : undefined;
+    return known === null ? [] : findCopies(this.db, { title, subject, summary }, { project: known?.name }, limit);
+  }
+
+  /**
    * Search/filter memory items.
    */
   findMemory(query: FindMemoryQuery): ListedMemory[] {
@@ -570,8 +544,8 @@ export class Vault {
   }
 
   /**
-   * Smart recall with ranking — returns a memory pack.
-   * Now async to support AI re-ranking and context summary.
+   * The memories that answer a question, or without one, what matters most in
+   * a project.
    */
   async recallContext(query: RecallQuery): Promise<MemoryPack> {
     this.ensureInitialized();
@@ -584,11 +558,6 @@ export class Vault {
   checkRecall(options?: RecallCheckOptions): RecallCheck {
     this.ensureInitialized();
     return checkRecall(this.db, options);
-  }
-
-  async buildProjectContextPack(input: ProjectContextPackInput): Promise<ProjectContextPack> {
-    this.ensureInitialized();
-    return buildProjectContextPack(this, input);
   }
 
   /**
@@ -1447,7 +1416,7 @@ export class Vault {
     return getProjectContents(this.db, name);
   }
 
-  /** Remove a project without memories, tasks and dedicated loops. */
+  /** Remove a project without memories and dedicated loops. */
   removeEmptyProject(name: string, actor: ActorContext): void {
     this.ensureInitialized();
     removeEmptyProject(this.db, this.vaultRoot, this.logsPath, name, actor);
@@ -1500,165 +1469,22 @@ export class Vault {
   }
 
   // =========================================================================
-  // Tasks
-  // =========================================================================
-
-  /**
-   * Create a new task in the queue.
-   */
-  createTask(input: CreateTaskInput): VaultTask {
-    this.ensureInitialized();
-    return createTaskService(this.db, this.logsPath, input);
-  }
-
-  /**
-   * Search/filter tasks.
-   */
-  findTasks(query: FindTaskQuery): VaultTask[] {
-    this.ensureInitialized();
-    return findTasksService(this.db, this.inKnownProject(query));
-  }
-
-  /**
-   * Get a single task by UID.
-   */
-  getTask(taskUid: string): VaultTask | null {
-    this.ensureInitialized();
-    return getTaskService(this.db, taskUid);
-  }
-
-  /**
-   * Atomically claim the next pending task for execution.
-   */
-  claimNextTask(taskType?: TaskType): VaultTask | null {
-    this.ensureInitialized();
-    return claimNextTaskService(this.db, taskType);
-  }
-
-  /**
-   * Mark a task as completed with its result.
-   */
-  completeTask(taskUid: string, resultText: string, resultMetadata?: Record<string, unknown>): VaultTask | null {
-    this.ensureInitialized();
-    return completeTaskService(this.db, this.vaultRoot, this.logsPath, taskUid, resultText, resultMetadata);
-  }
-
-  /**
-   * Mark a task as failed.
-   */
-  failTask(taskUid: string, errorMessage: string): VaultTask | null {
-    this.ensureInitialized();
-    return failTaskService(this.db, this.logsPath, taskUid, errorMessage);
-  }
-
-  /**
-   * Cancel a pending or running task.
-   */
-  cancelTask(taskUid: string): VaultTask | null {
-    this.ensureInitialized();
-    return cancelTaskService(this.db, this.logsPath, taskUid);
-  }
-
-  /**
-   * Reset a failed/running task back to pending for retry.
-   */
-  retryTask(taskUid: string): VaultTask | null {
-    this.ensureInitialized();
-    return retryTaskService(this.db, taskUid);
-  }
-
-  /**
-   * Apply the structured suggestions from a completed enrich/organize duty
-   * task back to its source memory (validated, additive, never destructive).
-   */
-  applyDutyTaskResult(taskUid: string): DutyApplyResult {
-    this.ensureInitialized();
-    return applyDutyTaskResultService(this.db, this.logsPath, taskUid);
-  }
-
-  /**
-   * Recover tasks orphaned in 'running' status by an interrupted executor.
-   * Requeues recently abandoned tasks with retries left; fails the rest.
-   */
-  recoverStaleRunningTasks(options?: { staleAfterMs?: number; retryWindowMs?: number }): StaleTaskRecoveryResult {
-    this.ensureInitialized();
-    return recoverStaleRunningTasksService(this.db, this.logsPath, options);
-  }
-
-  /**
-   * Get task queue statistics.
-   */
-  getTaskQueueStats(): TaskQueueStats {
-    this.ensureInitialized();
-    return getTaskQueueStatsService(this.db);
-  }
-
-  // =========================================================================
   // Agent Duties
   // =========================================================================
 
-  async schedulePostSaveDuties(itemUid: string): Promise<AgentDutyScheduleResult | null> {
-    this.ensureInitialized();
-    const item = getMemoryItemSnapshot(this.db, itemUid);
-    if (!item) {
-      return null;
-    }
-
-    return schedulePostSaveDutiesService(this.db, this.logsPath, item, {
-      vaultRoot: this.vaultRoot,
-    });
-  }
-
   /**
-   * Run the project_review duty for a single project: inspects items and
-   * proposes description / merge candidates via createProjectProposal.
-   * Settings-gated and per-project cooldown — pass `force: true` to bypass.
+   * Look for projects that are probably the same as this one, and suggest
+   * merging them. Off by default, and with a pause between two reviews of a
+   * project. `force: true` skips both.
    */
-  async executeProjectReview(
-    projectName: string,
-    options?: ProjectReviewOptions,
-  ): Promise<ProjectReviewResult> {
+  executeProjectReview(projectName: string, options?: ProjectReviewOptions): ProjectReviewResult {
     this.ensureInitialized();
-    return executeProjectReviewService(
-      this.db,
-      this.vaultRoot,
-      this.logsPath,
-      projectName,
-      options,
-    );
-  }
-
-  async executeDuplicateDetection(itemUid: string): Promise<DuplicateDetectionResult> {
-    this.ensureInitialized();
-    return executeDuplicateDetectionService(this.db, this.logsPath, itemUid);
+    return executeProjectReviewService(this.db, this.logsPath, projectName, options);
   }
 
   mergeMemoryItems(keepUid: string, mergeUid: string): MergeMemoryItemsResult | null {
     this.ensureInitialized();
     return mergeMemoryItemsService(this.db, this.logsPath, keepUid, mergeUid);
-  }
-
-  /** Take, or keep, the role of the one process that runs background tasks. */
-  claimTaskRunner(holder: string, nowMs?: number): TaskRunnerClaim {
-    this.ensureInitialized();
-    return claimTaskRunner(this.db, holder, nowMs);
-  }
-
-  releaseTaskRunner(holder: string): void {
-    this.ensureInitialized();
-    releaseTaskRunner(holder);
-  }
-
-  /** Whether the caller should run the hourly memory clean-up now. */
-  claimMemoryCleanUp(): boolean {
-    this.ensureInitialized();
-    return claimMemoryCleanUp(this.db);
-  }
-
-  /** Whether background work must not send this project's content to an AI provider. */
-  isProjectHeldBack(project: string): boolean {
-    this.ensureInitialized();
-    return isProjectHeldBack(this.db, project);
   }
 
   /** Without options, follows the lifecycle settings, including its on/off switch. */
@@ -1722,56 +1548,6 @@ export class Vault {
     return briefing;
   }
 
-  requestClusterSummary(input: ClusterSummaryInput): VaultTask | null {
-    this.ensureInitialized();
-    return requestClusterSummaryService(this.db, this.logsPath, this.inKnownProject(input));
-  }
-
-  // =========================================================================
-  // Model Routing
-  // =========================================================================
-
-  /**
-   * Get the effective model routing table (defaults merged with user overrides).
-   */
-  getModelRoutingTable(provider: AiProviderId = 'openrouter'): ModelRoutingTable {
-    this.ensureInitialized();
-    const userOverrides = this.getSetting(getRoutingTableKey(provider)) as Partial<ModelRoutingTable> | undefined;
-    return mergeRoutingTable(DEFAULT_MODEL_ROUTING, userOverrides || null);
-  }
-
-  /**
-   * Save user overrides for a provider's model routing table.
-   */
-  setModelRoutingTable(overrides: Partial<ModelRoutingTable>, provider: AiProviderId = 'openrouter'): void {
-    this.ensureInitialized();
-    this.setSetting(getRoutingTableKey(provider), overrides);
-  }
-
-  /**
-   * Resolve which model would be used for a given task type on a provider.
-   */
-  resolveModelForTask(taskType: TaskType, provider?: AiProviderId): ModelRouteConfig {
-    this.ensureInitialized();
-    return resolveModelRoute(this.getModelRoutingTable(provider ?? this.getPrimaryProviderId()), taskType);
-  }
-
-  /**
-   * The configured primary AI provider (legacy 'ai_provider' honored).
-   */
-  getPrimaryProviderId(): AiProviderId {
-    this.ensureInitialized();
-    return getPrimaryProviderId(this.db);
-  }
-
-  /**
-   * The configured fallback AI provider, or null when none is set.
-   */
-  getFallbackProviderId(): AiProviderId | null {
-    this.ensureInitialized();
-    return getFallbackProviderId(this.db);
-  }
-
   // =========================================================================
   // Info
   // =========================================================================
@@ -1782,26 +1558,6 @@ export class Vault {
 
   isInitialized(): boolean {
     return this.initialized;
-  }
-
-  // =========================================================================
-  // Enrichment
-  // =========================================================================
-
-  /**
-   * Inject an enrichment client for AI-powered enrichment.
-   * Call after initialize(). Pass null to disable. It is not used while
-   * `enrichment_enabled` is off, whichever process turned it off.
-   */
-  setEnrichmentClient(client: EnrichmentClient | null): void {
-    setGlobalEnrichmentClient(client, () => this.initialized && this.getSetting('enrichment_enabled') !== false);
-  }
-
-  /**
-   * Check if AI enrichment is currently available.
-   */
-  isEnrichmentAvailable(): boolean {
-    return checkEnrichmentAvailable();
   }
 
   // =========================================================================

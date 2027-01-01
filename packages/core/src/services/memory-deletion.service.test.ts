@@ -205,7 +205,6 @@ describe('removing a project that is empty', () => {
 
   it.each<[string, RegExp, () => void]>([
     ['a memory, even a discarded one', /1 memory/, () => { archived('Old plan'); }],
-    ['a task', /1 task/, () => { vault.createTask({ createdBy: 'test', taskType: 'coding', title: 'Build', prompt: 'x', project: 'Shop' }); }],
     ['a dedicated loop', /1 dedicated loop/, () => {
       vault.createOpenLoop({
         projectUid: vault.getProject('Shop')!.projectUid!, title: 'Check', commitment: 'x', deferredReason: 'x',
@@ -220,6 +219,16 @@ describe('removing a project that is empty', () => {
     expect(vault.getProjectContents('shop')).toEqual([expect.stringMatching(reason)]);
     expect(() => vault.removeEmptyProject('Shop', user)).toThrow(reason);
     expect(projects()).toContain('Shop');
+  });
+
+  it('is not stopped by a task that an older Vault process left behind', () => {
+    getRawDatabase()!.prepare(`
+      INSERT INTO tasks (task_uid, title, task_type, project, prompt, created_at, updated_at)
+      VALUES ('vt_old', 'Build', 'coding', 'Shop', 'x', '2026-08-01', '2026-08-01')
+    `).run();
+    expect(vault.getProjectContents('Shop')).toEqual([]);
+    vault.removeEmptyProject('Shop', user);
+    expect(projects()).not.toContain('Shop');
   });
 
   it('is refused for an agent', () => {

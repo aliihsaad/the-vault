@@ -15,9 +15,6 @@ import type {
   ProposalType,
   ProposalStatus,
   ActionType,
-  TaskType,
-  TaskStatus,
-  TaskPriority,
   OutcomeValue,
   ProjectType,
   ProjectLifecycleState,
@@ -87,6 +84,16 @@ export interface MemoryReference {
   createdAt: string;
 }
 
+/** A memory that someone is still writing. */
+export type MemoryDraft = Partial<Pick<MemoryItem, 'project' | 'title' | 'subject' | 'summary'>>;
+
+/** A memory that says much of what a text says. */
+export interface SimilarMemory {
+  item: MemoryItem;
+  /** How much of the text it has, from 0 to 1. Rare words count more. */
+  similarity: number;
+}
+
 /** A memory in a list. */
 export interface ListedMemory extends MemoryItem {
   /** The memory that counts now in the place of this one. */
@@ -143,7 +150,7 @@ export interface SaveMemoryResult {
   notApplied: Array<
     'tags' | 'keywords' | 'relatedFiles' | 'relatedItemIds' | 'priority' | 'routineType' | 'status' | 'supersedes'
   >;
-  /** For a decision: older ones about the same thing that still count. It may replace them. */
+  /** Older memories that say nearly the same, and for a decision, older ones about the same thing. It may replace them. */
   mayReplace: MemoryReference[];
   /** The memory is saved, but its Markdown file couldn't be written yet. Vault tries again at its next start. */
   filePending: boolean;
@@ -230,6 +237,16 @@ export interface UnclearQuestion {
 // ---------------------------------------------------------------------------
 // Memory Pack (recall result)
 // ---------------------------------------------------------------------------
+/** A project's gate that is on. It asks agents to finish the open dedicated loops before other work. */
+export interface ActiveGate {
+  project: string;
+  /** The most urgent few, the most urgent first. */
+  loops: Array<{ loopUid: string; title: string }>;
+  /** Every one that is open and not snoozed. */
+  openLoops: number;
+  snoozedLoops: number;
+}
+
 export interface MemoryPack {
   summaries: MemoryItem[];
   decisions: MemoryItem[];
@@ -245,9 +262,6 @@ export interface MemoryPack {
   /** How many memories have any of the words. Without a question, how many there are. */
   totalCandidates: number;
   topScore: number;
-  contextSummary?: string;
-  /** Set when AI is on but couldn't help with this recall: what it didn't do. */
-  aiNote?: string;
   /**
    * Clear matches from OTHER projects when recall is project-scoped.
    * Kept apart from topMatches so project results are never diluted.
@@ -264,6 +278,8 @@ export interface MemoryPack {
   openLoopTotal: number;
   /** Loops in scope that are snoozed, so not in `openLoops`. */
   snoozedLoops: number;
+  /** Only while the gate of the project is on. */
+  activeGate?: ActiveGate;
   /** Set when the requested project doesn't exist, with the closest names that do. */
   unknownProject?: { name: string; closest: string[] };
 }
@@ -689,36 +705,6 @@ export interface WorkspaceValidationResult {
   message: string;
 }
 
-// ---------------------------------------------------------------------------
-// Project Context Pack
-// ---------------------------------------------------------------------------
-export type ProjectContextPackSectionKind = 'description' | 'recall' | 'latest' | 'activity';
-
-export interface ProjectContextPackSection {
-  kind: ProjectContextPackSectionKind;
-  title: string;
-  content: string;
-}
-
-export interface ProjectContextPackInput {
-  project: string;
-  title?: string;
-  prompt?: string;
-  maxRecall?: number;
-  maxLatest?: number;
-  maxLogs?: number;
-  /** Leave out recalled memories of these projects. */
-  excludeProject?: (project: string) => boolean;
-}
-
-export interface ProjectContextPack {
-  project: string;
-  queryText: string;
-  markdown: string;
-  sections: ProjectContextPackSection[];
-  generatedAt: string;
-}
-
 /**
  * Open-loops panel surfacing — derived bucket from the deterministic
  * scoring formula in retrieve.service.ts (priority + days_open*2 +
@@ -794,7 +780,6 @@ export interface DedicatedOpenLoop {
   blockingScope: LoopBlockingScope;
   dedupeKey: string;
   sourceMemoryUid: string | null;
-  sourceTaskUid: string | null;
   sourceSessionUid: string | null;
   sourceHandoffUid: string | null;
   externalReference: string | null;
@@ -827,7 +812,6 @@ export interface CreateOpenLoopInput {
   blockingScope?: LoopBlockingScope;
   dedupeKey: string;
   sourceMemoryUid?: string;
-  sourceTaskUid?: string;
   sourceSessionUid?: string;
   sourceHandoffUid?: string;
   externalReference?: string;
@@ -1092,7 +1076,7 @@ export interface OpenLoopShadowTelemetry {
   dedicatedCount: number;
   divergence: number;
   brainInvariantSatisfied: boolean;
-  /** True when new tasks in this project are refused while dedicated loops are open. */
+  /** True when the project's gate is on, so that agents are asked to finish dedicated loops first. */
   gateEnforced: boolean;
 }
 
@@ -1155,7 +1139,6 @@ export interface ProjectProposal {
   rationale: string | null;
   confidence: number | null;
   status: ProposalStatus;
-  sourceTaskUid: string | null;
   evidenceItemUids: string[];
   createdBy: string;
   decidedBy: string | null;
@@ -1170,7 +1153,6 @@ export interface CreateProjectProposalInput {
   payload: ProjectProposalPayload;
   rationale?: string;
   confidence?: number;
-  sourceTaskUid?: string;
   evidenceItemUids?: string[];
   /** Who suggests it: `user`, `system`, or the name of the agent's client. */
   createdBy: string;
@@ -1241,14 +1223,11 @@ export interface ProjectMergePlan {
   memories: number;
   dedicatedLoops: number;
   openDedicatedLoops: number;
-  tasks: number;
   relationships: number;
   /** The source's gate is on and the target's is off. */
   losesGate: boolean;
-  /** The target's gate is on, and an open loop that moves there will block it. */
+  /** The target's gate is on, so agents will be asked to finish the open loops that move there. */
   blocksTarget: boolean;
-  /** The source is held back from background tasks, so the target will be too. */
-  becomesHeldBack: boolean;
   /** Source folders the target takes over, and those it doesn't because it has its own. */
   folders: { moved: string[]; dropped: string[] };
   /** Changes when anything above does. Pass it on as `expected`. */
@@ -1273,7 +1252,6 @@ export interface MergeProjectResult extends ProjectMergePlan {
   filesWaiting: string[];
   rewrittenRelationshipIds: number[];
   removedRelationshipIds: number[];
-  rewrittenTaskUids: string[];
   rewrittenProposalUids: string[];
   /** Waiting suggestions about the project that is gone. */
   withdrawnProposalUids: string[];
@@ -1288,8 +1266,7 @@ export type ProjectReviewSkipReason =
   | 'disabled'
   | 'cooldown'
   | 'project_not_found'
-  | 'below_item_threshold'
-  | 'held_back';
+  | 'below_item_threshold';
 
 export interface ProjectReviewOptions {
   /** Bypass the cooldown and threshold gates. */
@@ -1346,139 +1323,6 @@ export interface ActivityLogEntry {
   metadata?: Record<string, unknown>;
 }
 
-// ---------------------------------------------------------------------------
-// Vault Task
-// ---------------------------------------------------------------------------
-export interface TaskProviderAttemptError {
-  provider: 'openrouter' | 'llm-hub';
-  models: string[];
-  error: string;
-  timestamp: string;
-}
-
-export interface TaskResultMetadata extends Record<string, unknown> {
-  primaryProviderError?: TaskProviderAttemptError;
-  /**
-   * Unsuccessful provider attempts that preceded the provider which
-   * ultimately completed the task.
-   */
-  providerAttempts?: TaskProviderAttemptError[];
-}
-
-export interface VaultTask {
-  id: number;
-  taskUid: string;
-  title: string;
-  taskType: TaskType;
-  status: TaskStatus;
-  priority: TaskPriority;
-  project: string | null;
-  prompt: string;
-  context: Record<string, unknown>;
-  routedModel: string | null;
-  resultText: string | null;
-  resultMetadata: TaskResultMetadata | null;
-  errorMessage: string | null;
-  retryCount: number;
-  maxRetries: number;
-  parentTaskUid: string | null;
-  sourceMemoryUid: string | null;
-  targetMemoryUid: string | null;
-  workIntent?: WorkIntent;
-  relatedLoopUid?: string | null;
-  createdBy: string;
-  createdAt: string;
-  startedAt: string | null;
-  completedAt: string | null;
-  updatedAt: string;
-}
-
-/** Ask for a summary of several memories, as a task. */
-export interface ClusterSummaryInput {
-  itemUids: string[];
-  queryContext?: string;
-  project?: string;
-  createdBy: string;
-}
-
-// ---------------------------------------------------------------------------
-// Create Task Input
-// ---------------------------------------------------------------------------
-export interface CreateTaskInput {
-  title: string;
-  taskType: TaskType;
-  prompt: string;
-  priority?: TaskPriority;
-  /** Canonical project scope. Required: task admission is governed per project. */
-  project: string;
-  context?: Record<string, unknown>;
-  maxRetries?: number;
-  parentTaskUid?: string;
-  sourceMemoryUid?: string;
-  targetMemoryUid?: string;
-  workIntent?: WorkIntent;
-  relatedLoopUid?: string;
-  actor?: ActorContext;
-  authorizationRequestUid?: string;
-  /** Durable task-creation idempotency key; exact replays return the original row. */
-  idempotencyKey?: string;
-  /** Who asks for it: `user`, `system`, or the name of the agent's client. */
-  createdBy: string;
-}
-
-// ---------------------------------------------------------------------------
-// Find Task Query
-// ---------------------------------------------------------------------------
-export interface FindTaskQuery {
-  status?: TaskStatus;
-  taskType?: TaskType;
-  priority?: TaskPriority;
-  project?: string;
-  createdBy?: string;
-  limit?: number;
-  offset?: number;
-}
-
-// ---------------------------------------------------------------------------
-// Task Queue Stats
-// ---------------------------------------------------------------------------
-export interface TaskQueueStats {
-  pending: number;
-  running: number;
-  completed: number;
-  failed: number;
-  cancelled: number;
-  byType: Record<string, number>;
-}
-
-// ---------------------------------------------------------------------------
-// Agent Duties
-// ---------------------------------------------------------------------------
-export interface DuplicateMatch {
-  itemUid: string;
-  title: string;
-  similarity: number;
-  suggestedAction: 'merge' | 'link';
-}
-
-export interface DuplicateDetectionResult {
-  sourceItemUid: string;
-  matches: DuplicateMatch[];
-  linkedItemUids: string[];
-}
-
-export interface AgentDutyScheduleTask {
-  taskUid: string;
-  taskType: TaskType;
-  reason: 'quality_check' | 'metadata_organize' | 'duplicate_review';
-}
-
-export interface AgentDutyScheduleResult {
-  sourceItemUid: string;
-  createdTasks: AgentDutyScheduleTask[];
-  duplicateDetection: DuplicateDetectionResult;
-}
-
 export interface MergeMemoryItemsResult {
   keptItem: MemoryItem;
   archivedItem: MemoryItem | null;
@@ -1521,6 +1365,8 @@ export type BriefingSection =
 
 export interface ProjectBriefing {
   project: string;
+  /** Only while its gate is on. */
+  activeGate?: ActiveGate;
   /** Promoted or canonical memories of any type. A brain's other memories follow them. */
   keyKnowledge: MemoryItem[];
   promotedDecisions: MemoryItem[];
@@ -1536,37 +1382,9 @@ export interface ProjectBriefing {
 }
 
 // ---------------------------------------------------------------------------
-// Model Route Configuration
-// ---------------------------------------------------------------------------
-export interface ModelRouteConfig {
-  taskType: TaskType;
-  modelId: string;
-  fallbackModelId?: string;
-  maxTokens?: number;
-  temperature?: number;
-  timeoutMs?: number;
-}
-
-export interface ModelRoutingTable {
-  routes: ModelRouteConfig[];
-  defaultModelId: string;
-}
-
-// ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
 export interface VaultSettings {
   vault_root: string;
-  openrouter_api_key: string;
-  enrichment_model: string;
-  enrichment_enabled: boolean;
-  recall_max_results: number;
-  recall_compact_limit?: number;
-  recall_top_match_limit?: number;
-  recall_detail_expansion_limit?: number;
-  recall_related_limit?: number;
-  recall_proactive_limit?: number;
-  auto_log: boolean;
-  model_routing_table?: Partial<ModelRoutingTable> | null;
   [key: string]: unknown;
 }

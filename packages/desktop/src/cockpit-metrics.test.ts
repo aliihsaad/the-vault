@@ -74,6 +74,13 @@ describe('cockpit metrics', () => {
     expect(extractResultCount(log({ metadata: {}, message: 'Recalled 4 items from 19 candidates' }))).toBe(4);
   });
 
+  it('counts what a recall left out, and nothing when it returned everything', () => {
+    expect(estimateTokensSaved(20, 4)).toBe(16 * 120);
+    expect(estimateTokensSaved(20, 10)).toBe(10 * 120);
+    expect(estimateTokensSaved(5, 5)).toBe(0);
+    expect(estimateTokensSaved(0, 3)).toBe(0);
+  });
+
   it('builds honest seven-day recall trend rows with estimated savings', () => {
     const trend = buildRecallTrend(
       [
@@ -82,14 +89,13 @@ describe('cockpit metrics', () => {
         log({ actionType: 'save', timestamp: '2026-05-18T11:00:00.000Z' }),
       ],
       2,
-      { topMatchLimit: 4, detailExpansionLimit: 2 },
       new Date('2026-05-18T12:00:00.000Z'),
     );
 
     expect(trend).toHaveLength(2);
     expect(trend[0]).toMatchObject({ isoDate: '2026-05-17', recallCount: 1, candidates: 10, returned: 2 });
     expect(trend[1]).toMatchObject({ isoDate: '2026-05-18', recallCount: 1, candidates: 20, returned: 4 });
-    expect(trend[1].tokensSaved).toBe(estimateTokensSaved(20, 4, { topMatchLimit: 4, detailExpansionLimit: 2 }));
+    expect(trend[1].tokensSaved).toBe(estimateTokensSaved(20, 4));
   });
 
   it('summarizes recall efficiency for the CTA band', () => {
@@ -99,7 +105,6 @@ describe('cockpit metrics', () => {
         log({ timestamp: '2026-05-18T10:00:00.000Z', metadata: { totalCandidates: 20, resultCount: 4, topScore: 89 } }),
         log({ actionType: 'save', timestamp: '2026-05-18T11:00:00.000Z', metadata: { totalCandidates: 100, resultCount: 100, topScore: 100 } }),
       ],
-      { topMatchLimit: 4, detailExpansionLimit: 2 },
       new Date('2026-05-18T12:00:00.000Z'),
     );
 
@@ -112,10 +117,7 @@ describe('cockpit metrics', () => {
       averageTopScore: 75,
       latestTimestamp: '2026-05-18T10:00:00.000Z',
     });
-    expect(summary.tokensSaved14d).toBe(
-      estimateTokensSaved(10, 2, { topMatchLimit: 4, detailExpansionLimit: 2 })
-      + estimateTokensSaved(20, 4, { topMatchLimit: 4, detailExpansionLimit: 2 }),
-    );
+    expect(summary.tokensSaved14d).toBe(estimateTokensSaved(10, 2) + estimateTokensSaved(20, 4));
   });
 
   it('summarizes filtered memory workspaces for Handoffs and Decisions CTAs', () => {

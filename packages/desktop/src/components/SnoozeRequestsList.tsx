@@ -53,7 +53,7 @@ function SnoozeRequestCard({ request, onDecided }: { request: PendingSnoozeReque
         {request.snoozedUntil ? <p>Until <strong>{format(new Date(request.snoozedUntil), 'd MMM yyyy, HH:mm')}</strong></p> : null}
         {request.dependencyTrigger ? <p>Until this happens: <strong>{request.dependencyTrigger}</strong></p> : null}
         <p className="agent-review-card-rationale">
-          While it is snoozed, it is left out of the open loops and blocks no new tasks.
+          While it is snoozed, it is left out of the open loops, and no gate asks for it.
         </p>
       </div>
       <p className="agent-review-card-rationale">{request.reason}</p>

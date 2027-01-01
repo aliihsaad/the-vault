@@ -10,8 +10,6 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getRawDatabase } from '../database/connection.js';
 import { Vault } from '../vault.js';
-import { setEnrichmentClient } from './enrichment.service.js';
-import type { CompletionParams, EnrichmentClient } from './openrouter-client.js';
 import type { MemoryPack, RecallMatch, RecallQuery, SaveMemoryInput } from '../types/index.js';
 
 let root: string;
@@ -32,7 +30,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  setEnrichmentClient(null);
   await new Promise((resolve) => setTimeout(resolve, 20));
   vault.reset();
   rmSync(root, { recursive: true, force: true });
@@ -233,63 +230,5 @@ describe('other projects', () => {
   it('show nothing that fits only a little', async () => {
     save('Zebra enclosure', { project: 'Blog' });
     expect((await ask('zebra printer driver for receipts')).crossProject).toEqual([]);
-  });
-});
-
-describe('AI ranking', () => {
-  /** Answers the question about the order. Returns what it was asked. */
-  function useModel(reply: string): CompletionParams[] {
-    const asked: CompletionParams[] = [];
-    setEnrichmentClient({
-      isAvailable: () => true,
-      complete: async (params) => {
-        const isOrder = params.systemPrompt.startsWith('Rate');
-        if (isOrder) asked.push(params);
-        return { text: isOrder ? reply : 'NONE', model: 'mock', finishReason: 'stop', usage: { promptTokens: 0, completionTokens: 0 } };
-      },
-    } as EnrichmentClient);
-    return asked;
-  }
-
-  it('picks from the best 30, and the rest keeps its order', async () => {
-    for (let index = 0; index < 40; index += 1) save(`Zebra ${index}`);
-    const own = titlesOf((await ask({ queryText: 'zebra', limit: 50 })).topMatches);
-    const asked = useModel('[{"idx": 29, "score": 90}, {"idx": 20, "score": 80}]');
-
-    const pack = await ask({ queryText: 'zebra', limit: 5 });
-
-    expect(asked[0]!.userPrompt.match(/"idx"/g)).toHaveLength(30);
-    // After these five come the memories they link to.
-    expect(titlesOf(pack.topMatches).slice(0, 5)).toEqual([own[29], own[20], ...own.slice(0, 3)]);
-  });
-
-  it('can not change how well something fits', async () => {
-    for (const title of ['Photo sizes', 'Photo colours']) save(title);
-    const query = 'how do we handle refunds for broken photos';
-    const { match, matchNote, topMatches } = await ask(query);
-    useModel('[{"idx": 2, "score": 100}]');
-
-    const pack = await ask(query);
-
-    expect(pack).toMatchObject({ match, matchNote });
-    expect(titlesOf(pack.topMatches)[0]).toBe(titlesOf(topMatches)[2]);
-    expect(pack.topMatches[0]!.score).toBe(topMatches[2]!.score);
-    expect(topMatches.map(({ item }) => useOf(item.itemUid))).toEqual([0, 0, 0]);
-  });
-
-  it('leaves a memory first that was named by its ID', async () => {
-    const named = save('Anything');
-    for (const title of ['Photo sizes', 'Photo colours']) save(title);
-    useModel('[{"idx": 2, "score": 100}]');
-    expect(await first(`photos and ${named}`)).toBe('Anything');
-  });
-
-  it('may say that nothing helps', async () => {
-    for (const title of ['Photo sizes', 'Photo colours']) save(title);
-    const own = titlesOf((await ask('photos')).topMatches);
-    useModel('[]');
-    const pack = await ask('photos');
-    expect(titlesOf(pack.topMatches)).toEqual(own);
-    expect(pack.aiNote).toBeUndefined();
   });
 });

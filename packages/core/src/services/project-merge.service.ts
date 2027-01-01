@@ -6,8 +6,7 @@
 // ============================================================================
 
 import { createHash } from 'node:crypto';
-import { and, eq, inArray, ne, sql } from 'drizzle-orm';
-import { getHeldBackProjects, isProjectHeldBack, setSetting } from '../config/settings.js';
+import { and, eq, ne } from 'drizzle-orm';
 import { getRawDatabase } from '../database/connection.js';
 import {
   gateEvents,
@@ -17,7 +16,6 @@ import {
   projectProposals,
   projectRelationships,
   projects,
-  tasks,
 } from '../database/schema.js';
 import { answerOrigin, requireUser } from './actor.service.js';
 import { backupBeforeMerge } from './backup.service.js';
@@ -85,7 +83,6 @@ export function mergeProject(
     ...moved,
     movedItemUids: merge.itemUids,
     movedLoopUids: merge.loops.map(({ loopUid }) => loopUid),
-    rewrittenTaskUids: merge.taskUids,
     filesRelocated: files.moved,
     filesMissing: files.missing,
     filesWaiting: files.waiting,
@@ -110,7 +107,6 @@ interface Merge {
   target: ProjectRow;
   itemUids: string[];
   loops: Array<Pick<typeof openLoops.$inferSelect, 'loopUid' | 'title' | 'state' | 'dedupeKey' | 'version'>>;
-  taskUids: string[];
   plan: ProjectMergePlan;
 }
 
@@ -126,8 +122,6 @@ function readMerge(db: DB, sourceProject: string, targetProject: string): Merge 
   const loops = listLoops(db, source);
   const openLoopsOfSource = loops.filter(({ state }) => state !== 'resolved');
   refuseDuplicateLoops(openLoopsOfSource, listLoops(db, target));
-  const taskUids = db.select({ uid: tasks.taskUid }).from(tasks)
-    .where(eq(tasks.project, source.name)).all().map(({ uid }) => uid);
   const relationships = db.select({ id: projectRelationships.id }).from(projectRelationships)
     .where(touchesProject(source.name)).all();
 
@@ -139,19 +133,17 @@ function readMerge(db: DB, sourceProject: string, targetProject: string): Merge 
     memories: itemUids.length,
     dedicatedLoops: loops.length,
     openDedicatedLoops: openLoopsOfSource.length,
-    tasks: taskUids.length,
     relationships: relationships.length,
     losesGate: Boolean(sourceHasGate && !targetHasGate),
     blocksTarget: Boolean(targetHasGate && openLoopsOfSource.some(({ state }) => state !== 'snoozed')),
-    becomesHeldBack: isProjectHeldBack(db, source.name) && !isProjectHeldBack(db, target.name),
     folders: compareFolders(foldersOf(db, source), foldersOf(db, target)),
   };
   const versions = [source, target].map(({ projectUid, version }) => [projectUid, version]);
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify([shown, versions, itemUids, loops, taskUids, relationships]))
+    .update(JSON.stringify([shown, versions, itemUids, loops, relationships]))
     .digest('hex');
 
-  return { source, target, itemUids, loops, taskUids, plan: { ...shown, fingerprint } };
+  return { source, target, itemUids, loops, plan: { ...shown, fingerprint } };
 }
 
 function refuse(message: string): never {
@@ -180,15 +172,6 @@ function refuseOpenWork(db: DB, source: ProjectRow): void {
   if (memories > 0) {
     refuse(`${count(memories, 'memory', 'memories')} in "${source.name}" ${memories === 1 ? 'has' : 'have'} open next steps, `
       + "and a brain can't hold open work. Close them first.");
-  }
-  const waiting = db.select({ id: tasks.id }).from(tasks).where(and(
-    eq(tasks.project, source.name),
-    inArray(tasks.status, ['pending', 'running']),
-    sql`COALESCE(json_extract(${tasks.contextJson}, '$."$vaultLifecycle".workIntent'), 'normal_work') <> 'memory_maintenance'`,
-  )).all().length;
-  if (waiting > 0) {
-    refuse(`${count(waiting, 'task', 'tasks')} in "${source.name}" ${waiting === 1 ? 'is' : 'are'} still waiting or running, `
-      + "and a brain can't hold open work. Finish or cancel first.");
   }
 }
 
@@ -275,18 +258,13 @@ type MovedRecords = Pick<
   'rewrittenRelationshipIds' | 'removedRelationshipIds' | 'rewrittenProposalUids' | 'withdrawnProposalUids'
 >;
 
-/** Memories and tasks keep their dates: a loop is as old as it was before. */
+/** Memories keep their dates: a loop is as old as it was before. */
 function moveRecords(db: DB, merge: Merge): MovedRecords {
-  const { source, target, plan } = merge;
-  if (plan.becomesHeldBack) {
-    // The old name stays listed, because a later project can have it again.
-    setSetting(db, 'background_tasks_held_projects', [...getHeldBackProjects(db), target.name]);
-  }
+  const { source, target } = merge;
   const proposals = moveProposals(db, merge);
   const relationships = moveRelationships(db, merge);
 
   db.update(memoryItems).set({ project: target.name }).where(eq(memoryItems.project, source.name)).run();
-  db.update(tasks).set({ project: target.name }).where(eq(tasks.project, source.name)).run();
   if (source.projectUid) {
     for (const table of [openLoops, projectEvents, gateEvents]) {
       db.update(table).set({ projectUid: target.projectUid! }).where(eq(table.projectUid, source.projectUid)).run();
@@ -356,8 +334,7 @@ function recordMerge(
     actionType: 'update',
     status: 'success',
     aiUsed: false,
-    message: `Merged project "${source.name}" into "${target.name}"`
-      + (plan.becomesHeldBack ? ', which is now held back from background tasks too' : ''),
+    message: `Merged project "${source.name}" into "${target.name}"`,
     metadata: { mergeKind: 'project_merge', ...counts, ...answerOrigin(actor), removedProject: source, backupPath },
   });
 }

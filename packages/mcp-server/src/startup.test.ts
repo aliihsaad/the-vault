@@ -30,11 +30,11 @@ describe('MCP server startup', () => {
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
-  async function connect(env: Record<string, string> = {}): Promise<void> {
+  async function connect(): Promise<void> {
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: ['--import', tsxLoader, serverEntry],
-      env: { ...process.env as Record<string, string>, HOME: home, USERPROFILE: home, ...env },
+      env: { ...process.env as Record<string, string>, HOME: home, USERPROFILE: home },
       stderr: 'pipe',
     });
     transport.stderr!.on('data', (chunk) => { stderr += String(chunk); });
@@ -77,42 +77,6 @@ describe('MCP server startup', () => {
     expect(stderr).toMatch(/vault opened in \d+ ms/);
     expect(stderr).toContain('automatic backups are on');
     expect(stderr).toContain('client closed the connection');
-  }, 30_000);
-
-  it('runs background tasks once the vault is in use and still exits when the client disconnects', async () => {
-    await connect({ VAULT_TASK_EXECUTOR_POLL_MS: '20' });
-    await client.callTool({ name: 'vault_list_projects', arguments: {} });
-    await vi.waitFor(async () => {
-      const result = await client.callTool({ name: 'vault_get_task_executor_status', arguments: {} });
-      expect(JSON.parse((result.content as Array<{ text: string }>)[0].text).running).toBe(true);
-    }, 5_000);
-    await client.close();
-
-    await vi.waitFor(() => expect(stderr).toContain('exiting with code 0'), 5_000);
-  }, 30_000);
-
-  it('turns background tasks off and on for good through its tools', async () => {
-    const call = async (name: string) => {
-      const result = await client.callTool({ name, arguments: {} });
-      return JSON.parse((result.content as Array<{ text: string }>)[0].text);
-    };
-    await connect({ VAULT_TASK_EXECUTOR_POLL_MS: '20' });
-    expect((await call('vault_stop_task_executor')).running).toBe(false);
-    await client.close();
-
-    await connect({ VAULT_TASK_EXECUTOR_POLL_MS: '20' });
-    await call('vault_list_projects');
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(await call('vault_get_task_executor_status')).toMatchObject({ running: false, idleReason: expect.any(String) }); // Polling, but off.
-    expect((await call('vault_start_task_executor')).running).toBe(true);
-  }, 30_000);
-
-  it('does not run background tasks when told not to', async () => {
-    await connect({ VAULT_TASK_EXECUTOR_POLL_MS: '20', VAULT_AUTO_START_TASK_EXECUTOR: 'false' });
-    await client.callTool({ name: 'vault_list_projects', arguments: {} });
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    const result = await client.callTool({ name: 'vault_get_task_executor_status', arguments: {} });
-    expect(JSON.parse((result.content as Array<{ text: string }>)[0].text).running).toBe(false);
   }, 30_000);
 });
 

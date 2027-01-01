@@ -99,7 +99,7 @@ const detail = (itemUid: string) => vault.getMemoryDetail(itemUid, { countUse: f
 
 /** Every row a merge may touch, and every file, to compare before and after. */
 function snapshot(): unknown {
-  const tables = ['projects', 'memory_items', 'open_loops', 'project_events', 'gate_events', 'tasks',
+  const tables = ['projects', 'memory_items', 'open_loops', 'project_events', 'gate_events',
     'project_relationships', 'project_proposals', 'graphify_project_state', 'settings', 'activity_logs'];
   return {
     rows: tables.map((table) => getRawDatabase()!.prepare(`SELECT * FROM ${table} ORDER BY id`).all()),
@@ -167,13 +167,6 @@ describe('what a merge is refused for', () => {
     expectRefused('Old', 'codex-brain', /1 memory in "Old" has open next steps/);
   });
 
-  it('waiting tasks that would end up in a brain', () => {
-    brain('codex-brain');
-    legacy('Old');
-    vault.createTask({ createdBy: 'test', taskType: 'coding', title: 'Build', prompt: 'Build it.', project: 'Old' });
-    expectRefused('Old', 'codex-brain', /1 task in "Old" is still waiting/);
-  });
-
   it('the same open loop in both projects', () => {
     work('Shop');
     work('Storefront');
@@ -213,7 +206,6 @@ describe('the preview', () => {
     save('Shop', 'Second');
     loop('Shop');
     setGate('Shop');
-    vault.createTask({ createdBy: 'test', taskType: 'coding', title: 'Build', prompt: 'x', project: 'Shop', workIntent: 'urgent_safety', actor: user });
     const before = snapshot();
 
     expect(vault.previewProjectMerge('shop', 'storefront')).toEqual({
@@ -223,11 +215,9 @@ describe('the preview', () => {
       memories: 2,
       dedicatedLoops: 1,
       openDedicatedLoops: 1,
-      tasks: 1,
       relationships: 0,
       losesGate: true,
       blocksTarget: false,
-      becomesHeldBack: false,
       folders: { moved: [], dropped: [join(root, 'src', 'Shop')] },
       fingerprint: expect.any(String),
     } satisfies ProjectMergePlan);
@@ -250,12 +240,11 @@ describe('a merge', () => {
     work('Storefront');
     const memory = save('Shop', 'Zebra migration', { content: 'All the details.' });
     const dedicated = loop('Shop');
-    const task = vault.createTask({ createdBy: 'test', taskType: 'coding', title: 'Build', prompt: 'x', project: 'Shop' });
 
     const result = merge('Shop', 'Storefront');
 
     expect(result).toMatchObject({
-      movedItemUids: [memory.itemUid], movedLoopUids: [dedicated.loopUid], rewrittenTaskUids: [task.taskUid],
+      movedItemUids: [memory.itemUid], movedLoopUids: [dedicated.loopUid],
       filesRelocated: 1, filesMissing: 0, filesWaiting: [],
     });
     expect(vault.getProject('Shop')).toBeNull();
@@ -486,14 +475,13 @@ describe('the source folder and the graph', () => {
 describe('when something fails', () => {
   it.each([
     'UPDATE ON memory_items', 'UPDATE ON open_loops', 'UPDATE ON project_events', 'UPDATE ON gate_events',
-    'UPDATE ON tasks', 'UPDATE ON project_relationships', 'UPDATE ON project_proposals', 'DELETE ON projects',
+    'UPDATE ON project_relationships', 'UPDATE ON project_proposals', 'DELETE ON projects',
     "INSERT ON activity_logs WHEN NEW.message LIKE 'Merged%'",
   ])('leaves every record and file as it was: %s', (step) => {
     for (const name of ['Shop', 'Storefront', 'Docs']) work(name);
     const shop = vault.getProject('Shop')!;
     save('Shop');
     loop('Shop');
-    vault.createTask({ createdBy: 'test', taskType: 'coding', title: 'Build', prompt: 'x', project: 'Shop' });
     vault.evaluateProjectGate({ projectUid: shop.projectUid!, workIntent: 'normal_work', actor: user, idempotencyKey: key() });
     setGate('Shop');
     vault.addProjectRelationship({ sourceProject: 'Docs', targetProject: 'Shop', linkType: 'related_to', createdBy: 'user' });

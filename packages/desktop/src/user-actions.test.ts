@@ -171,10 +171,7 @@ describe('what the user does in the app is theirs, whatever the window says', ()
     expect(vault.getProject('shop old')!.projectType).toBe('brain_context');
   });
 
-  it('creates tasks and links', () => {
-    const task = asUser.createTask(fromWindow({ title: 'Sum up', taskType: 'summarize', prompt: 'Do it', project: 'Shop' }));
-    expect(task.createdBy).toBe('user');
-
+  it('links projects', () => {
     const link = asUser.addProjectRelationship(fromWindow({ sourceProject: 'shop old', targetProject: 'Shop', linkType: 'related_to' }));
     expect(link.createdBy).toBe('user');
   });

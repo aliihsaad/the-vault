@@ -10,11 +10,9 @@ const plan: ProjectMergePlan = {
   memories: 3,
   dedicatedLoops: 0,
   openDedicatedLoops: 0,
-  tasks: 0,
   relationships: 0,
   losesGate: false,
   blocksTarget: false,
-  becomesHeldBack: false,
   folders: { moved: [], dropped: [] },
   fingerprint: 'f',
 };
@@ -66,22 +64,19 @@ describe('merging', () => {
       memories: 1,
       dedicatedLoops: 2,
       openDedicatedLoops: 1,
-      tasks: 1,
       relationships: 4,
       losesGate: true,
-      becomesHeldBack: true,
       folders: { moved: ['/new'], dropped: ['/old'] },
     });
-    expect(message).toContain('  1 memory, 2 dedicated loops (1 open), 1 task and 4 links to other projects move.\n');
+    expect(message).toContain('  1 memory, 2 dedicated loops (1 open) and 4 links to other projects move.\n');
     expect(message).toContain('  The gate of "shop-old" is on. "Shop" has none, so it no longer applies.\n');
-    expect(message).toContain('  "Shop" will be held back from background tasks, like "shop-old".\n');
     expect(message).toContain('  "Shop" takes over the folder "/new".\n');
     expect(message).toContain('  Vault forgets the folder "/old": "Shop" has its own. The folder itself stays.\n');
   });
 
-  it('warns when new work in the target will be blocked', () => {
+  it('says when the target has a gate that will ask for the loops', () => {
     expect(askAboutMerge({ ...plan, blocksTarget: true }).message)
-      .toContain('  The gate of "Shop" is on, so the open loops that move there will block new tasks.\n');
+      .toContain('  The gate of "Shop" is on, so agents will be asked to finish the open loops that move there first.\n');
   });
 
   it('says when there is nothing to move', () => {
@@ -160,7 +155,7 @@ describe('dedicated loops', () => {
         + '  "Ship checkout" in "Shop"\n'
         + '  Until 2099-01-01\n'
         + '  Reason from codex: "The bank is closed."\n\n'
-        + 'While it is snoozed, it is left out of the open loops and blocks no new tasks.',
+        + 'While it is snoozed, it is left out of the open loops, and no gate asks for it.',
       options: { yes: 'Yes, snooze it', no: 'No, keep it open', later: 'Decide later' },
       fingerprint: '2',
     });
@@ -182,22 +177,22 @@ describe('dedicated loops', () => {
 
   const blockers = [{ loopUid: 'l', title: 'Ship checkout' }];
 
-  it('asks about a gate with the loops that block it', () => {
+  it('asks about a gate with the loops it asks for', () => {
     expect(askAboutGate({ project: 'Shop', blockers, reason: 'In the way.', askedBy: 'codex' })).toEqual({
       message: 'Turn off the gate of "Shop"?\n\n'
-        + '  It holds back new tasks until this loop is closed:\n'
+        + '  It asks agents to finish this dedicated loop before other work:\n'
         + '  - "Ship checkout"\n'
         + '  Reason from codex: "In the way."',
       options: { yes: 'Yes, turn it off', no: 'No, keep it on' },
     });
     expect(askAboutGate({ project: 'Shop', blockers: [], reason: 'Done.', askedBy: 'codex' }).message)
-      .toContain('  No open loop is blocking it now.\n');
+      .toContain('  It has no open dedicated loop now.\n');
   });
 
   it('names at most ten loops, and counts the rest', () => {
     const many = Array.from({ length: 12 }, (_, index) => ({ loopUid: `${index}`, title: `Loop ${index + 1}` }));
     const { message } = askAboutGate({ project: 'Shop', blockers: many, reason: 'x', askedBy: 'codex' });
-    expect(message).toContain('until these 12 loops are closed:');
+    expect(message).toContain('to finish these 12 dedicated loops before other work:');
     expect(message).toContain('  - "Loop 10"\n  - and 2 more\n');
     expect(message).not.toContain('Loop 11');
   });
@@ -205,7 +200,7 @@ describe('dedicated loops', () => {
   it('asks about a bypass', () => {
     expect(askAboutBypass({ project: 'Shop', blockers })).toEqual({
       message: 'Let urgent safety work past the gate of "Shop"?\n\n'
-        + '  It holds back new tasks until this loop is closed:\n'
+        + '  It asks agents to finish this dedicated loop before other work:\n'
         + '  - "Ship checkout"',
       options: { yes: 'Yes, let it through', no: 'No, respect the gate' },
     });
@@ -223,7 +218,7 @@ describe('converting', () => {
     });
     expect(askAboutConversion({ project: 'Notes', targetType: 'work_project', gateIsOn: false, reason: 'x', askedBy: 'codex' }).message)
       .toBe('Turn "Notes" from a brain into a work project?\n\n'
-        + '  A work project can have open loops and tasks.\n'
+        + '  A work project can have open loops.\n'
         + '  Reason from codex: "x"');
   });
 });

@@ -13,7 +13,7 @@ import { getMemoryVersion, listMemoryVersions } from './memory-history.service.j
 import { mapMemoryRow, type MemoryRow } from './memory-record.js';
 import { setSupersedes } from './memory-replacement.service.js';
 import { changeMemory, VAULT_ITSELF, writeMemory } from './memory-write.service.js';
-import { parseNextSteps } from './open-loop-reader.service.js';
+import { parseNextSteps } from '../utils/stored-list.js';
 import { resolvePromotion } from './promotion.service.js';
 import { getProject } from './project.service.js';
 import type { MemoryText, MemoryUpdates, RestoredMemory, WrittenMemory } from '../types/index.js';

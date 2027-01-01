@@ -145,50 +145,6 @@ export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
 export const ProposalStatusSchema = z.enum(PROPOSAL_STATUSES);
 
 // ---------------------------------------------------------------------------
-// Task Types
-// ---------------------------------------------------------------------------
-export const TASK_TYPES = [
-  'coding',
-  'image',
-  'analysis',
-  'summarize',
-  'organize',
-  'research',
-  'enrich',
-  'general',
-] as const;
-
-export type TaskType = (typeof TASK_TYPES)[number];
-export const TaskTypeSchema = z.enum(TASK_TYPES);
-
-// ---------------------------------------------------------------------------
-// Task Statuses
-// ---------------------------------------------------------------------------
-export const TASK_STATUSES = [
-  'pending',
-  'running',
-  'completed',
-  'failed',
-  'cancelled',
-] as const;
-
-export type TaskStatus = (typeof TASK_STATUSES)[number];
-export const TaskStatusSchema = z.enum(TASK_STATUSES);
-
-// ---------------------------------------------------------------------------
-// Task Priorities
-// ---------------------------------------------------------------------------
-export const TASK_PRIORITIES = [
-  'low',
-  'normal',
-  'high',
-  'urgent',
-] as const;
-
-export type TaskPriority = (typeof TASK_PRIORITIES)[number];
-export const TaskPrioritySchema = z.enum(TASK_PRIORITIES);
-
-// ---------------------------------------------------------------------------
 // Outcome Values — set by vault_resolve_loop when closing an open loop.
 // Stored on memory_items.outcome (nullable). Only meaningful when status
 // is 'resolved'. See plan vm_-wkwx67j33XDx2aE Step 3.

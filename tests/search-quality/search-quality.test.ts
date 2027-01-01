@@ -1,14 +1,16 @@
 // ============================================================================
 // Vault — Question Set
-// 75 questions with known answers, asked in vaults of 61 to 4,561 memories. The
-// numbers below are what search reached when it was built: a change may improve
-// them, but not make them worse. Raise them when it gets better.
+// 75 questions with known answers, asked in vaults of 61 to 4,561 memories, and
+// 15 memories that are saved a second time. The numbers below are what search
+// reached when it was built: a change may improve them, but not make them worse.
+// Raise them when it gets better.
 // ============================================================================
 
 import { afterEach, expect, it } from 'vitest';
 import { toSearchWords } from '../../packages/core/src/services/memory-search.service.js';
 import { suggestReplaced } from '../../packages/core/src/services/memory-replacement.service.js';
 import { getDatabase } from '../../packages/core/src/database/connection.js';
+import { COPIES, type TestCopy } from './copies.js';
 import { MEMORIES } from './memories.js';
 import { buildQuestionVault, type QuestionVault, type Score } from './question-vault.js';
 import { QUESTIONS, type TestQuestion } from './questions.js';
@@ -47,17 +49,35 @@ it.each<[number, { noise: number; isLong?: boolean }, Limits, Limits]>([
   expectAtLeast(await questions.ask(OTHER_WORDS), withOtherWords);
 }, 60_000);
 
-it('notices every decision that was replaced, without many wrong suggestions', () => {
+it('notices every memory that was replaced, without many wrong hints', () => {
   questions = buildQuestionVault({ noise: 150, isLinked: false });
   const db = getDatabase('');
-  const decisions = MEMORIES.filter(({ memoryType }) => memoryType === 'decision');
-  const suggested = decisions.map(({ key }) =>
+  const hints = MEMORIES.map(({ key }) =>
     suggestReplaced(db, questions!.vault.getMemoryDetail(questions!.uidOf(key))!).map(({ itemUid }) => questions!.keyOf(itemUid)));
 
-  const replacing = decisions.flatMap(({ supersedes }, index) => (supersedes ? [suggested[index]!.includes(supersedes)] : []));
+  const replacing = MEMORIES.flatMap(({ supersedes }, index) => (supersedes ? [hints[index]!.includes(supersedes)] : []));
   expect(replacing).toEqual([true, true, true, true]);
-  expect(suggested.flat().length).toBeLessThanOrEqual(6);
+  expect(hints.flat().length).toBeLessThanOrEqual(5);
 });
+
+it.each([0, 150, 1500])('tells an agent that saves something a second time, with %i other memories in each project', (noise) => {
+  questions = buildQuestionVault({ noise });
+  const { vault, keyOf } = questions;
+  const score = (copies: TestCopy[]) => {
+    const named = copies.map(({ of, ...copy }) => {
+      const { project, memoryType } = MEMORIES.find(({ key }) => key === of)!;
+      return { of, keys: vault.saveMemory({ ...copy, project, memoryType }).mayReplace.map(({ itemUid }) => keyOf(itemUid)) };
+    });
+    const first = named.filter(({ of, keys }) => keys[0] === of).length;
+    return { first, others: named.flatMap(({ keys }) => keys).length - first };
+  };
+
+  const [near, reworded, otherWords] = [score(COPIES.near), score(COPIES.reworded), score(COPIES.otherWords)];
+  expect([near.first, reworded.first]).toEqual([5, 5]);
+  // Words are all that Vault has, so most of these stay unseen.
+  expect(otherWords.first).toBeGreaterThanOrEqual(2);
+  expect(near.others + reworded.others + otherWords.others).toBeLessThanOrEqual(2);
+}, 60_000);
 
 it('asks about memories that exist, in words that can be searched for', () => {
   const keys = MEMORIES.map(({ key }) => key);

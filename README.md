@@ -9,7 +9,7 @@
 ![MCP](https://img.shields.io/badge/MCP-vault--memory-6D5EFc)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-The Vault is a local-first memory operating system for AI-assisted work. It gives coding agents and human operators a durable project memory layer: decisions, handoffs, implementation summaries, task results, project relationships, and recallable context survive across sessions instead of being lost in chat history.
+The Vault is a local-first memory operating system for AI-assisted work. It gives coding agents and human operators a durable project memory layer: decisions, handoffs, implementation summaries, project relationships, and recallable context survive across sessions instead of being lost in chat history.
 
 It ships as a TypeScript workspace with a shared core engine, command-line interface, MCP server, and Electron desktop console. Windows releases also bundle their own `vault-memory` MCP runtime, so installed users can connect Codex, Claude Desktop, or Claude Code without keeping the source repo on disk.
 
@@ -20,7 +20,7 @@ The Vault also includes an optional Vault Collab extension: a live, provider-neu
 ## The 60-Second Version
 
 - AI agents forget between sessions, even when the project has a long history.
-- The Vault stores project memory outside the model, on your machine.
+- The Vault stores project memory outside the model, on your machine. It calls no AI model itself and needs no API key: your agents do the thinking.
 - Agents ask the Vault MCP server for relevant context instead of reading the whole memory store.
 - Graphify can add a local project graph so agents can narrow file reads through graph queries, paths, neighbors, and impact checks.
 - Work can continue later from Codex, Claude Desktop, Claude Code, or another MCP client.
@@ -52,7 +52,7 @@ Vault MCP Server
 Vault Core
         |
         +--> Memory Store
-        +--> Task Executor
+        +--> Search Index
         +--> Desktop Console
 ```
 
@@ -150,7 +150,7 @@ Inactive projects stay warm. When you return, their decisions, handoffs, and nex
 - Record canonical project decisions such as naming, architecture, release strategy, and integration rules.
 - Recall relevant prior context before debugging or changing a feature.
 - Maintain project identity when names drift or duplicate project records appear.
-- Keep local task results, summaries, and delegated research attached to the right project.
+- Keep results, summaries, and research attached to the right project.
 - Inspect and curate memory through a desktop dashboard instead of raw files.
 - Connect MCP clients to one shared local memory source.
 
@@ -193,7 +193,6 @@ The Vault is:
 | MCP clients | Tools such as Codex, Claude Desktop, and Claude Code that connect to Vault through the `vault-memory` MCP server. |
 | Agent skills | Client-facing guide files that teach agents when to recall, when to save, and how to structure memory. |
 | Graphify extension | Optional Vault-managed graph runtime that builds project graph artifacts, serves `graph.html`, and powers graph-aware recall. |
-| Task executor | A Vault runtime that can process queued tasks, store results, and expose task status through MCP and desktop surfaces. |
 | Project hygiene | Naming, relationship, duplicate, and canonical-decision workflows that keep project memory organized. |
 | Lifecycle states | Reversible memory states such as `active`, `stale`, `archived`, and `pending_delete` before final deletion. |
 | Project types | Every new project is created explicitly as a Work Project (may own dedicated open loops) or a Brain / Memory-Context project (permanent zero-loop invariant). Legacy projects stay `unclassified` until governed classification; names never determine type. |
@@ -208,8 +207,8 @@ The Vault is:
 | Graphify extension | Optional project graph integration that detects or installs Graphify, stores artifacts under Vault-managed paths, embeds real `graph.html`, and keeps the rest of Vault working when Graphify is missing or failed. |
 | Graph-aware recall | Combines Vault memory recall with Graphify context when a fresh or usable graph exists, while logging graph use, fallback reasons, and token-savings telemetry locally. |
 | Vault Collab extension | Optional live collaboration layer: provider-neutral sessions with roles, handoff inboxes, append-only discussions, lease-based ghost cleanup, policy packs, event registry, and permission-gated agent launch — surfaced in a desktop operator cockpit (Needs You plus Work / Agents / Events / Policy / Registry). Uses a separate local SQLite store and pull-based (`receive`) delivery. |
-| Desktop console | Electron app with overview, memories, projects, handoffs, decisions, loops, recall, analytics, Graphify, Vault Collab, agent runtime, settings, and inspector tabs. |
-| MCP integration | `vault-memory` MCP server for external agents and clients, including memory tools, task tools, and Vault-owned Graphify graph tools. |
+| Desktop console | Electron app with overview, memories, projects, handoffs, decisions, loops, recall, analytics, Graphify, Vault Collab, settings, and inspector tabs. |
+| MCP integration | `vault-memory` MCP server for external agents and clients, including memory tools, loop and project tools, and Vault-owned Graphify graph tools. |
 | One-click client setup | Desktop Settings -> Client setup can connect Codex, Claude Desktop, and Claude Code to the bundled memory runtime, add Vault Collab as a second MCP server, and install/remove the matching agent guide files. |
 | CLI access | Command-line entry point over the same core APIs. |
 | Project hygiene | Project descriptions, project listing, naming drift handling, duplicate project merging, and relationship tracking. |
@@ -218,13 +217,11 @@ The Vault is:
 | History | Every change to a memory's text keeps the version before it, with the date and who replaced it. You can put one back in the Memory Bank, and agents can with `vault_restore_memory_version`. |
 | File check | Once a day Vault compares every memory with its Markdown file and repairs what differs, without deleting anything. |
 | Promotion | A label for memories that matter long-term. It puts them near the top at the start of a session and keeps them from being archived automatically. Vault suggests memories in heavy use; you decide. |
-| Task records | Queued task metadata, model routing, executor status, task results, retries, and saved summaries. |
 | Project momentum | Per-project week-over-week activity delta (↑/↓/inactive) shown on the Overview to make stagnating projects visible. |
 | Open loops panel | Unfinished work of every kind in one list: memories with next steps, open debugging entries, and dedicated loops. Sorted by a derived priority (high/medium/low), with the number of snoozed ones. |
 | Close-the-loop on recall | `vault_recall_context` returns the most urgent open loops of both kinds, says how many there are in all, and names the tool that closes each. Other MCP tools list all of them, close many at once, or snooze one until a date. |
-| Dedicated loops and project gate | Commitments with their own record: strict admission and dedupe, explicit states, closing with evidence, snoozing only with your yes (or an outside provider's, where a project is set up for one), recovery, and append-only audit trails. Each work project has a gate, off by default: while it is on, Vault refuses new tasks until the loops that hold it are settled. |
-| Provider failover observability | Primary/fallback AI provider roles with truthful cockpit labels, per-provider enrichment models, and recorded failover reasons (`primaryProviderError`, `providerAttempts`) in task results and executor events. |
-| Local privacy | SQLite database and memory files stay on the user's machine unless the user explicitly pushes or exports them. |
+| Dedicated loops and project gate | Commitments with their own record: strict admission and dedupe, explicit states, closing with evidence, snoozing only with your yes (or an outside provider's, where a project is set up for one), recovery, and append-only audit trails. Each work project has a gate, off by default: while it is on, every recall and briefing starts with a note that names the loops to finish before other work. It tells agents what you want, and can't stop one. Only you can turn it off. |
+| Local privacy | SQLite database and memory files stay on the user's machine unless the user explicitly pushes or exports them. Saving and recalling send nothing anywhere. |
 
 ## Interfaces
 
@@ -233,7 +230,7 @@ The Vault is built around one shared core package and several thin interfaces:
 - **Desktop app**: the primary operator UI for installed users.
 - **MCP server**: exposes memory tools to Codex, Claude Desktop, Claude Code, and other MCP clients.
 - **CLI**: useful for quick local checks and scripts.
-- **TypeScript core**: reusable services for saving, recalling, ranking, project maintenance, tasks, and settings.
+- **TypeScript core**: reusable services for saving, recalling, ranking, project maintenance, and settings.
 
 ## Screens And Workflows
 
@@ -244,13 +241,12 @@ The desktop app currently includes:
 - **Projects**: searchable project directory with memory counts, descriptions, workspace signals, and momentum. Deleting a project that holds something asks which project it moves to.
 - **Handoffs**: filtered workspace for transfer notes and preserved next actions.
 - **Decisions**: promoted project choices and rationale.
-- **Loops**: open-loop control surface with project/routine/tag filtering, snooze, open, and resolve actions, plus v2 shadow telemetry comparing legacy-derived and dedicated loop counts while enforcement stays off.
-- **Recall**: inspect recall activity, candidate pruning, prompt packing efficiency, and compact recall logs.
-- **Analytics**: operational charts from logs, memory state, and task queue counters.
+- **Loops**: open-loop control surface with project/routine/tag filtering, snooze, open, and resolve actions, plus telemetry that compares memory loops with dedicated ones.
+- **Recall**: inspect recall activity, how much of the memory each answer left out, and compact recall logs.
+- **Analytics**: operational charts from logs and memory state.
 - **Graphify**: choose a project source folder, build or rebuild Graphify artifacts, inspect graph freshness, open reports, and view the real Graphify graph.
 - **Vault Collab**: operator cockpit for the optional collaboration extension — Needs You plus Work, Agents, Events, Policy, and Registry tabs. Request agents for a selected project/workspace, approve or reject launch requests, and inspect role/session state.
-- **Agent**: inspect Vault's built-in task runtime, delegated task queue, executor events, and runtime controls.
-- **Settings**: configure runtime behavior, lifecycle policy, Graphify and Vault Collab extension detection/install, prompt guides, model routing, and client setup.
+- **Settings**: configure project reviews and the clean-up of old memories, Graphify and Vault Collab extension detection/install, prompt guides, and client setup.
 - **Inspectors**: Activity, Files, and Reviews tabs for operational logs, vault files, and everything that waits for your decision: suggestions, snooze requests and memories to delete.
 
 ### Operations Overview
@@ -402,7 +398,7 @@ Installed releases package these guide files under app resources. The desktop **
 - Claude Code Vault Collab: `%USERPROFILE%\.claude\skills\vault-collab\SKILL.md`
 - Codex memory and Collab references: `%USERPROFILE%\.codex\AGENTS.md`
 
-The guides teach agents when to recall, when to save, how to structure memory, how to bootstrap client brain projects, and how to use queued Vault tasks.
+The guides teach agents when to recall, when to save, how to structure memory, how to bootstrap client brain projects, and how to leave work for later.
 
 Client brain projects are provider-specific operating memory, not fixed roles:
 
@@ -505,7 +501,7 @@ Every answer says how well it fits:
 
 **Without a question,** as at the start of a session, recall shows what matters most in the project: promoted and canonical memories, decisions, plans and recent work.
 
-**When a decision changes,** the new memory names the older one in `supersedes`. Recall, briefings and lists then show the current one, and recall names the one it replaced. Nothing is deleted, and it can be undone. After saving a decision, Vault names older ones that it may replace.
+**When a decision changes,** the new memory names the older one in `supersedes`. Recall, briefings and lists then show the current one, and recall names the one it replaced. Nothing is deleted, and it can be undone. After every save, Vault names older memories that the new one may replace: decisions about the same thing, and memories that say nearly the same.
 
 To see how this works out for you, `vault recall-check` asks the questions from your activity log again. It counts strong, weak and missing answers, and lists the questions without a clear one. It changes nothing.
 
@@ -514,7 +510,7 @@ Promoted is a label next to the status, so a promoted memory can still be an ope
 An open loop is unfinished work. There are two kinds, shown together in recall, in the lists and in the desktop app:
 
 - **Memory loop:** a memory with next steps, or a debugging entry that isn't closed. Close it with an outcome, or snooze it until a date.
-- **Dedicated loop:** a commitment with its own record. Closing it takes evidence, and snoozing it takes the user's decision. In a project whose gate is on, it blocks new tasks until it is settled.
+- **Dedicated loop:** a commitment with its own record. Closing it takes evidence, and snoozing it takes the user's decision. In a project whose gate is on, agents are told at the start to finish it before other work.
 
 The main tools:
 
@@ -578,7 +574,7 @@ Recall leaves out `archived` and `pending_delete`. The last step always takes yo
 
 ```text
 packages/
-  core/          Shared Vault engine, database, ranking, services, task system
+  core/          Shared Vault engine, database, search, ranking, services
   cli/           Command-line entry point over core APIs
   mcp-server/    MCP stdio server for agent integrations
   desktop/       Electron and React desktop console
@@ -680,13 +676,17 @@ To restore a backup:
 3. Copy the backup into `registry` and rename it to `vault.db`.
 4. Start Vault again. The next file check brings back what was saved and changed after the backup, from the Markdown files. `vault verify` does it at once.
 
-### Background Tasks
+### No AI Inside
 
-Saving a memory can queue follow-up work, such as suggesting better tags. Vault works through that queue while the desktop app or an MCP client is open, one task at a time across all of them, starting two minutes after opening. Each task sends its prompt, such as a memory's title, summary and tags, to the AI provider chosen in Settings and uses that provider's credits. Without a configured provider, tasks wait.
+Vault calls no AI model and keeps no API key. Saving, searching and recalling follow fixed rules on your computer. Your own agents write the memories and decide what to do with them.
 
-To keep a project's content away from the provider, add its name under **Settings -> Agent duties -> Projects to hold back**, one project per line. Its tasks stay queued, and so do tasks of other projects that name one of its memories. This covers background work only: saving or recalling a memory yourself can still use the provider.
+Up to v0.7, Vault could call a provider for tags, summaries and background tasks. The first start of a newer version takes that out:
 
-To turn background tasks off, clear **Settings -> Agent duties -> Run background tasks**, press **Stop executor** on the agent page, or call `vault_stop_task_executor`. All three change the same setting, for every Vault process. To stop all AI calls when saving, recalling and running tasks, clear **Settings -> AI & Models -> Enable enrichment**. To turn background tasks off for a single MCP server, set `VAULT_AUTO_START_TASK_EXECUTOR=false` in its environment.
+- Task results are memories and stay. The tasks that you or an agent asked for go into one file, `<Vault root>/exports/tasks-<date>.md`, and those still waiting become an open loop in their project.
+- Short summaries that AI rewrote get their original text back, unless someone edited them since. The AI's text stays as an older version.
+- API keys are removed from the database. Backups made before the upgrade can still contain them, so delete an old key on the provider's website too.
+
+The optional Graphify extension can use a model of its own for semantic graphs. That is off by default and separate from Vault.
 
 ## Troubleshooting
 
@@ -726,7 +726,6 @@ The Vault is usable today for:
 - optional Graphify project graphs and graph-aware MCP context
 - optional Vault Collab live coordination, handoff routing, policy visibility, and permission-gated worker launch
 - exhaustive open-loop audits and batch loop resolution
-- task records
 - searchable project directory and reviewable delete/merge controls
 - Windows installer releases
 
@@ -744,7 +743,7 @@ See `docs/master-plan-status.md` for a more detailed implementation status map.
 
 ## Project Tags
 
-`local-first` `ai-memory` `agent-memory` `mcp-server` `vault-collab` `graphify` `project-graph` `codex` `claude` `electron` `sqlite` `typescript` `developer-tools` `workflow-continuity` `knowledge-management` `task-delegation` `project-context`
+`local-first` `ai-memory` `agent-memory` `mcp-server` `vault-collab` `graphify` `project-graph` `codex` `claude` `electron` `sqlite` `typescript` `developer-tools` `workflow-continuity` `knowledge-management` `project-context`
 
 ## Repository Discipline
 

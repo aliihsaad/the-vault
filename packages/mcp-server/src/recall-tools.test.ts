@@ -93,6 +93,14 @@ describe('a memory that replaces another', () => {
       .toMatchObject([{ uid: saved.item_uid, replaces: [reference()] }]);
   });
 
+  it('is noticed for every kind of memory when it says nearly the same', async () => {
+    const text = { memory_type: 'session', subject: 'Checkout', summary: 'Customers were charged twice, because Stripe repeats an event when we answer late.' };
+    const { item_uid } = await server.save('Charged twice', text);
+    const again = await server.save('Double charges', { ...text, memory_type: 'summary', summary: 'Stripe repeats its event when our answer is late, so customers were charged twice.' });
+    expect(again.may_replace).toMatchObject([{ item_uid }]);
+    expect(again.may_replace_note).toMatch(/same|similar/);
+  });
+
   it('can say so at once, and then nothing is suggested', async () => {
     const saved = await server.save('Use Postgres', { ...usePostgres, supersedes: [old] });
     expect(saved).not.toHaveProperty('may_replace');

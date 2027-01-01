@@ -49,6 +49,8 @@ export interface SearchScope {
 export interface Match {
   /** How much of the question the memory has, from 0 to 1. Rare words count more. */
   share: number;
+  /** The same for a whole text: of a long one, `share` expects only some of the words. */
+  coverage: number;
   matchedWords: string[];
 }
 
@@ -97,7 +99,8 @@ export function measureMatch(db: VaultDB, words: string[], itemUids: string[]): 
   const total = Math.max(MIN_VAULT_SIZE, db.select({ n: count() }).from(memoryItems).get()!.n);
   const weights = new Map(words.map((word) => [word, weigh(total, countWith(db, word))]));
   const sum = (some: string[]) => some.reduce((value, word) => value + weights.get(word)!, 0);
-  const expected = sum(words) * Math.min(1, EXPECTED_WORDS / words.length);
+  const all = sum(words);
+  const expected = all * Math.min(1, EXPECTED_WORDS / words.length);
 
   const matched = new Map<string, string[]>(itemUids.map((itemUid) => [itemUid, []]));
   for (const word of words) {
@@ -106,7 +109,7 @@ export function measureMatch(db: VaultDB, words: string[], itemUids: string[]): 
     `)) matched.get(itemUid)!.push(word);
   }
   return new Map([...matched].map(([itemUid, matchedWords]) =>
-    [itemUid, { share: Math.min(1, sum(matchedWords) / expected), matchedWords }]));
+    [itemUid, { share: Math.min(1, sum(matchedWords) / expected), coverage: sum(matchedWords) / all, matchedWords }]));
 }
 
 /** The words that no memory has, of a project or of the whole vault. Discarded memories don't count. */

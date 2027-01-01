@@ -450,8 +450,5 @@ describe('who did it', () => {
     const { loopUid } = await loop(uid, 'Agent work');
     expect(server.rows('SELECT actor_uid, actor_kind FROM loop_events WHERE loop_uid = ?', loopUid))
       .toEqual([{ actor_uid: 'claude-code', actor_kind: 'agent' }]);
-
-    const task = await server.call('vault_create_task', { title: 'Tidy', task_type: 'organize', prompt: 'Tidy up.', project: `Case ${count}` });
-    expect((await server.call('vault_get_task', { task_uid: task.task_uid })).created_by).toBe('claude-code');
   });
 });

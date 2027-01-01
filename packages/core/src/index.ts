@@ -16,7 +16,10 @@ export type {
   DedicatedLoopClosure,
   OpenLoopIdentity,
   MemoryItemDetail,
+  ActiveGate,
   MemoryReference,
+  SimilarMemory,
+  MemoryDraft,
   ListedMemory,
   MemoryText,
   MemoryHistory,
@@ -48,16 +51,6 @@ export type {
   MemoryLink,
   ActivityLogEntry,
   VaultSettings,
-  VaultTask,
-  TaskProviderAttemptError,
-  TaskResultMetadata,
-  CreateTaskInput,
-  FindTaskQuery,
-  TaskQueueStats,
-  DuplicateMatch,
-  DuplicateDetectionResult,
-  AgentDutyScheduleTask,
-  AgentDutyScheduleResult,
   MergeMemoryItemsResult,
   AgentDutyMaintenanceResult,
   StaleArchivalOptions,
@@ -81,8 +74,6 @@ export type {
   ProjectReviewOptions,
   ProjectReviewResult,
   ProjectReviewSkipReason,
-  ModelRouteConfig,
-  ModelRoutingTable,
   OpenLoop,
   OpenLoopBucket,
   OpenLoopKind,
@@ -137,6 +128,7 @@ export type { OpenLoopReasonCode } from './services/open-loop-errors.js';
 
 export { isDiscarded } from './services/discarded.js';
 export { describeFileCheck } from './services/memory-file-check.service.js';
+export { describeActiveGate } from './services/gate-note.service.js';
 export { describeProjectMerge } from './services/project-merge-summary.js';
 export { quote } from './utils/quote.js';
 export { closestProjectNames } from './services/project-lookup.service.js';
@@ -209,9 +201,6 @@ export {
   ACTION_TYPES,
   MEMORY_TYPE_PRIORITY,
   PRIORITY_BOOST,
-  TASK_TYPES,
-  TASK_STATUSES,
-  TASK_PRIORITIES,
   OUTCOME_VALUES,
   PROJECT_TYPES,
   PROJECT_LIFECYCLE_STATES,
@@ -260,9 +249,6 @@ export type {
   ProposalType,
   ProposalStatus,
   ActionType,
-  TaskType,
-  TaskStatus,
-  TaskPriority,
   OutcomeValue,
   ProjectType,
   ProjectLifecycleState,
@@ -617,8 +603,6 @@ export {
   FindMemoryQuerySchema,
   RecallQuerySchema,
   UpdateMemoryInputSchema,
-  CreateTaskInputSchema,
-  FindTaskQuerySchema,
   ResolveLoopInputSchema,
   ActorContextSchema,
   CreateProjectInputSchema,
@@ -647,70 +631,8 @@ export {
   seedOpenLoopPolicies,
 } from './services/open-loop-policy.service.js';
 
-// Model routing
-export {
-  DEFAULT_MODEL_ROUTING,
-  resolveModelRoute,
-  mergeRoutingTable,
-} from './rules/model-routing.js';
-
 // Naming helpers
 export { slugify } from './rules/naming.js';
 
 // Config
 export { DEFAULT_VAULT_ROOT } from './config/vault-root.js';
-
-// Enrichment
-export { detectDuplicates } from './services/enrichment.service.js';
-export {
-  OpenRouterClient,
-  OpenAICompatibleClient,
-  FailoverEnrichmentClient,
-  EnrichmentError,
-  createProviderClient,
-  normalizeProviderBaseUrl,
-  isProviderConfigUsable,
-  AI_PROVIDER_IDS,
-} from './services/openrouter-client.js';
-export type {
-  AiProviderId,
-  AiProviderConfig,
-  AiProviderChain,
-  OpenAICompatibleClientOptions,
-  ProviderModelSummary,
-} from './services/openrouter-client.js';
-export {
-  getAiProviderDisplayName,
-  getPrimaryProviderId,
-  getFallbackProviderId,
-  getEnrichmentModelKey,
-  getRoutingTableKey,
-  resolveAiProviderSettings,
-} from './config/settings.js';
-export type {
-  EnrichmentModelSettingKey,
-  ResolvedAiProviderSettings,
-} from './config/settings.js';
-export { TaskExecutor } from './services/task-executor.js';
-export type { TaskRunnerClaim } from './services/task-runner.service.js';
-export type {
-  TaskExecutorEvent,
-  TaskExecutorEventType,
-  TaskExecutorOptions,
-  TaskExecutorStatus,
-} from './services/task-executor.js';
-export type { StaleTaskRecoveryResult } from './services/task.service.js';
-export { applyDutyTaskResult, parseDutySuggestion } from './services/duty-apply.service.js';
-export type { DutyApplyResult } from './services/duty-apply.service.js';
-export type {
-  EnrichmentClient,
-  CompletionParams,
-  CompletionResult,
-  ImageGenerationParams,
-  GeneratedImage,
-  ImageGenerationResult,
-} from './services/openrouter-client.js';
-
-// Portable crypto (shared secret access between desktop + MCP server)
-export { portableEncrypt, portableDecrypt } from './utils/portable-crypto.js';
-export type { PortableEncryptedValue } from './utils/portable-crypto.js';

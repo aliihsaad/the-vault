@@ -69,10 +69,4 @@ describe('Open-Loops v2 desktop IPC contract', () => {
       expect(mainSource).not.toContain(`vault.${action}(`);
     }
   });
-
-  it('passes governed admission metadata from the task UI to Core', () => {
-    const viewSource = readSource('./components/VaultAgentView.tsx');
-    expect(viewSource).toContain("workIntent: 'normal_work'");
-    expect(viewSource).toContain('idempotencyKey:');
-  });
 });

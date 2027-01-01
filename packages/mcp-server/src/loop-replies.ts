@@ -25,7 +25,7 @@ export function loopIdentity(loop: OpenLoopIdentity) {
   };
 }
 
-/** What a recall covered: whether the project exists, whether AI helped, and how many loops it left out. */
+/** What a recall covered: whether the project exists, and how many loops it left out. */
 export function recallScope(pack: MemoryPack, loopsShown = pack.openLoops.length) {
   return {
     ...(pack.unknownProject ? {
@@ -34,7 +34,6 @@ export function recallScope(pack: MemoryPack, loopsShown = pack.openLoops.length
         note: 'This project does not exist, so nothing in it was searched. If it is new, ask the user before calling vault_create_project.',
       },
     } : {}),
-    ...(pack.aiNote ? { ai_note: pack.aiNote } : {}),
     open_loops_total: pack.openLoopTotal,
     snoozed_loops: pack.snoozedLoops,
     open_loops_note: describeRankedLoops(loopsShown, pack.openLoopTotal, pack.snoozedLoops),
@@ -61,7 +60,7 @@ export function describeSavedLoop(openLoop: SaveMemoryResult['openLoop'], projec
 
   const note = 'This is an open loop until it is closed with vault_resolve_loop.';
   return project.lifecycleState === 'gate_active'
-    ? `${note} It does not hold the project gate, which is active: only a dedicated loop does (vault_create_open_loop).`
+    ? `${note} The project gate is on, but it only asks for dedicated loops (vault_create_open_loop).`
     : note;
 }
 

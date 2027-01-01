@@ -51,7 +51,6 @@ const READERS: Record<string, (project: string) => unknown> = {
   getOpenLoops: (project) => vault.getOpenLoops(project).length,
   listOpenLoops: (project) => vault.listOpenLoops({ project }).total,
   countOpenLoops: (project) => vault.countOpenLoops({ project }).total,
-  findTasks: (project) => vault.findTasks({ project, createdBy: 'tester' }).length,
   listProjectProposals: (project) => vault.listProjectProposals({ project }).length,
   getProjectBriefing: (project) => vault.getProjectBriefing(project).recentSummaries.length,
   inventoryLegacyLoopCandidates: (project) => vault.inventoryLegacyLoopCandidates(project).total,
@@ -61,7 +60,6 @@ const READERS: Record<string, (project: string) => unknown> = {
 describe('project names', () => {
   beforeEach(() => {
     const itemUid = save('Checkout', { nextSteps: ['Ship it'] });
-    vault.createTask({ title: 'Check', taskType: 'summarize', prompt: 'Check it.', project: 'Shop', createdBy: 'tester' });
     vault.createProjectProposal({
       project: 'Shop',
       payload: { type: 'description', description: 'A shop.' },
@@ -79,12 +77,8 @@ describe('project names', () => {
   });
 
   it('refuses unknown projects when it writes or suggests, too', () => {
-    const itemUid = save('Another');
     expect(() => vault.suggestSavePath('Shpo', 'plan', 'Title')).toThrow(/Did you mean "Shop"/);
     expect(vault.suggestSavePath('shop', 'plan', 'Title')).toBe(vault.suggestSavePath('Shop', 'plan', 'Title'));
-    expect(() => vault.requestClusterSummary({ itemUids: [itemUid], project: 'Shpo', createdBy: 'test' })).toThrow(/Did you mean "Shop"/);
-    expect(() => vault.createTask({ createdBy: 'test', title: 'T', taskType: 'summarize', prompt: 'P', project: 'Shpo' }))
-      .toThrow(/Did you mean "Shop"/);
     expect(() => vault.addProjectRelationship({ sourceProject: 'Shop', targetProject: 'Blgo', linkType: 'related_to', createdBy: 'user' }))
       .toThrow(/Did you mean "Blog"/);
     expect(vault.addProjectRelationship({ sourceProject: 'shop', targetProject: 'BLOG', linkType: 'related_to', createdBy: 'user' }))

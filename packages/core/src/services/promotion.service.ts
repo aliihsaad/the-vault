@@ -11,7 +11,7 @@ import { isDiscarded } from './discarded.js';
 import { refuseNextStepsInBrain } from './brain-guard.js';
 import type { MemoryRow } from './memory-record.js';
 import { changeMemory, VAULT_ITSELF, writeMemory } from './memory-write.service.js';
-import { parseNextSteps } from './open-loop-reader.service.js';
+import { parseNextSteps } from '../utils/stored-list.js';
 import { getProject } from './project.service.js';
 import type { MemoryItem, MemoryUpdates, WrittenMemory } from '../types/index.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';

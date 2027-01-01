@@ -4,9 +4,10 @@
 // Simple command-line interface for testing Vault operations.
 // ============================================================================
 
+import { createRequire } from 'node:module';
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { Vault, describeFileCheck, MEMORY_TYPES, STATUS_VALUES, PRIORITY_VALUES, SOURCE_APPS, type RecallCheck, type RecallMatch } from '@the-vault/core';
+import { Vault, describeActiveGate, describeFileCheck, MEMORY_TYPES, STATUS_VALUES, PRIORITY_VALUES, SOURCE_APPS, type RecallCheck, type RecallMatch } from '@the-vault/core';
 
 const program = new Command();
 const vault = new Vault();
@@ -47,7 +48,7 @@ function printRecallCheck({ questions, strong, weak, none, unclear }: RecallChec
 program
   .name('vault')
   .description('Vault CLI — test harness for the AI memory operating system')
-  .version('0.4.8');
+  .version(createRequire(import.meta.url)('../package.json').version);
 
 // ============================================================================
 // Command: init
@@ -190,6 +191,7 @@ program
         limit: parseInt(opts.limit),
       });
 
+      if (pack.activeGate) console.log(chalk.yellow(`${describeActiveGate(pack.activeGate)}\n`));
       if (pack.unknownProject) {
         const { name, closest } = pack.unknownProject;
         const suggestion = closest.length > 0 ? ` Did you mean ${closest.join(' or ')}?` : '';
@@ -199,13 +201,6 @@ program
       console.log(chalk.green(`Recall complete (${strength}${pack.totalCandidates} candidates, top score: ${pack.topScore}):\n`));
 
       if (pack.matchNote) console.log(chalk.yellow(`  ${pack.matchNote}\n`));
-      if (pack.aiNote) console.log(chalk.yellow(`  ${pack.aiNote}\n`));
-
-      if (pack.contextSummary) {
-        console.log(chalk.bold.white('  Context Summary:'));
-        console.log(chalk.dim(`    ${pack.contextSummary}`));
-        console.log();
-      }
 
       printMatches('Best matches', pack.topMatches);
       printMatches('From other projects', pack.crossProject ?? []);
@@ -269,15 +264,13 @@ program
       vault.initialize();
 
       const projects = vault.listProjects();
-      const allItems = vault.findMemory({ limit: 100 });
+      const memoryCount = projects.reduce((count, project) => count + (project.memoryCount ?? 0), 0);
       const logs = vault.getRecentLogs(10);
-      const settings = vault.getAllSettings();
 
       console.log(chalk.bold.green('\n  Vault Status\n'));
       console.log(chalk.dim(`  Root:              ${vault.getVaultRoot()}`));
-      console.log(chalk.dim(`  Total Memories:    ${allItems.length}`));
+      console.log(chalk.dim(`  Total Memories:    ${memoryCount}`));
       console.log(chalk.dim(`  Projects:          ${projects.length}`));
-      console.log(chalk.dim(`  Enrichment:        ${settings.enrichment_enabled ? 'enabled' : 'disabled'}`));
       console.log();
 
       if (projects.length > 0) {

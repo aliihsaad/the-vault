@@ -59,7 +59,7 @@ export function registerOpenLoopsV2McpTools(server: McpServer, vault: Vault): vo
 
   server.tool(
     'vault_transition_project_lifecycle',
-    'Change a project\'s lifecycle state. gate_active turns its gate on, which needs evidence and no open next steps. Leaving gate_active turns it off: Vault asks the user itself before that.',
+    'Change a project\'s lifecycle state. gate_active turns its gate on, which needs evidence and no open next steps: every recall and briefing then starts with gate_note, which asks agents to finish the open dedicated loops first. Leaving gate_active turns it off: Vault asks the user itself before that.',
     {
       project: z.string().min(1).max(200),
       next_state: z.enum(PROJECT_LIFECYCLE_STATES),
@@ -104,7 +104,7 @@ export function registerOpenLoopsV2McpTools(server: McpServer, vault: Vault): vo
 
   server.tool(
     'vault_create_open_loop',
-    'Create a dedicated loop: a commitment that needs evidence to close and holds the project gate. Use it when the user asks for one or when the project gate is active; otherwise next_steps on a memory are enough. Work projects only.',
+    'Create a dedicated loop: a commitment that needs evidence to close, and that an active project gate asks agents to finish first. Use it when the user asks for one or when the project gate is active; otherwise next_steps on a memory are enough. Work projects only.',
     {
       project_uid: z.string().min(1).max(200),
       title: z.string().min(1).max(200),
@@ -120,7 +120,6 @@ export function registerOpenLoopsV2McpTools(server: McpServer, vault: Vault): vo
       priority: z.enum(LOOP_PRIORITIES),
       dedupe_key: z.string().min(1).max(300),
       source_memory_uid: z.string().max(200).optional(),
-      source_task_uid: z.string().max(200).optional(),
       source_session_uid: z.string().max(200).optional(),
       source_handoff_uid: z.string().max(200).optional(),
       external_reference: z.string().max(2000).optional(),
@@ -144,7 +143,6 @@ export function registerOpenLoopsV2McpTools(server: McpServer, vault: Vault): vo
       priority: args.priority,
       dedupeKey: args.dedupe_key,
       sourceMemoryUid: args.source_memory_uid,
-      sourceTaskUid: args.source_task_uid,
       sourceSessionUid: args.source_session_uid,
       sourceHandoffUid: args.source_handoff_uid,
       externalReference: args.external_reference,
@@ -235,7 +233,7 @@ export function registerOpenLoopsV2McpTools(server: McpServer, vault: Vault): vo
 
   server.tool(
     'vault_evaluate_project_gate',
-    'Ask whether the project gate would admit new work, and record the answer. Asking blocks nothing. In a project whose lifecycle state is gate_active, vault_create_task really is refused while dedicated loops are open. Passing such a gate with urgent_safety is the user\'s to allow: Vault asks them itself.',
+    'Ask whether the project gate allows a kind of work, and record the answer. Use it before other work in a project whose recall has a gate_note. Vault can\'t stop work: the answer says what the user wants. Passing an active gate with urgent_safety is theirs to allow: Vault asks them itself.',
     {
       project_uid: z.string().min(1).max(200),
       work_intent: z.enum(WORK_INTENTS),
@@ -445,7 +443,7 @@ function registerClassificationAndMigrationTools(
 
   server.tool(
     'vault_get_open_loop_shadow_telemetry',
-    'Compare the number of open memory loops and dedicated loops. gateEnforced says whether the project gate is on, so that open dedicated loops block new tasks.',
+    'Compare the number of open memory loops and dedicated loops. gateEnforced says whether the project gate is on.',
     { project: z.string().max(200).optional() },
     async (args) => toolResult(() => vault.getOpenLoopShadowTelemetry(args.project)),
   );

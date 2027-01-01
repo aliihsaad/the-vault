@@ -10,7 +10,6 @@ import {
   projectProposals,
   memoryItems,
   openLoops,
-  tasks,
 } from '../database/schema.js';
 import { now } from '../utils/datetime.js';
 import { generateProjectUid } from '../utils/uid.js';

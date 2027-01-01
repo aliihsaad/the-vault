@@ -31,7 +31,7 @@ describe('saving', () => {
   it("says that next steps don't hold a gate", async () => {
     await server.activateGate();
     const saved = await server.save('Login fix', { next_steps: ['Ship it'] });
-    expect(saved.open_loop_note).toContain('does not hold the project gate');
+    expect(saved.open_loop_note).toContain('The project gate is on, but it only asks for dedicated loops');
     expect(saved.open_loop_note).toContain('vault_create_open_loop');
   });
 });
