@@ -69,6 +69,7 @@ export const SaveMemoryInputSchema = z.object({
   nextSteps: z.array(z.string().max(500)).max(20).optional().default([]),
   relatedItemIds: z.array(z.string()).max(50).optional().default([]),
   relatedFiles: z.array(z.string()).max(50).optional().default([]),
+  supersedes: z.array(z.string()).max(50).optional().default([]),
 });
 
 export type ValidatedSaveInput = z.infer<typeof SaveMemoryInputSchema>;
@@ -125,6 +126,7 @@ export const UpdateMemoryInputSchema = z.object({
   nextSteps: z.array(z.string().max(500)).max(20).optional(),
   relatedItemIds: z.array(z.string()).max(50).optional(),
   relatedFiles: z.array(z.string()).max(50).optional(),
+  supersedes: z.array(z.string()).max(50).optional(),
 });
 
 export type ValidatedUpdateInput = z.infer<typeof UpdateMemoryInputSchema>;

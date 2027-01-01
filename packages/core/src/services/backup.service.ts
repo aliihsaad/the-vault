@@ -8,6 +8,8 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, renameSync, rm
 import { join } from 'node:path';
 import { getDatabasePath } from '../config/vault-root.js';
 import { openSqlite } from '../database/connection.js';
+import { rebuildSearchIndex } from '../database/search-index.js';
+import type Database from 'better-sqlite3';
 
 const DAILY_BACKUPS = 7;
 const WEEKLY_BACKUPS = 4;
@@ -161,11 +163,25 @@ function verifyBackup(path: string): void {
   const copy = openSqlite(path);
   try {
     copy.pragma('journal_mode = DELETE');
-    const result = copy.pragma('quick_check(1)', { simple: true });
-    if (result !== 'ok') {
-      throw new Error(`the copy failed its integrity check: ${String(result)}`);
+    const result = check(copy);
+    if (result !== 'ok' && !canRepairIndex(copy)) {
+      throw new Error(`the copy failed its integrity check: ${result}`);
     }
   } finally {
     copy.close();
+  }
+}
+
+function check(copy: Database.Database): string {
+  return String(copy.pragma('quick_check(1)', { simple: true }));
+}
+
+/** The search index can be built again from the memories, so damage to it alone must not cost a backup. */
+function canRepairIndex(copy: Database.Database): boolean {
+  try {
+    rebuildSearchIndex(copy);
+    return check(copy) === 'ok';
+  } catch {
+    return false;
   }
 }

@@ -3,6 +3,7 @@
 // Compares every memory with its Markdown file, and brings the two together.
 // The database counts, except for what only a file has: that happens when an
 // older database was put back, or a save was cut short. Nothing is thrown away.
+// Afterwards it compares the search index with the memories.
 // ============================================================================
 
 import { and, eq } from 'drizzle-orm';
@@ -10,12 +11,15 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { getSetting, setSetting } from '../config/settings.js';
 import { getOpenVaultRoot, getRawDatabase } from '../database/connection.js';
 import { activityLogs, memoryItems } from '../database/schema.js';
+import { repairSearchIndex } from '../database/search-index.js';
 import { getProjectSubdirectories } from '../rules/naming.js';
 import { parseMemoryFile, renderMemoryFile, type MemoryInFile } from './file.service.js';
 import { logActivity } from './log.service.js';
 import { listFileJobs, queueFiles, runFileQueue, type FileJob } from './memory-file-queue.service.js';
 import { locateMemoryFile } from './memory-path.js';
 import { mapMemoryRow } from './memory-record.js';
+import { listSupersedes } from './memory-references.js';
+import { linkOlder } from './memory-replacement.service.js';
 import { changeMemory, fileFollows, insertMemory, readMemoryRow, VAULT_ITSELF, writeMemories } from './memory-write.service.js';
 import { findProjectRow } from './project-lookup.service.js';
 import { isKnownText } from './replaced-files.js';
@@ -82,6 +86,7 @@ export async function checkMemoryFiles(
 ): Promise<FileCheckResult> {
   const result: FileCheckResult = {
     checked: 0, found: [], written: [], setAside: [], takenIn: [], added: [], left: [], waiting: [],
+    searchRepaired: false,
   };
   const records = db.select({ itemUid: memoryItems.itemUid, path: memoryItems.vaultPath }).from(memoryItems).all();
   const claimed = new Set(records.flatMap(({ path }) => (path ? [locateMemoryFile(path)] : [])));
@@ -115,6 +120,7 @@ export async function checkMemoryFiles(
     await pause();
   }
 
+  result.searchRepaired = repairSearchIndex(getRawDatabase()!);
   logResult(db, logsPath, result);
   return result;
 }
@@ -153,7 +159,7 @@ function checkMemory(db: VaultDB, logsPath: string, itemUid: string, stray: stri
   if (isGone && !relinked) return { relinked, state: 'behind' };
 
   const text = readFileSync(item.vaultPath!, 'utf-8');
-  if (text === renderMemoryFile(item)) {
+  if (text === renderMemoryFile(item, listSupersedes(db, itemUid))) {
     // Moves it to its folder, in case it wasn't there.
     return { relinked, state: relinked ? 'behind' : 'fine' };
   }
@@ -181,12 +187,18 @@ function takeIn(db: VaultDB, logsPath: string, itemUid: string): boolean {
       by: VAULT_ITSELF,
       log: { actionType: 'update', message: `Took in the newer text of its file: ${file.memory.title}` },
     });
+    takeInSupersedes(db, file.memory);
     return true;
   }).result;
 }
 
+/** A file without any may come from a Vault that didn't know them, so nothing is undone. */
+function takeInSupersedes(db: VaultDB, { itemUid, supersedes }: MemoryInFile): void {
+  if (supersedes.length > 0) linkOlder(db, itemUid, supersedes);
+}
+
 function toColumns(memory: MemoryInFile): Partial<typeof memoryItems.$inferInsert> {
-  const { itemUid: _, createdAt: __, keywords, tags, nextSteps, relatedItemIds, relatedFiles, ...columns } = memory;
+  const { itemUid: _, createdAt: __, supersedes: ___, keywords, tags, nextSteps, relatedItemIds, relatedFiles, ...columns } = memory;
   return {
     ...columns,
     keywordsJson: JSON.stringify(keywords),
@@ -242,6 +254,7 @@ function addMemory(
   if (isSavedAlready(db, memory, text)) return 'The same memory is already there.';
 
   insertMemory(db, { ...memory, project, vaultPath: path, lastAccessedAt: null, accessCount: 0, useCount: 0 });
+  takeInSupersedes(db, memory);
   logActivity(db, logsPath, {
     sourceClient: VAULT_ITSELF,
     project,
@@ -322,7 +335,7 @@ function logResult(db: VaultDB, logsPath: string, result: FileCheckResult): void
   if (isNews || known.size !== result.left.length) setSetting(db, LEFT_KEY, result.left.map(({ path }) => path));
 
   const repaired = [result.found, result.written, result.takenIn, result.added, result.setAside];
-  if (!isNews && repaired.every((list) => list.length === 0)) return;
+  if (!isNews && !result.searchRepaired && repaired.every((list) => list.length === 0)) return;
   logActivity(db, logsPath, {
     sourceClient: VAULT_ITSELF,
     actionType: 'update',
@@ -335,12 +348,14 @@ function logResult(db: VaultDB, logsPath: string, result: FileCheckResult): void
       takenIn: result.takenIn,
       added: result.added,
       left: result.left,
+      searchRepaired: result.searchRepaired,
     },
   });
 }
 
 /** What the check did, in a sentence or a few. */
-export function describeFileCheck({ checked, found, written, setAside, takenIn, added, left, waiting }: FileCheckResult): string {
+export function describeFileCheck(result: FileCheckResult): string {
+  const { checked, found, written, setAside, takenIn, added, left, waiting, searchRepaired } = result;
   const files = (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`;
   const memories = (count: number) => `${count} ${count === 1 ? 'memory' : 'memories'}`;
   const parts = [
@@ -351,6 +366,7 @@ export function describeFileCheck({ checked, found, written, setAside, takenIn, 
     added.length > 0 && `Added ${memories(added.length)} again from a file.`,
     left.length > 0 && `Left ${files(left.length)} alone.`,
     waiting.length > 0 && `${files(waiting.length)} can't be written now. Vault tries again at its next start.`,
+    searchRepaired && 'Built the search index again.',
   ].filter(Boolean);
   return [`Checked the files of ${memories(checked)}.`, ...(parts.length > 0 ? parts : ['Everything is in order.'])].join(' ');
 }

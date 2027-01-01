@@ -80,6 +80,19 @@ export interface MemoryItem {
   outcome: OutcomeValue | null;
 }
 
+/** Names a memory without its text. */
+export interface MemoryReference {
+  itemUid: string;
+  title: string;
+  createdAt: string;
+}
+
+/** A memory in a list. */
+export interface ListedMemory extends MemoryItem {
+  /** The memory that counts now in the place of this one. */
+  replacedBy: MemoryReference | null;
+}
+
 // ---------------------------------------------------------------------------
 // Save Input
 // ---------------------------------------------------------------------------
@@ -100,12 +113,18 @@ export interface SaveMemoryInput {
   nextSteps?: string[];
   relatedItemIds?: string[];
   relatedFiles?: string[];
+  /** IDs of older memories of this project that no longer count. */
+  supersedes?: string[];
 }
 
 // ---------------------------------------------------------------------------
 // Update Memory Input
 // ---------------------------------------------------------------------------
-export type MemoryUpdates = Omit<Partial<MemoryItem>, 'status'> & { status?: StatusInput };
+export type MemoryUpdates = Omit<Partial<MemoryItem>, 'status'> & {
+  status?: StatusInput;
+  /** All that this memory replaces. An empty list undoes it. */
+  supersedes?: string[];
+};
 
 // ---------------------------------------------------------------------------
 // Save Result
@@ -121,7 +140,11 @@ export interface SaveMemoryResult {
   /** The same memory was there, and nothing was saved again. `item` is the one that was there. */
   alreadySaved: boolean;
   /** With `alreadySaved`: fields of the input that the memory doesn't have. They were not added. */
-  notApplied: Array<'tags' | 'keywords' | 'relatedFiles' | 'relatedItemIds' | 'priority' | 'routineType' | 'status'>;
+  notApplied: Array<
+    'tags' | 'keywords' | 'relatedFiles' | 'relatedItemIds' | 'priority' | 'routineType' | 'status' | 'supersedes'
+  >;
+  /** For a decision: older ones about the same thing that still count. It may replace them. */
+  mayReplace: MemoryReference[];
   /** The memory is saved, but its Markdown file couldn't be written yet. Vault tries again at its next start. */
   filePending: boolean;
   message: string;
@@ -163,9 +186,45 @@ export interface RecallQuery {
 // ---------------------------------------------------------------------------
 export interface RecallMatch {
   item: MemoryItem;
+  /** How much of the question the memory has, from 0 to 100. Without a question: points for the start of a session. */
   score: number;
   reasons: string[];
-  signals: Record<string, number>;
+  /** The words of the question that the memory has. */
+  matchedWords: string[];
+  /** Older memories that this one stands for now. */
+  replaces: MemoryReference[];
+}
+
+/** How well the best result of a recall fits the question. */
+export type MatchStrength = 'strong' | 'weak' | 'none';
+
+// ---------------------------------------------------------------------------
+// Recall Check
+// ---------------------------------------------------------------------------
+export interface RecallCheckOptions {
+  /** Only the questions asked in this project. */
+  project?: string;
+  /** At most this many questions, the latest first. 200 when left out. */
+  limit?: number;
+}
+
+/** How well the questions from the activity log are answered now. */
+export interface RecallCheck {
+  /** Different questions. The same words in the same project are one. */
+  questions: number;
+  strong: number;
+  weak: number;
+  none: number;
+  /** Those without a strong match, the latest first. */
+  unclear: UnclearQuestion[];
+}
+
+export interface UnclearQuestion {
+  project: string | null;
+  question: string;
+  keywords: string[];
+  match: Exclude<MatchStrength, 'strong'>;
+  note: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -179,13 +238,18 @@ export interface MemoryPack {
   related: MemoryItem[];
   proactive: MemoryItem[];
   topMatches: RecallMatch[];
+  /** How well the best result fits. Not there without a question. It is a label: weak results are in `topMatches`, too. */
+  match?: MatchStrength;
+  /** What to tell whoever asked, unless the match is strong. */
+  matchNote?: string;
+  /** How many memories have any of the words. Without a question, how many there are. */
   totalCandidates: number;
   topScore: number;
   contextSummary?: string;
   /** Set when AI is on but couldn't help with this recall: what it didn't do. */
   aiNote?: string;
   /**
-   * Strong query matches from OTHER projects when recall is project-scoped.
+   * Clear matches from OTHER projects when recall is project-scoped.
    * Kept apart from topMatches so project results are never diluted.
    */
   crossProject?: RecallMatch[];
@@ -369,6 +433,8 @@ export interface FileCheckResult {
   left: Array<{ path: string; reason: string }>;
   /** Files that can't be written now. Vault tries again at its next start. */
   waiting: string[];
+  /** The search index didn't match the memories, and was built again. */
+  searchRepaired: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -411,18 +477,11 @@ export interface RestoredMemory extends WrittenMemory {
 // ---------------------------------------------------------------------------
 // Memory Item Detail
 // ---------------------------------------------------------------------------
-export interface MemoryItemDetail extends MemoryItem {
+export interface MemoryItemDetail extends ListedMemory {
   /** How many versions the history has. */
   olderVersions: number;
-}
-
-// ---------------------------------------------------------------------------
-// Ranked Candidate
-// ---------------------------------------------------------------------------
-export interface RankedCandidate {
-  item: MemoryItem;
-  score: number;
-  signals: Record<string, number>;
+  /** What this memory says it replaces. */
+  supersedes: MemoryReference[];
 }
 
 // ---------------------------------------------------------------------------
@@ -1472,6 +1531,8 @@ export interface ProjectBriefing {
   proactiveContext: MemoryItem[];
   /** How many memories each section would hold without the limit. */
   totals: Record<BriefingSection, number>;
+  /** Memories left out of every section, because a newer one replaced them. */
+  replacedLeftOut: number;
 }
 
 // ---------------------------------------------------------------------------

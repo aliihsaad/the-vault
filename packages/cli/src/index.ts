@@ -6,7 +6,7 @@
 
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { Vault, describeFileCheck, MEMORY_TYPES, STATUS_VALUES, PRIORITY_VALUES, SOURCE_APPS } from '@the-vault/core';
+import { Vault, describeFileCheck, MEMORY_TYPES, STATUS_VALUES, PRIORITY_VALUES, SOURCE_APPS, type RecallCheck, type RecallMatch } from '@the-vault/core';
 
 const program = new Command();
 const vault = new Vault();
@@ -14,6 +14,34 @@ const vault = new Vault();
 function fail(what: string, error: unknown): never {
   console.error(chalk.red(what), error instanceof Error ? error.message : error);
   process.exit(1);
+}
+
+function printMatches(heading: string, matches: RecallMatch[]): void {
+  if (matches.length === 0) return;
+  console.log(chalk.bold.cyan(`  ${heading}:`));
+  for (const { item, score, reasons, replaces } of matches) {
+    console.log(chalk.dim(`    • [${item.memoryType}] ${item.title} (${score}: ${reasons.join(', ')}) — ${item.summary.slice(0, 80)}`));
+    if (replaces.length > 0) console.log(chalk.dim(`      replaces ${replaces.map(({ title }) => title).join(', ')}`));
+  }
+  console.log();
+}
+
+function printRecallCheck({ questions, strong, weak, none, unclear }: RecallCheck): void {
+  if (questions === 0) {
+    console.log(chalk.yellow('The activity log has no questions to ask again.'));
+    return;
+  }
+  const share = (count: number) => `${count} (${Math.round((count / questions) * 100)}%)`;
+  console.log(chalk.green(`Asked ${questions} different questions from the activity log again:`));
+  console.log(`  strong ${share(strong)}, weak ${share(weak)}, none ${share(none)}\n`);
+
+  if (unclear.length === 0) return;
+  console.log(chalk.bold.cyan('  Without a clear answer, the latest first:'));
+  for (const { project, question, keywords, match, note } of unclear) {
+    const asked = [question, keywords.length > 0 ? `(keywords: ${keywords.join(', ')})` : ''].filter(Boolean).join(' ');
+    console.log(`    • [${match}] ${project ?? 'all projects'}: ${asked}`);
+    console.log(chalk.dim(`      ${note}`));
+  }
 }
 
 program
@@ -128,6 +156,7 @@ program
           console.log(chalk.dim(`    Subject: ${item.subject}`));
           console.log(chalk.dim(`    Summary: ${item.summary.slice(0, 100)}${item.summary.length > 100 ? '...' : ''}`));
           console.log(chalk.dim(`    Tags: ${item.tags.join(', ')} | Status: ${item.status} | Priority: ${item.priority}`));
+          if (item.replacedBy) console.log(chalk.yellow(`    Replaced by: ${item.replacedBy.title} (${item.replacedBy.itemUid})`));
           console.log();
         }
       }
@@ -143,7 +172,7 @@ program
 // ============================================================================
 program
   .command('recall')
-  .description('Smart recall — get ranked relevant memory')
+  .description('Find the memories that answer a question, best first')
   .option('-p, --project <project>', 'Project context')
   .option('-s, --subject <subject>', 'Subject hint')
   .option('-k, --keywords <keywords>', 'Comma-separated keywords')
@@ -166,8 +195,10 @@ program
         const suggestion = closest.length > 0 ? ` Did you mean ${closest.join(' or ')}?` : '';
         console.log(chalk.yellow(`There is no project named "${name}".${suggestion}`));
       }
-      console.log(chalk.green(`Recall complete (${pack.totalCandidates} candidates, top score: ${pack.topScore}):\n`));
+      const strength = pack.match ? `${pack.match} match, ` : '';
+      console.log(chalk.green(`Recall complete (${strength}${pack.totalCandidates} candidates, top score: ${pack.topScore}):\n`));
 
+      if (pack.matchNote) console.log(chalk.yellow(`  ${pack.matchNote}\n`));
       if (pack.aiNote) console.log(chalk.yellow(`  ${pack.aiNote}\n`));
 
       if (pack.contextSummary) {
@@ -176,42 +207,32 @@ program
         console.log();
       }
 
-      if (pack.decisions.length > 0) {
-        console.log(chalk.bold.cyan('  Decisions:'));
-        for (const d of pack.decisions) {
-          console.log(chalk.dim(`    • ${d.title} — ${d.summary.slice(0, 80)}`));
-        }
-        console.log();
-      }
-      if (pack.plans.length > 0) {
-        console.log(chalk.bold.cyan('  Plans:'));
-        for (const p of pack.plans) {
-          console.log(chalk.dim(`    • ${p.title} — ${p.summary.slice(0, 80)}`));
-        }
-        console.log();
-      }
-      if (pack.summaries.length > 0) {
-        console.log(chalk.bold.cyan('  Summaries/Sessions:'));
-        for (const s of pack.summaries) {
-          console.log(chalk.dim(`    • ${s.title} — ${s.summary.slice(0, 80)}`));
-        }
-        console.log();
-      }
-      if (pack.other.length > 0) {
-        console.log(chalk.bold.cyan('  Other:'));
-        for (const o of pack.other) {
-          console.log(chalk.dim(`    • [${o.memoryType}] ${o.title} — ${o.summary.slice(0, 80)}`));
-        }
-        console.log();
-      }
-
-      if (pack.summaries.length + pack.decisions.length + pack.plans.length + pack.other.length === 0) {
-        console.log(chalk.yellow('  No relevant memories found.'));
-      }
+      printMatches('Best matches', pack.topMatches);
+      printMatches('From other projects', pack.crossProject ?? []);
 
       vault.close();
     } catch (error) {
       fail('✗ Recall failed:', error);
+    }
+  });
+
+// ============================================================================
+// Command: recall-check
+// ============================================================================
+program
+  .command('recall-check')
+  .description('Ask the questions from the activity log again, and count how well they are answered')
+  .option('-p, --project <project>', 'Only the questions asked in this project')
+  .option('-l, --limit <limit>', 'How many different questions, the latest first', '200')
+  .action((opts) => {
+    try {
+      const limit = Number(opts.limit);
+      if (!Number.isInteger(limit) || limit < 1) throw new Error('--limit has to be a whole number of at least 1');
+      vault.initialize();
+      printRecallCheck(vault.checkRecall({ project: opts.project, limit }));
+      vault.close();
+    } catch (error) {
+      fail('✗ Recall check failed:', error);
     }
   });
 

@@ -9,9 +9,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getRawDatabase } from '../database/connection.js';
 import { Vault } from '../vault.js';
-import { setEnrichmentClient } from './enrichment.service.js';
-import { rankCandidates } from './ranking.service.js';
-import type { EnrichmentClient } from './openrouter-client.js';
+import { rankForSessionStart } from './ranking.service.js';
 import type { MemoryItem, SaveMemoryInput } from '../types/index.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -27,7 +25,6 @@ describe('counting use', () => {
   });
 
   afterEach(async () => {
-    setEnrichmentClient(null);
     await settle();
     vault.reset();
     rmSync(root, { recursive: true, force: true });
@@ -63,7 +60,7 @@ describe('counting use', () => {
 
       for (let round = 0; round < 12; round += 1) {
         const pack = await vault.recallContext({ project: 'Shop', queryText: 'zzqx wvvk' });
-        expect(pack.topMatches).toHaveLength(3);
+        expect(pack).toMatchObject({ match: 'none', topMatches: [] });
       }
 
       for (const uid of uids) {
@@ -82,15 +79,6 @@ describe('counting use', () => {
       expect(read(match).useCount).toBe(2);
       expect(read(match).lastAccessedAt).not.toBeNull();
       expect(read(other)).toMatchObject({ useCount: 0, lastAccessedAt: null });
-    });
-
-    it('does not count a weak hit such as one shared tag', async () => {
-      const uid = save({ tags: ['backend'] });
-
-      const pack = await vault.recallContext({ project: 'Shop', tags: ['backend'] });
-
-      expect(pack.topMatches[0]?.signals.tagOverlap).toBeGreaterThan(0);
-      expect(read(uid).useCount).toBe(0);
     });
 
     it('does not count a recall without a question', async () => {
@@ -112,32 +100,14 @@ describe('counting use', () => {
       expect(read(linked).useCount).toBe(0);
     });
 
-    it('counts a match that is shown from another project', async () => {
+    it('does not count a match that is shown from another project', async () => {
       const elsewhere = save({ project: 'Blog' });
       save({ title: 'Checkout redesign', subject: 'checkout', summary: 'New layout.' });
 
       const pack = await vault.recallContext({ project: 'Shop', queryText: 'login redirect' });
 
       expect(pack.crossProject?.map((match) => match.item.itemUid)).toEqual([elsewhere]);
-      expect(read(elsewhere).useCount).toBe(1);
-    });
-
-    it('is not fooled by the score an AI gives', async () => {
-      const uids = ['Login redirect loop', 'Checkout redesign', 'Database backups'].map((title) => save({ title }));
-      setEnrichmentClient({
-        isAvailable: () => true,
-        complete: async () => ({
-          text: '[{"idx":0,"score":100},{"idx":1,"score":100},{"idx":2,"score":100}]',
-          model: 'mock',
-          finishReason: 'stop',
-          usage: { promptTokens: 0, completionTokens: 0 },
-        }),
-      } as EnrichmentClient);
-
-      const pack = await vault.recallContext({ project: 'Shop', queryText: 'zzqx wvvk' });
-
-      expect(pack.topScore).toBeGreaterThan(90);
-      expect(uids.map((uid) => read(uid).useCount)).toEqual([0, 0, 0]);
+      expect(read(elsewhere).useCount).toBe(0);
     });
   });
 
@@ -172,7 +142,10 @@ describe('counting use', () => {
     set(uid, 'access_count', 3);
     set(uid, 'use_count', 3);
 
-    expect(rankCandidates([read(uid)], { project: 'Shop' })[0].signals.highAccess).toBeGreaterThan(0);
+    const points = () => rankForSessionStart([read(uid)])[0]!.score;
+    const often = points();
+    set(uid, 'use_count', 2);
+    expect(often).toBeGreaterThan(points());
   });
 
   describe('protection from archiving', () => {

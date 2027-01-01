@@ -7,6 +7,7 @@ import type {
   GraphifyRecallContextResult,
 } from '@the-vault/core';
 import { loopIdentity, recallScope } from './loop-replies.js';
+import { describeMatch, groupByKind, matchStrength, OTHER_WORDS } from './recall-replies.js';
 import { describeError } from './tool-errors.js';
 
 export const GRAPHIFY_MCP_TOOL_NAMES = [
@@ -358,13 +359,13 @@ export function registerGraphifyMcpTools(
 
   registerTool(
     'vault_recall_with_graph_context',
-    'Combine Vault memory recall with optional Graphify graph context, returning budgeted likely files, central nodes, paths, report snippets, freshness warnings, and next file reads.',
+    'Combine Vault memory recall with optional Graphify graph context, returning budgeted likely files, central nodes, paths, report snippets, freshness warnings, and next file reads. match says how well the best memory answers the question, as in vault_recall_context.',
     {
       project: z.string().describe('Project name'),
-      subject: z.string().optional().describe('Memory subject to match'),
-      keywords: z.array(z.string()).optional().describe('Memory keywords to match'),
-      tags: z.array(z.string()).optional().describe('Memory tags to match'),
-      query_text: z.string().optional().describe('Natural language query text'),
+      subject: z.string().optional().describe('What the question is about'),
+      keywords: z.array(z.string()).optional().describe(OTHER_WORDS),
+      tags: z.array(z.string()).optional().describe('More words to look for. They do not filter'),
+      query_text: z.string().optional().describe('The question, in natural language'),
       limit: z.number().optional().describe('Max Vault recall results'),
       max_tokens: z.number().optional().describe('Approximate maximum context budget'),
       max_files: z.number().optional().describe('Maximum suggested files/tests'),
@@ -588,7 +589,6 @@ function readOptionalBuildMode(value: unknown): 'fast' | 'full' | 'semantic' | u
 // serialization boundary).
 
 const RECALL_TOP_MATCH_CAP = 5;
-const RECALL_BUCKET_CAP = 3;
 const RECALL_OPEN_LOOP_CAP = 5;
 const RECALL_SUMMARY_CHARS = 220;
 
@@ -724,16 +724,18 @@ function formatRecallWithGraphContext(value: unknown): Record<string, unknown> {
 
 function formatRecallPack(pack: GraphifyRecallContextResult['recall']): Record<string, unknown> {
   const openLoops = pack.openLoops.slice(0, RECALL_OPEN_LOOP_CAP);
+  const { decisions, plans } = groupByKind(pack);
   return {
+    ...matchStrength(pack),
     total_candidates: pack.totalCandidates,
     top_score: pack.topScore,
     context_summary: truncateSummary(pack.contextSummary, RECALL_SUMMARY_CHARS),
     top_matches: pack.topMatches.slice(0, RECALL_TOP_MATCH_CAP).map((match) => ({
       ...briefMemoryItem(match.item),
-      score: match.score,
+      ...describeMatch(match),
     })),
-    decisions: pack.decisions.slice(0, RECALL_BUCKET_CAP).map(briefMemoryItem),
-    plans: pack.plans.slice(0, RECALL_BUCKET_CAP).map(briefMemoryItem),
+    decisions,
+    plans,
     ...recallScope(pack, openLoops.length),
     open_loops: openLoops.map((loop) => ({
       uid: loop.itemUid,

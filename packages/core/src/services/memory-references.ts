@@ -1,9 +1,9 @@
 // ============================================================================
 // Vault — Memory References
-// How many other memories point at each memory.
+// Which memories point at which, and how many at each.
 // ============================================================================
 
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { memoryItems, memoryLinks } from '../database/schema.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type * as schema from '../database/schema.js';
@@ -16,6 +16,20 @@ export const MANY_REFERENCES = 3;
 export interface Reference {
   source: string;
   target: string;
+}
+
+/** Links from a memory to the older ones that it replaces. */
+export const REPLACES = eq(memoryLinks.linkType, 'supersedes');
+
+/** What a memory says it replaces, as its file has it. */
+export function listSupersedes(db: DB, itemUid: string): string[] {
+  return db
+    .select({ older: memoryLinks.targetItemId })
+    .from(memoryLinks)
+    .where(and(REPLACES, eq(memoryLinks.sourceItemId, itemUid)))
+    .orderBy(memoryLinks.id)
+    .all()
+    .map(({ older }) => older);
 }
 
 /** Every reference, however it was made. */

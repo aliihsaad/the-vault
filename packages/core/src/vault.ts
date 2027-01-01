@@ -59,6 +59,7 @@ import {
 } from './config/settings.js';
 import { saveMemory } from './services/save.service.js';
 import { findMemory, recallContext, getLatest, getMemoryDetail } from './services/retrieve.service.js';
+import { checkRecall } from './services/recall-check.service.js';
 import {
   updateMemory,
   archiveMemory,
@@ -210,6 +211,8 @@ import type {
   SaveMemoryInput,
   SaveMemoryResult,
   FindMemoryQuery,
+  RecallCheck,
+  RecallCheckOptions,
   RecallQuery,
   MemoryItem,
   MemoryUpdates,
@@ -218,6 +221,7 @@ import type {
   MemoryHistory,
   MemoryVersion,
   RestoredMemory,
+  ListedMemory,
   MemoryItemDetail,
   MemoryPack,
   OpenLoop,
@@ -560,7 +564,7 @@ export class Vault {
   /**
    * Search/filter memory items.
    */
-  findMemory(query: FindMemoryQuery): MemoryItem[] {
+  findMemory(query: FindMemoryQuery): ListedMemory[] {
     this.ensureInitialized();
     return findMemory(this.db, this.inKnownProject(query));
   }
@@ -574,6 +578,14 @@ export class Vault {
     return recallContext(this.db, this.logsPath, query);
   }
 
+  /**
+   * Asks the questions from the activity log again, and counts how well they are answered.
+   */
+  checkRecall(options?: RecallCheckOptions): RecallCheck {
+    this.ensureInitialized();
+    return checkRecall(this.db, options);
+  }
+
   async buildProjectContextPack(input: ProjectContextPackInput): Promise<ProjectContextPack> {
     this.ensureInitialized();
     return buildProjectContextPack(this, input);
@@ -582,7 +594,7 @@ export class Vault {
   /**
    * Get the N most recent memory items.
    */
-  getLatest(project?: string, limit?: number, options?: RetrievalActivityOptions): MemoryItem[] {
+  getLatest(project?: string, limit?: number, options?: RetrievalActivityOptions): ListedMemory[] {
     this.ensureInitialized();
     const startTime = Date.now();
     const projectName = this.knownProjectName(project);

@@ -1692,7 +1692,7 @@ async function buildRecallMemoryContext(input: RecallMemoryContextInput): Promis
 
   if (topMatches.length === 0) {
     return {
-      memoryContext: '',
+      memoryContext: pack.matchNote ?? '',
       totalCandidates: pack.totalCandidates,
       topMatches: 0,
       expandedDetails: 0,
@@ -1770,12 +1770,14 @@ function formatCompactRecallContext(
 
   return [
     'Vault recall snapshot:',
+    pack.matchNote ?? '',
     pack.contextSummary ? `Summary: ${pack.contextSummary}` : '',
     pack.aiNote ?? '',
     `Candidates scanned: ${pack.totalCandidates}`,
     ...items.map((match) => {
       const reasonText = match.reasons.length > 0 ? ` | why: ${match.reasons.join(', ')}` : '';
-      return `- ${match.item.title} [${match.item.project}] (${match.item.memoryType}, ${match.score.toFixed(1)}) :: ${collapseText(match.item.summary, 140)}${reasonText}`;
+      const replacesText = match.replaces.length > 0 ? ` | replaces: ${match.replaces.map(({ title }) => title).join(', ')}` : '';
+      return `- ${match.item.title} [${match.item.project}] (${match.item.memoryType}, ${match.score.toFixed(1)}) :: ${collapseText(match.item.summary, 140)}${reasonText}${replacesText}`;
     }),
     related.length > 0 ? 'Related cues:' : '',
     ...related.map((item) => `- ${item.title} [${item.project}] :: ${collapseText(item.summary, 120)}`),

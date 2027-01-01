@@ -8,10 +8,12 @@ import { createHash } from 'node:crypto';
 import { eq, inArray, or } from 'drizzle-orm';
 import { getRawDatabase } from '../database/connection.js';
 import { memoryItems, memoryLinks } from '../database/schema.js';
+import { withSearchIndex } from '../database/search-index.js';
 import { answerOrigin, requireUser } from './actor.service.js';
 import { logActivity } from './log.service.js';
 import { queueFiles, runFileQueue, type FileJob } from './memory-file-queue.service.js';
 import { listReferences } from './memory-references.js';
+import { closeGaps } from './memory-replacement.service.js';
 import type { MemoryRow } from './memory-record.js';
 import { OpenLoopServiceError } from './open-loop-errors.js';
 import type { MemoryType } from '../rules/controlled-values.js';
@@ -29,7 +31,8 @@ export function planMemoryDeletion(db: DB, itemUids: string[]): MemoryDeletionPl
 export function deleteMemories(db: DB, logsPath: string, input: DeleteMemoriesInput): DeleteMemoriesResult {
   requireUser(input.actor, 'delete memories for good');
 
-  const { deleted, referring, jobs } = getRawDatabase()!.transaction(() => {
+  const raw = getRawDatabase()!;
+  const deletion = raw.transaction(() => {
     const { rows, referring, plan } = readDeletion(db, input.itemUids);
     if (input.expected !== undefined && input.expected !== plan.fingerprint) {
       throw new OpenLoopServiceError(
@@ -48,7 +51,8 @@ export function deleteMemories(db: DB, logsPath: string, input: DeleteMemoriesIn
     queueFiles(db, jobs);
     for (const row of rows) recordDeletion(db, logsPath, row, input);
     return { deleted, referring, jobs };
-  }).immediate();
+  });
+  const { deleted, referring, jobs } = withSearchIndex(raw, () => deletion.immediate());
 
   return { deleted, referencesRemoved: referring, filesWaiting: runFileQueue(db, jobs).waiting };
 }
@@ -103,6 +107,7 @@ function describeObstacle(itemUid: string, row: MemoryRow | undefined): string |
 /** Returns the file work this makes. The memories keep their dates, because nobody edited them. */
 function forgetReferences(db: DB, deleted: string[]): FileJob[] {
   const gone = new Set(deleted);
+  const standIns = new Set(closeGaps(db, deleted));
   db.delete(memoryLinks)
     .where(or(inArray(memoryLinks.sourceItemId, deleted), inArray(memoryLinks.targetItemId, deleted)))
     .run();
@@ -111,9 +116,11 @@ function forgetReferences(db: DB, deleted: string[]): FileJob[] {
     .flatMap(({ itemUid, related }): FileJob[] => {
       const before = JSON.parse(related || '[]') as string[];
       const after = before.filter((uid) => !gone.has(uid));
-      if (gone.has(itemUid) || after.length === before.length) return [];
-      db.update(memoryItems).set({ relatedItemIdsJson: JSON.stringify(after) }).where(eq(memoryItems.itemUid, itemUid)).run();
-      return [{ kind: 'write', itemUid }];
+      if (gone.has(itemUid)) return [];
+      if (after.length < before.length) {
+        db.update(memoryItems).set({ relatedItemIdsJson: JSON.stringify(after) }).where(eq(memoryItems.itemUid, itemUid)).run();
+      }
+      return after.length < before.length || standIns.has(itemUid) ? [{ kind: 'write', itemUid }] : [];
     });
 }
 

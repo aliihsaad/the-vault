@@ -193,14 +193,29 @@ If a project's graph is missing or stale (check `vault_graphify_status`), fall b
 - You feel uncertain about prior context or decisions
 - You need architecture or convention context for a project
 
-**How to recall:**
+**How to recall:** ask your question, and add 3 to 6 other words for the same thing.
+
 ```js
 vault_recall_context({
   project: "<project name>",
-  keywords: ["relevant", "terms"],
-  query_text: "<what you need, in plain words>"
+  query_text: "why do people get logged out",
+  keywords: ["session", "expired", "token"]
 })
 ```
+
+Vault looks for words, not for meanings. Without the extra words, this question misses a memory about an expired session token. Think of the words the memory would use. For a name from the code, such as `recallContext`, add its words too. At the start of a session, give only the project: you get what matters most in it.
+
+**Look at `match` before you use the results:**
+
+| `match` | What to do |
+|---|---|
+| `strong` | The first result most likely answers the question |
+| `weak` | Nothing saved clearly answers it, and `match_note` names the words that are missing. Ask once more with other words. Is it still weak? Then treat it as not saved, and never present these results as the answer |
+| `none` | No memory has any of the words. Ask once more with other words, or treat it as not saved |
+
+- `replaces` under a result names older memories that it took the place of. Follow the result, not those.
+- `top_matches` holds the memories. Groups such as `decisions` only list their IDs.
+- `cross_project_matches` are clear answers from other projects. Say which project they come from.
 
 If the reply has `unknown_project`, no project has that name and nothing in it was searched. Check the closest names it suggests.
 
@@ -346,7 +361,7 @@ How to work with it:
 **Do NOT save:**
 
 - ❌ Trivial filler or small fixes
-- ❌ Duplicates of already-saved content
+- ❌ Duplicates of already-saved content. Recall first: correct the memory that is there, or replace it
 - ❌ Incomplete fragments with no reuse value
 - ❌ Conversations that didn't reach a conclusion
 - ❌ Every single session automatically — be selective
@@ -385,7 +400,7 @@ When saving, always provide:
 3. **memory_type** — Choose from: `session`, `summary`, `decision`, `plan`, `artifact`, `handoff`, `reference`
 4. **subject** — The one specific topic: "SwiftFlow login redirect bug", not just "bug"
 5. **summary** — A concise, reusable description (2-5 sentences)
-6. **keywords** — 3-8 search-friendly terms: `["login", "redirect", "auth", "middleware"]`
+6. **keywords** — 3-8 words someone may search with. Put in the ones your text doesn't have: `["login", "signed out", "auth", "middleware"]`
 7. **tags** — Classification labels: `["bug", "backend", "auth"]`
 
 **Optionally:**
@@ -449,6 +464,36 @@ Change a memory only through these tools. Its Markdown file is a copy that Vault
 
 ---
 
+## When a Decision Changes
+
+Correct a memory when it was wrong. When it was right and the decision changed, save the new decision and say which one it replaces:
+
+```js
+vault_save_memory({
+  title: "Use Postgres for the shop",
+  project: "<project name>",
+  memory_type: "decision",
+  subject: "Database choice",
+  summary: "The shop moves to Postgres, because the bouquet options need JSON queries.",
+  keywords: ["database", "postgres", "json"],
+  tags: ["architecture"],
+  source_app: "claude",
+  supersedes: ["<older memory ID>"]
+})
+```
+
+Recall then shows the new one in the old one's place. The old one stays as it is, and its open steps stay open. This works for every type of memory, within one project.
+
+**`may_replace` in the reply** names older decisions about the same thing. Look at them. If the new one takes the place of one, say so. If not, there is nothing to do:
+
+```js
+vault_update_memory({ item_uid: "<memory ID>", supersedes: ["<older memory ID>"] })
+```
+
+The list replaces the one before, and `supersedes: []` undoes it.
+
+---
+
 ## Subject vs Keywords vs Tags
 
 These are different and must not be confused:
@@ -456,18 +501,18 @@ These are different and must not be confused:
 | Field | Purpose | Example |
 |---|---|---|
 | **subject** | The one main topic name | "SwiftFlow login redirect bug" |
-| **keywords** | Short search terms | `["login", "redirect", "auth"]` |
+| **keywords** | Words someone may search with, above all those the text doesn't have | `["login", "signed out", "auth"]` |
 | **tags** | Classification labels | `["bug", "backend", "auth"]` |
 
 ---
 
 ## Promoting Memories
 
-`promoted` is a label next to the status. It makes a memory rank higher in recall and keeps it from being archived automatically. It doesn't change the status: an open loop stays open and a closed one stays closed.
+`promoted` is a label next to the status. It puts a memory near the top at the start of a session, moves it up a little when a question matches it, and keeps it from being archived automatically. It doesn't change the status: an open loop stays open and a closed one stays closed.
 
 - **Promote** with `vault_promote_memory` only when the user asks or agrees. Offer it for lasting decisions, conventions and key project knowledge, not for session notes, handoffs or work in progress. Say which memory you promoted.
 - **Undo** with `vault_update_memory({ item_uid: "<memory ID>", promoted: false })`.
-- **Suggestions:** Vault never promotes by itself. When a memory is opened or matched often, or several others refer to it, Vault adds a `promotion` suggestion. Bring it up as described under Suggestions.
+- **Suggestions:** Vault never promotes by itself. When a memory is often opened or the best answer, or several others refer to it, Vault adds a `promotion` suggestion. Bring it up as described under Suggestions.
 
 ---
 

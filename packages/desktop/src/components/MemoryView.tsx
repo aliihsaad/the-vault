@@ -5,6 +5,7 @@ import { matchesStatusFilter } from '../cockpit-metrics.js';
 import { buildDraft, changedFields, parseFlexibleList, parseLineList, parseTagLikeList, type MemoryDraft } from '../memory-form.js';
 import { DayGroupedList } from './DayGroupedList.js';
 import { MemoryHistory } from './MemoryHistory.js';
+import { MemoryReplacement } from './MemoryReplacement.js';
 
 const ROUTINE_TYPE_OPTIONS = [
   '',
@@ -1441,6 +1442,8 @@ export function MemoryView({
                         </div>
                       </div>
                     ) : null}
+
+                    <MemoryReplacement memory={selectedDetail} onOpen={(uid) => void handleSelectMemory(uid)} />
 
                     <MemoryHistory
                       memory={selectedDetail}

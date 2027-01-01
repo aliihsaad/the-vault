@@ -55,7 +55,7 @@ describe('project context pack service', () => {
         other: [],
         related: [],
         proactive: [],
-        topMatches: [{ item: recalled, score: 42, reasons: ['same project'], signals: {} }],
+        topMatches: [{ item: recalled, score: 42, reasons: ['same project'], matchedWords: [], replaces: [] }],
         totalCandidates: 1,
         topScore: 42,
         openLoops: [],

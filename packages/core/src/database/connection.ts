@@ -5,6 +5,7 @@
 
 import Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import { createSearchIndex } from './search-index.js';
 import * as schema from './schema.js';
 import { CLOSED_STATUS_VALUES } from '../rules/controlled-values.js';
 import { createHash } from 'node:crypto';
@@ -315,6 +316,7 @@ export function initializeSchema(dbPath: string): void {
   // on next start; new databases match the CREATE TABLE definition.
   applyAdditiveMigrations(raw);
   createHistorySchema(raw);
+  createSearchIndex(raw);
   createOpenLoopsSchema(raw);
   if (preMigrationState) {
     recordOpenLoopsMigration(raw, preMigrationState);

@@ -27,6 +27,8 @@ import { describeAiError, enrichAfterSave, isEnrichmentAvailable } from './enric
 import { schedulePostSaveDuties } from './agent-duties.service.js';
 import { updateMemory } from './memory-update.service.js';
 import { mapMemoryRow } from './memory-record.js';
+import { listSupersedes } from './memory-references.js';
+import { setSupersedes, suggestReplaced } from './memory-replacement.service.js';
 import { fileFollows, insertMemory, readMemoryRow, writeMemories } from './memory-write.service.js';
 import type { MemoryItem, SaveMemoryInput, SaveMemoryResult } from '../types/index.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -132,6 +134,7 @@ export function saveMemory(
     }
 
     insertMemory(db, item);
+    if (validated.supersedes.length > 0) setSupersedes(db, itemUid, validated.supersedes);
     registerTags(db, item.tags, timestamp);
     logActivity(db, logsPath, {
       sourceClient: item.sourceApp,
@@ -153,13 +156,17 @@ export function saveMemory(
     vaultPath: saved.vaultPath ?? '',
     openLoop: openLoopReason(saved, owningProject?.projectType),
     filePending,
+    mayReplace: suggestReplaced(db, saved),
   };
   if (same) {
     return {
       ...outcome,
       projectSuggestion: null,
       alreadySaved: true,
-      notApplied: listMissing(item, saved, input),
+      notApplied: [
+        ...listMissing(item, saved, input),
+        ...(includesAll(listSupersedes(db, saved.itemUid), validated.supersedes) ? [] : ['supersedes' as const]),
+      ],
       message: `This is already saved as "${saved.title}" (${saved.itemUid}), so nothing was saved again.`,
     };
   }
@@ -204,10 +211,14 @@ function findSameMemory(db: DB, item: MemoryItem): MemoryItem | null {
 /** What the input asks for and the memory doesn't have. More than asked for, such as tags from AI, is fine. */
 function listMissing(wanted: MemoryItem, existing: MemoryItem, input: SaveMemoryInput): SaveMemoryResult['notApplied'] {
   const lists = (['tags', 'keywords', 'relatedFiles', 'relatedItemIds'] as const)
-    .filter((field) => wanted[field].some((value) => !existing[field].includes(value)));
+    .filter((field) => !includesAll(existing[field], wanted[field]));
   const values = (['priority', 'routineType'] as const)
     .filter((field) => input[field] !== undefined && wanted[field] !== existing[field]);
   return [...lists, ...values, ...(wanted.promoted && !existing.promoted ? ['status' as const] : [])];
+}
+
+function includesAll(values: string[], wanted: string[]): boolean {
+  return wanted.every((value) => values.includes(value));
 }
 
 function registerTags(db: DB, names: string[], createdAt: string): void {

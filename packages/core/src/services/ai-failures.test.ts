@@ -81,7 +81,7 @@ describe('recall', () => {
     ['both', { scores: fail, summary: fail }, /re-rank.*summar.*own order/, false],
     ['the order', { scores: fail, summary: () => 'A summary.' }, /^AI could not re-rank.*own order/, true],
     ['the order, with a reply that is no list', { scores: () => 'Sure! Here are', summary: () => 'A summary.' }, /re-rank/, true],
-    ['the order, with a list without scores', { scores: () => '[]', summary: () => 'A summary.' }, /re-rank/, true],
+    ['the order, with a list without scores', { scores: () => '[{"idx": 0}]', summary: () => 'A summary.' }, /re-rank/, true],
     ['the summary', { scores: SCORES, summary: fail }, /^AI could not summarize/, true],
   ])('says so in one line when AI fails at %s', async (_, replies, note, isUsed) => {
     const ownOrder = await titles();

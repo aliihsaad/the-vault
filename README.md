@@ -74,19 +74,19 @@ Claude reviews, debugs, or continues the work
 ### Recall Funnel
 
 ```text
-Stored memories
+A question, with other words for the same thing
         |
         v
-Candidate search
+Word search in every part of every memory
         |
         v
-Ranking and pruning
+Best answer first, replaced decisions swapped for current ones
         |
         v
-Recall pack
+Strong match, weak match, or nothing saved
         |
         v
-Injected into agent context
+Recall pack in the agent's context
 ```
 
 ### Project Hygiene
@@ -203,7 +203,8 @@ The Vault is:
 | Area | What The Vault Provides |
 | --- | --- |
 | Structured memory | Saves typed records with project, subject, summary, tags, keywords, priority, status, related files, and next steps. |
-| Smart recall | Returns ranked memory packs using project match, keywords, tags, memory type, explicit memory UID matches, recency, promoted decisions, and related context. |
+| Smart recall | Searches every part of a memory for the words of a question, puts the best answer first, and says whether it is a strong match, a weak one, or nothing at all. |
+| Current decisions | A memory can say which older ones it replaces. Recall shows the current one and names the old ones, which stay saved. |
 | Graphify extension | Optional project graph integration that detects or installs Graphify, stores artifacts under Vault-managed paths, embeds real `graph.html`, and keeps the rest of Vault working when Graphify is missing or failed. |
 | Graph-aware recall | Combines Vault memory recall with Graphify context when a fresh or usable graph exists, while logging graph use, fallback reasons, and token-savings telemetry locally. |
 | Vault Collab extension | Optional live collaboration layer: provider-neutral sessions with roles, handoff inboxes, append-only discussions, lease-based ghost cleanup, policy packs, event registry, and permission-gated agent launch — surfaced in a desktop operator cockpit (Needs You plus Work / Agents / Events / Policy / Registry). Uses a separate local SQLite store and pull-based (`receive`) delivery. |
@@ -216,7 +217,7 @@ The Vault is:
 | Your yes | Vault asks you itself before an agent can delete a memory for good, merge projects, answer a suggestion, snooze a dedicated loop, or loosen a project's gate or type. The question opens in the client you are using. |
 | History | Every change to a memory's text keeps the version before it, with the date and who replaced it. You can put one back in the Memory Bank, and agents can with `vault_restore_memory_version`. |
 | File check | Once a day Vault compares every memory with its Markdown file and repairs what differs, without deleting anything. |
-| Promotion | A label for memories that matter long-term. It raises them in recall and keeps them from being archived automatically. Vault suggests memories in heavy use; you decide. |
+| Promotion | A label for memories that matter long-term. It puts them near the top at the start of a session and keeps them from being archived automatically. Vault suggests memories in heavy use; you decide. |
 | Task records | Queued task metadata, model routing, executor status, task results, retries, and saved summaries. |
 | Project momentum | Per-project week-over-week activity delta (↑/↓/inactive) shown on the Overview to make stagnating projects visible. |
 | Open loops panel | Unfinished work of every kind in one list: memories with next steps, open debugging entries, and dedicated loops. Sorted by a derived priority (high/medium/low), with the number of snoozed ones. |
@@ -490,21 +491,25 @@ High-quality memory improves future recall. Vague saves create vague recall pack
 
 ## Recall Model
 
-Recall is designed to return useful context, not every matching record. Ranking uses signals such as:
+**With a question,** Vault looks for its words in every part of a memory: title, subject, keywords, tags, summary, full text, next steps and related files. Rare words count more than common ones, and a word in the title more than one in the full text. Being promoted or recent adds at most 10% each, so an important memory about something else doesn't come first.
 
-- exact project match
-- subject and keyword overlap
-- tag overlap
-- memory type
-- priority
-- promoted or canonical status
-- recency
-- relationship expansion
-- lifecycle status
+Vault compares words, not meanings. Agents therefore add a few other words for the same thing in `keywords`, and the skills tell them to. Nothing leaves your computer for this.
 
-Promoted and canonical memories are intentionally boosted because they represent durable project truths.
+Every answer says how well it fits:
 
-Promoted is a label next to the status, so a promoted memory can still be an open loop. Only an explicit decision promotes a memory. When one was opened or really matched a question 10 times, or 3 others refer to it, Vault suggests it under Reviews, with at most 10 suggestions waiting. Reject one and it isn't suggested again.
+| `match` | Meaning |
+| --- | --- |
+| `strong` | The best result has at least 40% of the question, counting rare words more. |
+| `weak` | Something has a few of the words. `match_note` says which are missing. |
+| `none` | No memory has any of them. |
+
+**Without a question,** as at the start of a session, recall shows what matters most in the project: promoted and canonical memories, decisions, plans and recent work.
+
+**When a decision changes,** the new memory names the older one in `supersedes`. Recall, briefings and lists then show the current one, and recall names the one it replaced. Nothing is deleted, and it can be undone. After saving a decision, Vault names older ones that it may replace.
+
+To see how this works out for you, `vault recall-check` asks the questions from your activity log again. It counts strong, weak and missing answers, and lists the questions without a clear one. It changes nothing.
+
+Promoted is a label next to the status, so a promoted memory can still be an open loop. Only an explicit decision promotes a memory. When one was opened or was the clear answer to a question 10 times, or 3 others refer to it, Vault suggests it under Reviews, with at most 10 suggestions waiting. Reject one and it isn't suggested again.
 
 An open loop is unfinished work. There are two kinds, shown together in recall, in the lists and in the desktop app:
 
@@ -596,6 +601,7 @@ pnpm build
 pnpm --filter @the-vault/desktop dev
 pnpm --filter @the-vault/cli dev -- status
 pnpm --filter @the-vault/cli dev -- verify
+pnpm --filter @the-vault/cli dev -- recall-check
 pnpm --filter @the-vault/mcp-server dev
 pnpm setup:mcp
 ```

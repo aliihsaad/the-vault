@@ -12,7 +12,7 @@
 // they still count, because hiding them would lose them.
 // ============================================================================
 
-import { and, eq, inArray, ne, notInArray } from 'drizzle-orm';
+import { and, eq, inArray, ne, notInArray, or } from 'drizzle-orm';
 import { memoryItems, openLoops, projects } from '../database/schema.js';
 import {
   CLOSED_STATUS_VALUES,
@@ -172,6 +172,8 @@ function readMemoryLoops(db: DB, project?: string): OpenLoopRecord[] {
     .leftJoin(projects, eq(projects.name, memoryItems.project))
     .where(and(
       inArray(memoryItems.status, MEMORY_STATUSES_WITH_OPEN_STEPS),
+      // All that openLoopReason could accept, so that not every memory has to be read.
+      or(ne(memoryItems.nextStepsJson, '[]'), eq(memoryItems.routineType, 'debugging')),
       project ? eq(memoryItems.project, project) : undefined,
     ))
     .orderBy(memoryItems.id)

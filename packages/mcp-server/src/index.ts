@@ -13,6 +13,7 @@ import { registerConfirmedTools } from './confirmed-tools.js';
 import { registerHistoryTools } from './history-tools.js';
 import { fileState, memoryNotFound, repeatedSave } from './memory-replies.js';
 import { registerGraphifyMcpTools } from './graphify-tools.js';
+import { describeMatch, groupByKind, matchStrength, nameMemory, OTHER_WORDS, possiblyReplaced } from './recall-replies.js';
 import { registerOpenLoopsV2McpTools } from './open-loops-v2-tools.js';
 import { closingStepsFrom, describeSavedLoop, howToCloseDedicatedLoop, loopIdentity, recallScope } from './loop-replies.js';
 import { requireTypedProjectForAgentWrite } from './project-admission.js';
@@ -165,6 +166,8 @@ const server = new McpServer({
 });
 registerStrictly(server, openVault, RETIRED_FIELDS);
 
+/** Said once for saving and once for updating. */
+const SUPERSEDES = 'IDs of older memories of the same project that this one takes the place of. Recall then shows this one instead of them, and names them. They keep their text and status';
 const CREATED_FROM = 'Only include items created from this date (2026-12-31, local time) or timestamp on';
 const CREATED_TO = 'Only include items created up to and including this date (2026-12-31, local time) or timestamp';
 
@@ -173,7 +176,7 @@ const CREATED_TO = 'Only include items created up to and including this date (20
 // ============================================================================
 server.tool(
   'vault_save_memory',
-  'Save a structured memory item to an existing, classified Vault project. If the project does not exist, ask the user, then call vault_create_project. The reply says when the memory now counts as an open loop. Saving the same memory again is safe: the reply says already_saved and nothing is added twice.',
+  'Save a structured memory item to an existing, classified Vault project. If the project does not exist, ask the user, then call vault_create_project. The reply says when the memory now counts as an open loop, and which older decisions a new one may_replace. Saving the same memory again is safe: the reply says already_saved and nothing is added twice.',
   {
     title: z.string().describe('Human-readable title for the memory item'),
     project: z.string().describe('Project name this memory belongs to (always honoured; project_suggestion flags related files that point elsewhere)'),
@@ -191,6 +194,7 @@ server.tool(
     next_steps: z.array(z.string()).optional().describe('Outstanding follow-up actions. They make this memory an open loop until it is closed with vault_resolve_loop'),
     related_item_ids: z.array(z.string()).optional().describe('UIDs of related memory items'),
     related_files: z.array(z.string()).optional().describe('File paths related to this memory'),
+    supersedes: z.array(z.string()).optional().describe(SUPERSEDES),
   },
   async (args) => {
     try {
@@ -213,6 +217,7 @@ server.tool(
         nextSteps: args.next_steps,
         relatedItemIds: args.related_item_ids,
         relatedFiles: args.related_files,
+        supersedes: args.supersedes,
       });
 
       return {
@@ -229,6 +234,7 @@ server.tool(
             message: result.message,
             ...repeatedSave(result),
             ...fileState(result),
+            ...possiblyReplaced(result),
             open_loop: result.openLoop,
             ...(result.openLoop ? { open_loop_note: describeSavedLoop(result.openLoop, project) } : {}),
             ...(result.projectSuggestion ? { project_suggestion: result.projectSuggestion } : {}),
@@ -246,13 +252,13 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_find_memory',
-  'Search and filter memory items by project, type, subject, keywords, tags, status, or date range.',
+  'Filter memory items by project, type, subject, keywords, tags, status, or date range, newest first. To ask a question, use vault_recall_context: it puts the best answer first. replaced_by names the memory that counts now instead.',
   {
     project: z.string().optional().describe('Filter by project name'),
     memory_type: z.enum(MEMORY_TYPES).optional().describe('Filter by memory type'),
     subject: z.string().optional().describe('Filter by subject (partial match)'),
     keywords: z.array(z.string()).optional().describe('Search terms: matches items where ANY term appears (case-insensitive substring) in keywords, title, subject, summary or content'),
-    tags: z.array(z.string()).optional().describe('Filter by tags (all listed tags must match)'),
+    tags: z.array(z.string()).optional().describe('Filter by tags, as whole tags (all listed tags must match)'),
     status: z.enum(STATUS_INPUT_VALUES).optional().describe('Filter by status. "promoted" finds memories with the promoted flag, whatever their status'),
     priority: z.enum(PRIORITY_VALUES).optional().describe('Filter by priority'),
     promoted: z.boolean().optional().describe('Filter by the promoted flag'),
@@ -297,6 +303,7 @@ server.tool(
               promoted: item.promoted,
               tags: item.tags,
               created_at: item.createdAt,
+              ...(item.replacedBy ? { replaced_by: nameMemory(item.replacedBy) } : {}),
             })),
           }, null, 2),
         }],
@@ -312,13 +319,13 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_recall_context',
-  'Smart recall: retrieve the most relevant memory for a given context. Returns a ranked memory pack with summaries, decisions, plans, and other items. When scoped to a project with a query, cross_project_matches lists up to 3 strong matches from other projects. open_loops holds the most urgent open loops of both kinds. Use this at session start or when you need continuity.',
+  'Find the memories that answer a question, best first, or with only a project, the ones to start a session with. Vault looks for words, in every part of a memory, so put other words for the same thing in keywords. match says how well the best result fits: strong, weak (match_note says what is missing) or none. Results under replaces are older memories that the shown one took the place of. related, summaries, decisions, plans and other hold the IDs of results in top_matches. cross_project_matches lists up to 3 strong matches from other projects. open_loops holds the most urgent open loops of both kinds.',
   {
     project: z.string().optional().describe('Project to search within'),
-    subject: z.string().optional().describe('Subject to match against'),
-    keywords: z.array(z.string()).optional().describe('Keywords to match'),
-    tags: z.array(z.string()).optional().describe('Tags to match'),
-    query_text: z.string().optional().describe('Natural language query text'),
+    subject: z.string().optional().describe('What the question is about'),
+    keywords: z.array(z.string()).optional().describe(OTHER_WORDS),
+    tags: z.array(z.string()).optional().describe('More words to look for. They do not filter'),
+    query_text: z.string().optional().describe('The question, in natural language'),
     limit: z.number().optional().describe('Max results (default: 10)'),
   },
   async (args) => {
@@ -336,26 +343,15 @@ server.tool(
         content: [{
           type: 'text' as const,
           text: JSON.stringify({
+            ...matchStrength(pack),
             total_candidates: pack.totalCandidates,
             top_score: pack.topScore,
             context_summary: pack.contextSummary ?? null,
             ...recallScope(pack),
-            top_matches: pack.topMatches.map((match) => ({
-              ...briefItem(match.item),
-              score: match.score,
-              reasons: match.reasons,
-            })),
-            cross_project_matches: (pack.crossProject || []).map((match) => ({
-              ...briefItem(match.item),
-              score: match.score,
-              reasons: match.reasons,
-            })),
-            related: pack.related.map(briefItem),
+            top_matches: pack.topMatches.map((match) => ({ ...briefItem(match.item), ...describeMatch(match) })),
+            cross_project_matches: (pack.crossProject ?? []).map((match) => ({ ...briefItem(match.item), ...describeMatch(match) })),
+            ...groupByKind(pack),
             proactive: pack.proactive.map(briefItem),
-            summaries: pack.summaries.map(briefItem),
-            decisions: pack.decisions.map(briefItem),
-            plans: pack.plans.map(briefItem),
-            other: pack.other.map(briefItem),
             open_loops: pack.openLoops.map((loop) => ({
               uid: loop.itemUid,
               title: loop.title,
@@ -412,7 +408,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_get_memory_detail',
-  'Get the full text and all metadata of a memory item by its UID. olderVersions says how many earlier versions vault_get_memory_history has. Opening a memory counts as using it (useCount), and heavily used memories are suggested for promotion.',
+  'Get the full text and all metadata of a memory item by its UID. olderVersions says how many earlier versions vault_get_memory_history has. replacedBy names the memory that counts now instead of this one, supersedes the ones this one replaced. Opening a memory counts as using it (useCount), and heavily used memories are suggested for promotion.',
   {
     item_uid: z.string().describe('The unique ID of the memory item'),
   },
@@ -456,6 +452,7 @@ server.tool(
     routine_type: z.enum(ROUTINE_TYPES).optional().describe('New type of work'),
     related_item_ids: z.array(z.string()).optional().describe('New list of related memory UIDs'),
     related_files: z.array(z.string()).optional().describe('New list of related file paths'),
+    supersedes: z.array(z.string()).optional().describe(`${SUPERSEDES}. [] undoes it`),
     snoozed_until: z.string().nullable().optional().describe('Hide this open loop until a date (2026-12-31, local time) or a timestamp in the future. null ends the snooze'),
   },
   async (args) => {
@@ -474,6 +471,7 @@ server.tool(
         routineType: args.routine_type,
         relatedItemIds: args.related_item_ids,
         relatedFiles: args.related_files,
+        supersedes: args.supersedes,
         snoozedUntil: args.snoozed_until,
       }, clientName(server));
       if (!updated) return memoryNotFound(vault, args.item_uid);
@@ -1111,7 +1109,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_get_project_briefing',
-  'Get a curated briefing for a project: key knowledge (promoted and canonical memories, and for a brain its other memories too), promoted decisions, active plans, recent summaries and handoffs, and proactive context. totals says how many each section holds in all. Ideal for session start.',
+  'Get a curated briefing for a project: key knowledge (promoted and canonical memories, and for a brain its other memories too), promoted decisions, active plans, recent summaries and handoffs, and proactive context. totals says how many each section holds in all. Memories that were replaced by a newer one are left out, and replaced_left_out says how many. Ideal for session start.',
   {
     project: z.string().describe('Project name'),
     keywords: z.array(z.string()).optional().describe('Session keywords for proactive context surfacing'),
@@ -1144,6 +1142,7 @@ server.tool(
               recent_handoffs: briefing.totals.recentHandoffs,
               promoted_items: briefing.totals.promotedItems,
             },
+            replaced_left_out: briefing.replacedLeftOut,
           }, null, 2),
         }],
       };

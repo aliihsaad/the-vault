@@ -86,6 +86,11 @@ describe.each(Object.entries(memorySkills))('the %s memory skill', (_client, ski
     expect(tools.map((tool) => tool.name).filter((tool) => !named.includes(tool) && !NOT_IN_SKILLS[tool])).toEqual([]);
   });
 
+  it('explains what recall says about its results', () => {
+    const recall = sectionOf(skill, 'When to Recall');
+    expect(['`strong`', '`weak`', '`none`', '`match_note`', '`replaces`', '`cross_project_matches`'].filter((word) => !recall.includes(word))).toEqual([]);
+  });
+
   it('leaves Vault Collab to its own skill', () => {
     expect(findToolNames(skill).filter((tool) => tool.startsWith('vault_collab_'))).toEqual(['vault_collab_get_agent_guide']);
   });
@@ -226,6 +231,33 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
 
     await follow('Correcting a Memory', 'vault_restore_memory_version', { ...values, '<version_id>': versions[0].version_id });
     expect(await summary()).toBe('Port 3000');
+  });
+
+  it('finds a memory that says it in other words, which the question alone does not', async () => {
+    const { item_uid } = await save('Session token expired too early');
+    const { query_text } = findToolCalls(sectionOf(skill, 'When to Recall'))[0]!.args as { query_text: string };
+    expect(await server.call('vault_recall_context', { project, query_text })).not.toMatchObject({ match: 'strong' });
+
+    const reply = await follow('When to Recall', 'vault_recall_context', { '<project name>': project });
+    expect(reply.match).toBe('strong');
+    expect(reply.top_matches[0]).toMatchObject({ item_uid });
+  });
+
+  it('shows the decision that counts now, and names the one it replaced', async () => {
+    const old = await save('Use MySQL for the shop', project, { memory_type: 'decision' });
+    const now = await follow('When a Decision Changes', 'vault_save_memory', { '<project name>': project, '<older memory ID>': old.item_uid });
+
+    const { top_matches } = await server.call('vault_recall_context', { project, query_text: 'MySQL for the shop', limit: 1 });
+    expect(top_matches).toMatchObject([{ item_uid: now.item_uid, replaces: [{ item_uid: old.item_uid }] }]);
+  });
+
+  it('says afterwards what a decision replaced, when Vault noticed it', async () => {
+    const old = await save('Opening hours: nine to five', project, { memory_type: 'decision' });
+    const now = await save('Opening hours: ten to six', project, { memory_type: 'decision' });
+    expect(now).toMatchObject({ may_replace: [{ item_uid: old.item_uid }] });
+
+    await follow('When a Decision Changes', 'vault_update_memory', { '<memory ID>': now.item_uid, '<older memory ID>': old.item_uid });
+    expect(await server.call('vault_get_memory_detail', { item_uid: old.item_uid })).toMatchObject({ replacedBy: { itemUid: now.item_uid } });
   });
 
   it('deletes a memory for good once the user says yes', async () => {

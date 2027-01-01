@@ -163,14 +163,29 @@ Use **`vault_recall_with_graph_context`** when planning a code change — it ret
 - The task involves debugging or fixing an existing feature
 - You need to understand architecture decisions or conventions
 
-**How to recall:**
+**How to recall:** ask your question, and add 3 to 6 other words for the same thing.
+
 ```js
 vault_recall_context({
   project: "<project name>",
-  keywords: ["relevant", "terms"],
-  query_text: "<what you need, in plain words>"
+  query_text: "why do people get logged out",
+  keywords: ["session", "expired", "token"]
 })
 ```
+
+Vault looks for words, not for meanings. Without the extra words, this question misses a memory about an expired session token. Think of the words the memory would use. For a name from the code, such as `recallContext`, add its words too. At the start of a session, give only the project: you get what matters most in it.
+
+**Look at `match` before you use the results:**
+
+| `match` | What to do |
+|---|---|
+| `strong` | The first result most likely answers the question |
+| `weak` | Nothing saved clearly answers it, and `match_note` names the words that are missing. Ask once more with other words. Is it still weak? Then treat it as not saved, and never present these results as the answer |
+| `none` | No memory has any of the words. Ask once more with other words, or treat it as not saved |
+
+- `replaces` under a result names older memories that it took the place of. Follow the result, not those.
+- `top_matches` holds the memories. Groups such as `decisions` only list their IDs.
+- `cross_project_matches` are clear answers from other projects. Say which project they come from.
 
 If the reply has `unknown_project`, no project has that name and nothing in it was searched. Check the closest names it suggests.
 
@@ -351,7 +366,7 @@ For Codex, the most important fields are:
 2. **memory_type** — Usually `session`, `decision`, `handoff`, or `artifact`
 3. **subject** — Be specific: "SwiftFlow auth middleware refactor", not "refactoring"
 4. **summary** — Concise outcome: what was done, what changed, what matters
-5. **keywords** — Include file names, function names, module names when relevant
+5. **keywords** — Words someone may search with. Put in the ones your text doesn't have, and file, function and module names
 6. **related_files** — List the key files you touched or read
 7. **next_steps** — Critical for incomplete work
 
@@ -411,6 +426,36 @@ Change a memory only through these tools. Its Markdown file is a copy that Vault
 
 ---
 
+## When a Decision Changes
+
+Correct a memory when it was wrong. When it was right and the decision changed, save the new decision and say which one it replaces:
+
+```js
+vault_save_memory({
+  title: "Use Postgres for the shop",
+  project: "<project name>",
+  memory_type: "decision",
+  subject: "Database choice",
+  summary: "The shop moves to Postgres, because the bouquet options need JSON queries.",
+  keywords: ["database", "postgres", "json"],
+  tags: ["architecture"],
+  source_app: "codex",
+  supersedes: ["<older memory ID>"]
+})
+```
+
+Recall then shows the new one in the old one's place. The old one stays as it is, and its open steps stay open. This works for every type of memory, within one project.
+
+**`may_replace` in the reply** names older decisions about the same thing. Look at them. If the new one takes the place of one, say so. If not, there is nothing to do:
+
+```js
+vault_update_memory({ item_uid: "<memory ID>", supersedes: ["<older memory ID>"] })
+```
+
+The list replaces the one before, and `supersedes: []` undoes it.
+
+---
+
 ## Codex-Specific Patterns
 
 ### Pattern: Implementation Handoff
@@ -435,7 +480,7 @@ vault_save_memory({
 
 ## Promoting Memories
 
-`promoted` is a label next to the status. It makes a memory rank higher in recall and keeps it from being archived automatically. It doesn't change the status: a promoted memory can still be an open loop, so surface it like any other.
+`promoted` is a label next to the status. It puts a memory near the top at the start of a session, moves it up a little when a question matches it, and keeps it from being archived automatically. It doesn't change the status: a promoted memory can still be an open loop, so surface it like any other.
 
 - Promote with `vault_promote_memory` only when the user asks or agrees. Offer it for lasting decisions, conventions and key project knowledge, not for handoffs or work in progress. Say which memory you promoted.
 - Undo with `vault_update_memory({ item_uid: "<memory ID>", promoted: false })`.

@@ -89,15 +89,15 @@ export const SKILL_ENTRIES: SkillEntry[] = [
 export const PROMPT_SNIPPETS = [
   {
     id: 'recall-prompt',
-    title: 'Session-start recall',
+    title: 'Recall for a task',
     description: 'Use this before continuing prior project work or debugging an existing feature.',
     snippet: JSON.stringify(
       {
         tool: 'vault_recall_context',
         args: {
           project: 'the-vault',
-          keywords: ['desktop', 'electron', 'settings'],
-          query_text: 'Recall prior desktop settings work, MCP integration notes, and recent UI fixes.',
+          query_text: 'How do the desktop settings connect MCP clients?',
+          keywords: ['electron', 'client setup', 'codex', 'claude'],
         },
       },
       null,
@@ -137,6 +137,9 @@ export const PROMPT_SNIPPETS = [
       'Recall before continuing prior project work.',
       'Save only significant outcomes, decisions, handoffs, or reusable summaries.',
       'Keep the subject specific and the next_steps explicit.',
+      'Recall looks for words: put 3 to 6 other words for the same thing in keywords.',
+      'A weak match is not an answer. Ask once more with other words, or treat it as not saved.',
+      'When a decision changes, save the new one with supersedes.',
       'Use real file names, function names, and module names in keywords.',
     ].join('\n'),
   },

@@ -455,7 +455,9 @@ function makeFakeVault(): FakeGraphifyMcpVault {
               createdAt: '2026-05-24T20:00:00.000Z',
             },
             score: 42,
-            reasons: ['query matched summary'],
+            reasons: ['has the word'],
+            matchedWords: ['recall'],
+            replaces: [],
           }],
           totalCandidates: 1,
           topScore: 42,
@@ -548,7 +550,7 @@ function makeVerboseFakeVault(): FakeGraphifyMcpVault {
     base.lastRecallOptions = options ?? null;
     return Promise.resolve({
       recall: {
-        topMatches: Array.from({ length: 12 }, (_, i) => ({ item: makeItem(i), score: 100 - i, reasons: ['matched summary'] })),
+        topMatches: Array.from({ length: 12 }, (_, i) => ({ item: makeItem(i), score: 100 - i, reasons: ['has the word'], matchedWords: ['recall'], replaces: [] })),
         totalCandidates: 60,
         topScore: 100,
         contextSummary: longSummary,

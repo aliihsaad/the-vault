@@ -16,6 +16,7 @@ import { shortUidIn } from '../rules/naming.js';
 import { renderMemoryFile, replaceFile, splitMemoryFile } from './file.service.js';
 import { locateMemoryFile, placeOfMemory } from './memory-path.js';
 import { mapMemoryRow, type MemoryRow } from './memory-record.js';
+import { listSupersedes } from './memory-references.js';
 import { keepUnknownText } from './replaced-files.js';
 import type { MemoryItem } from '../types/index.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -148,7 +149,7 @@ function writeFile(db: DB, itemUid: string): Written {
 }
 
 function writeText(db: DB, item: MemoryItem, path: string): string | null {
-  const text = renderMemoryFile(item);
+  const text = renderMemoryFile(item, listSupersedes(db, item.itemUid));
   const before = existsSync(path) ? readFileSync(path, 'utf-8') : null;
   if (before === text) return null;
   const copy = before === null ? null : keepUnknownText(db, item, path, before);

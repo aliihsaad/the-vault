@@ -1,5 +1,5 @@
 // No trailing \b: generated UIDs can end in "-", which \b would cut off.
-const MEMORY_UID_PATTERN = /\bvm_[A-Za-z0-9_-]+/g;
+export const MEMORY_UID_PATTERN = /\bvm_[A-Za-z0-9_-]+/g;
 const GENERATED_UID_LENGTH = 'vm_'.length + 16;
 
 type TextInput = string | string[] | null | undefined;

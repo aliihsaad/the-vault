@@ -49,13 +49,14 @@ describe.each(['archived', 'pending_delete'])('a memory that is %s', (status) =>
   let kept: string;
 
   beforeEach(() => {
-    discarded = save('Zebra migration');
+    discarded = save('Zebra migration', { summary: 'Moves the stripes to the new database.' });
     kept = save('Zebra crossing', { relatedItemIds: [discarded] });
     setStatus(discarded, status);
   });
 
+  const question = 'Zebra migration of the stripes database';
   const titles = async (project: string) => {
-    const pack = await vault.recallContext({ project, queryText: 'Zebra migration' });
+    const pack = await vault.recallContext({ project, queryText: question });
     return [...pack.topMatches, ...pack.crossProject ?? []].map(({ item }) => item.title);
   };
 
@@ -66,7 +67,7 @@ describe.each(['archived', 'pending_delete'])('a memory that is %s', (status) =>
   });
 
   it('is not recalled, neither directly nor as a related memory', async () => {
-    const pack = await vault.recallContext({ project: 'Shop', queryText: 'Zebra migration' });
+    const pack = await vault.recallContext({ project: 'Shop', queryText: question });
     expect(pack.topMatches.map(({ item }) => item.itemUid)).toEqual([kept]);
     expect(pack.related).toEqual([]);
     expect(await titles('Blog')).toEqual([]);

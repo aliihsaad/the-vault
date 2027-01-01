@@ -2,11 +2,11 @@
 
 ## Unreleased
 
-Makes promotion honest: only you promote, and promoting never hides open work. Makes the tools and skills say what Vault really does, and shows all open loops in one list. Asks you before anything that can't be undone. Keeps every older version of a memory, and makes "saved" mean saved.
+Makes promotion honest: only you promote, and promoting never hides open work. Makes the tools and skills say what Vault really does, and shows all open loops in one list. Asks you before anything that can't be undone. Keeps every older version of a memory, and makes "saved" mean saved. Finds the right memory, and says so when there is none.
 
 - Promotion: promoted is now a label next to the status. Before, it replaced the status, so a promoted memory's open loop disappeared from every list and could not be closed in a batch. Merging into a promoted memory did the same.
 - Promotion: Vault no longer promotes memories by itself, neither for being recalled often nor on the AI's advice when saving. Being in the same project was enough to count as used, so a handful of recalls that found nothing could promote a whole project. Memories in heavy use are now suggested in Agent Review and through `vault_list_project_proposals`, at most 10 at a time, and only promoted when you accept.
-- Recall: a memory counts as used when it is opened, or when the question really matches it. The counter starts at 0. The old count stays in the database and still protects memories from being archived, and so do references from 3 or more other memories.
+- Recall: a memory counts as used when it is opened, or when it is the first result of a strong match. The counter starts at 0. The old count stays in the database and still protects memories from being archived, and so do references from 3 or more other memories.
 - Upgrade: on the first start, hidden loops come back, closed ones stay closed, and promotions that only Vault made are undone. The database is copied first to `registry/vault.db.honest-promotion.pre-migration.bak`, the old values are also kept in `migration_ledger`, and one entry in the activity log says what changed. A closed loop that may have been opened again is shown as open and named in that entry. A memory that was saved with the status `promoted` and later promoted by Vault too loses its promotion, because the log can't tell it was wanted. Restart all clients after the upgrade: an old Vault process that is still open keeps promoting, which the next start repairs.
 - Upgrade: several Vault processes can now open an old vault at the same moment. Before, two could add the same new database column, and one of them failed to open the vault.
 - Open loops: reopening a closed loop clears its old outcome.
@@ -42,6 +42,16 @@ Makes promotion honest: only you promote, and promoting never hides open work. M
 - Files: the vault folder can move to another computer, also from Windows to Linux. Before, files weren't found, and changes were written to the old place.
 - Files: restoring an archived memory moves its file out of the archive folder.
 - Recall: says when AI ranking or the AI summary failed, and why. The log records AI as used only when it was.
+- Recall: searches whole words and their forms in every part of a memory, also the full text, next steps and file names. Before, promoted or important memories could come before the one that answers the question, and "port" found "support".
+- Recall: `match` says how well the best result fits: `strong`, `weak` or `none`, and `match_note` names the missing words. Each result lists the words it has.
+- Recall: agents add other words for the same thing in `keywords`. The skills and the tool say how.
+- Recall: results from other projects and linked memories only show up when they clearly fit.
+- Replaced decisions: a memory can name the older ones it replaces, with `supersedes` on `vault_save_memory` and `vault_update_memory`. Recall, the start of a session and briefings show the current one in their place. Nothing is hidden for good or deleted. After saving a decision, `may_replace` names older ones about the same thing.
+- MCP: a recall holds each memory once, in `top_matches`. `related`, `summaries`, `decisions`, `plans` and `other` now hold IDs, and with a question `score` is the share of it that was found, from 0 to 100. Scripts that read these need a change.
+- MCP: `vault_find_memory` matches whole tags, so `auth` no longer finds `author`, and says which memories were replaced.
+- CLI: `vault recall-check` asks the questions from the activity log again and counts strong, weak and missing answers.
+- Upgrade: the search index is built at the first start and makes the database bigger: by about 5% in a test with short memories, and by a third with long ones. The database keeps it up to date itself, also when an older Vault process saves something, and the daily check repairs it.
+- Tests: 75 questions with known answers, asked in vaults of up to 4,561 memories, fail when search gets worse.
 
 ## v0.7.0 - 2026-12-25
 

@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq, type SQL } from 'drizzle-orm';
 import {
   memoryItems,
   memoryLinks,
@@ -14,11 +14,13 @@ import {
   isEnrichmentAvailable,
 } from './enrichment.service.js';
 import { logActivity } from './log.service.js';
-import { lifetimeUses, mapMemoryRow } from './memory-record.js';
+import { lifetimeUses, mapMemoryRow, readMemories } from './memory-record.js';
 import { countReferences, MANY_REFERENCES } from './memory-references.js';
+import { readReplacements, replaceByMerge } from './memory-replacement.service.js';
+import { searchMemories, toSearchWords } from './memory-search.service.js';
 import { openMemoryLoopUids } from './open-loop-reader.service.js';
 import { findProjectRow } from './project-lookup.service.js';
-import { isDiscarded } from './discarded.js';
+import { isDiscarded, NOT_DISCARDED } from './discarded.js';
 import { createProjectProposal, wasDescriptionRejected, isMergeSettledOrWaiting } from './proposal.service.js';
 import {
   scoreProjectSimilarity,
@@ -41,14 +43,12 @@ import type {
   DuplicateDetectionResult,
   DuplicateMatch,
   MemoryItem,
-  MemoryPack,
   MergeMemoryItemsResult,
   BriefingSection,
   ProjectBriefing,
   ProjectProposal,
   ProjectReviewOptions,
   ProjectReviewResult,
-  RecallMatch,
   StaleArchivalOptions,
   VaultTask,
 } from '../types/index.js';
@@ -66,7 +66,6 @@ const NON_ARCHIVABLE_MEMORY_TYPES = new Set(['decision', 'plan', 'handoff']);
 // protected from staleness even when untouched past the cutoff, and so are items
 // that many others refer to. For the rest, age wins.
 const STALE_LOW_USAGE_THRESHOLD = 3;
-const MAX_RELATED_EXPANSION = 5;
 const PRIORITY_RANK: Record<MemoryItem['priority'], number> = {
   low: 0,
   normal: 1,
@@ -257,7 +256,7 @@ export async function executeDuplicateDetection(
       relateTo(db, logsPath, candidate.itemUid, [source.itemUid]);
     }
 
-    ensureMemoryLink(db, source.itemUid, candidate.itemUid, 'related');
+    linkAsRelated(db, source.itemUid, candidate.itemUid);
   }
 
   if (linkedItemUids.length > 0) {
@@ -332,7 +331,7 @@ function mergeRecords(
   }
 
   const updatedReferenceItemUids = replaceMergedReferences(db, logsPath, keepUid, mergeUid);
-  ensureMemoryLink(db, keepUid, mergeUid, 'supersedes');
+  replaceByMerge(db, keepUid, mergeUid);
   const archivedItem = archiveMemory(db, logsPath, mergeUid);
 
   logActivity(db, logsPath, {
@@ -486,130 +485,49 @@ export function isLightlyUsed(item: MemoryItem, references: Map<string, number>)
     && (references.get(item.itemUid) ?? 0) < MANY_REFERENCES;
 }
 
-export function expandRecallWithRelated(
-  db: DB,
-  pack: MemoryPack,
-  topMatches: RecallMatch[],
-): MemoryPack {
-  const expandedMatches = [...topMatches];
-  const relatedItems: MemoryItem[] = [];
-  const seen = new Set(topMatches.map((match) => match.item.itemUid));
-  let added = 0;
-
-  for (const anchor of topMatches) {
-    if (added >= MAX_RELATED_EXPANSION) {
-      break;
-    }
-
-    for (const relatedUid of anchor.item.relatedItemIds) {
-      if (added >= MAX_RELATED_EXPANSION || seen.has(relatedUid)) {
-        continue;
-      }
-
-      const relatedItem = getMemoryItemByUid(db, relatedUid);
-      if (!relatedItem || isDiscarded(relatedItem)) {
-        continue;
-      }
-
-      seen.add(relatedUid);
-      relatedItems.push(relatedItem);
-      expandedMatches.push({
-        item: relatedItem,
-        score: Number(Math.max(anchor.score * 0.55, 1).toFixed(2)),
-        signals: {
-          relatedToTopMatch: 18,
-          inheritedAnchorScore: Number(Math.max(anchor.score * 0.1, 1).toFixed(2)),
-        },
-        reasons: [`related to ${anchor.item.title}`],
-      });
-      added += 1;
-    }
-  }
-
-  return {
-    ...pack,
-    related: relatedItems,
-    // Preserve the ranking service's order for the original matches — it
-    // encodes relevance tiers, not just raw score, so a global re-sort here
-    // would bury on-topic matches under high-static-score expansions.
-    topMatches: [
-      ...topMatches,
-      ...expandedMatches
-        .slice(topMatches.length)
-        .sort((left, right) => right.score - left.score),
-    ],
-  };
+/** The live memories of a project, the newest first, apart from those that a newer one replaced. */
+function readProject(db: DB, project: string): { counting: MemoryItem[]; replaced: MemoryItem[] } {
+  const live = db
+    .select()
+    .from(memoryItems)
+    .where(eq(memoryItems.project, project))
+    .all()
+    .map(mapMemoryRow)
+    .filter((item) => !isDiscarded(item))
+    .sort(sortNewestFirst);
+  const replacements = readReplacements(db);
+  const isReplaced = ({ itemUid }: MemoryItem) => replacements.currentOf(itemUid) !== null;
+  return { counting: live.filter((item) => !isReplaced(item)), replaced: live.filter(isReplaced) };
 }
 
+/**
+ * What is good to know about a project, whatever the question: its promoted
+ * decisions, active plans and latest handoffs, and what has the keywords.
+ */
 export function surfaceProactiveContext(
   db: DB,
   project: string,
   sessionKeywords: string[] = [],
   limit: number = 5,
 ): MemoryItem[] {
-  const items = db
-    .select()
+  const replacements = readReplacements(db);
+  const newest = (count: number, ...conditions: SQL[]) => db
+    .select({ itemUid: memoryItems.itemUid })
     .from(memoryItems)
+    .where(and(eq(memoryItems.project, project), NOT_DISCARDED, ...conditions))
+    .orderBy(desc(memoryItems.updatedAt), memoryItems.id)
     .all()
-    .map(mapMemoryRow)
-    .filter((item) => item.project === project && !isDiscarded(item));
+    .filter(({ itemUid }) => replacements.currentOf(itemUid) === null)
+    .slice(0, count);
 
-  const unique = new Map<string, MemoryItem>();
-
-  const addItems = (candidates: MemoryItem[]) => {
-    for (const item of candidates) {
-      if (unique.size >= limit) {
-        return;
-      }
-      if (!unique.has(item.itemUid)) {
-        unique.set(item.itemUid, item);
-      }
-    }
-  };
-
-  addItems(
-    items
-      .filter((item) => item.promoted && item.memoryType === 'decision')
-      .sort(sortNewestFirst)
-      .slice(0, limit),
-  );
-
-  addItems(
-    items
-      .filter((item) => item.memoryType === 'plan' && item.status === 'active')
-      .sort(sortNewestFirst)
-      .slice(0, limit),
-  );
-
-  addItems(
-    items
-      .filter((item) => item.memoryType === 'handoff')
-      .sort(sortNewestFirst)
-      .slice(0, Math.min(2, limit)),
-  );
-
-  if (sessionKeywords.length > 0) {
-    const loweredKeywords = sessionKeywords.map((keyword) => keyword.toLowerCase());
-    addItems(
-      items
-        .filter((item) =>
-          item.tags.some((tag) => loweredKeywords.some((keyword) => tag.includes(keyword)))
-          || item.keywords.some((keyword) => loweredKeywords.some((needle) => keyword.includes(needle)))
-          || loweredKeywords.some((keyword) =>
-            item.subject.toLowerCase().includes(keyword)
-            || item.title.toLowerCase().includes(keyword),
-          ),
-        )
-        .sort((left, right) => {
-          const leftBoost = Number(left.promoted) + lifetimeUses(left);
-          const rightBoost = Number(right.promoted) + lifetimeUses(right);
-          return rightBoost - leftBoost || sortNewestFirst(left, right);
-        })
-        .slice(0, limit),
-    );
-  }
-
-  return Array.from(unique.values()).slice(0, limit);
+  const found = [
+    ...newest(limit, eq(memoryItems.promoted, true), eq(memoryItems.memoryType, 'decision')),
+    ...newest(limit, eq(memoryItems.memoryType, 'plan'), eq(memoryItems.status, 'active')),
+    ...newest(Math.min(2, limit), eq(memoryItems.memoryType, 'handoff')),
+    ...searchMemories(db, toSearchWords(sessionKeywords), { project })
+      .filter(({ itemUid }) => replacements.currentOf(itemUid) === null),
+  ];
+  return readMemories(db, [...new Set(found.map(({ itemUid }) => itemUid))].slice(0, limit));
 }
 
 export function buildProjectBriefing(
@@ -618,14 +536,7 @@ export function buildProjectBriefing(
   sessionKeywords: string[] = [],
   limit: number = 5,
 ): ProjectBriefing {
-  const items = db
-    .select()
-    .from(memoryItems)
-    .where(eq(memoryItems.project, project))
-    .all()
-    .map(mapMemoryRow)
-    .filter((item) => !isDiscarded(item))
-    .sort(sortNewestFirst);
+  const { counting: items, replaced } = readProject(db, project);
 
   const isKey = (item: MemoryItem) => item.promoted || item.priority === 'canonical';
   const isBrain = findProjectRow(db, project)?.projectType === 'brain_context';
@@ -655,6 +566,7 @@ export function buildProjectBriefing(
       recentHandoffs: sections.recentHandoffs.length,
       promotedItems: sections.promotedItems.length,
     },
+    replacedLeftOut: replaced.length,
   };
 }
 
@@ -832,11 +744,10 @@ function findActiveDutyTask(
   return rows[0] ?? null;
 }
 
-function ensureMemoryLink(
+function linkAsRelated(
   db: DB,
   sourceItemUid: string,
   targetItemUid: string,
-  linkType: 'related' | 'supersedes',
 ): void {
   const existing = db
     .select()
@@ -844,7 +755,7 @@ function ensureMemoryLink(
     .where(and(
       eq(memoryLinks.sourceItemId, sourceItemUid),
       eq(memoryLinks.targetItemId, targetItemUid),
-      eq(memoryLinks.linkType, linkType),
+      eq(memoryLinks.linkType, 'related'),
     ))
     .get();
 
@@ -856,7 +767,7 @@ function ensureMemoryLink(
     .values({
       sourceItemId: sourceItemUid,
       targetItemId: targetItemUid,
-      linkType,
+      linkType: 'related',
       createdAt: now(),
     })
     .run();

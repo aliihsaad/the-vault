@@ -221,6 +221,16 @@ declare global {
   interface VaultMemoryDetail extends VaultMemory {
     /** How many versions the history has. */
     olderVersions: number;
+    /** The memory that counts now instead of this one. */
+    replacedBy: VaultMemoryReference | null;
+    /** The older memories that this one took the place of. */
+    supersedes: VaultMemoryReference[];
+  }
+
+  interface VaultMemoryReference {
+    itemUid: string;
+    title: string;
+    createdAt: string;
   }
 
   type VaultProposalType = 'description' | 'relationship' | 'merge' | 'promotion';
@@ -276,6 +286,8 @@ declare global {
     related: VaultMemory[];
     proactive: VaultMemory[];
     topMatches: VaultRecallMatch[];
+    match?: 'strong' | 'weak' | 'none';
+    matchNote?: string;
     totalCandidates: number;
     topScore: number;
     contextSummary?: string;
@@ -286,7 +298,8 @@ declare global {
     item: VaultMemory;
     score: number;
     reasons: string[];
-    signals: Record<string, number>;
+    matchedWords: string[];
+    replaces: VaultMemoryReference[];
   }
 
   interface VaultRecallMemoryContext {

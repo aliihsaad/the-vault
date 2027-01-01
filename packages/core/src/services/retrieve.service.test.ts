@@ -6,6 +6,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getDatabase, initializeSchema, resetConnection, type VaultDB } from '../database/connection.js';
 import { memoryItems, projects } from '../database/schema.js';
@@ -296,6 +297,17 @@ describe('recallContext context summary grounding', () => {
     setEnrichmentClient(mockClient({ text: 'Run gh auth switch before', finishReason: 'length' }));
     const cut = await recallContext(db, logsPath, { project: 'Vault Collab', subject: 'gh auth switch' });
     expect(cut.contextSummary).toBeUndefined();
+  });
+});
+
+describe('findMemory by tag', () => {
+  const setTags = (itemUid: string, tagsJson: string) =>
+    db.update(memoryItems).set({ tagsJson }).where(eq(memoryItems.itemUid, itemUid)).run();
+
+  it.each(['', 'not a list', '["auth"'])('skips a memory whose tags can\'t be read: %j', (broken) => {
+    setTags(seedItem(), broken);
+    const tagged = seedItem({ tags: ['auth'] });
+    expect(findMemory(db, { tags: ['auth'] }).map(({ itemUid }) => itemUid)).toEqual([tagged]);
   });
 });
 

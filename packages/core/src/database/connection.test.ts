@@ -64,3 +64,38 @@ describe('adding columns to an old vault', () => {
     expect(countColumns()).toBe(1);
   });
 });
+
+describe('building the search index of an old vault', () => {
+  it('leaves it to one of the processes that start at once', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vault-connection-'));
+    const vault = new Vault(root);
+    vault.initialize();
+    vault.createProject({ name: 'Shop', projectType: 'work_project', description: 'Shop', canonicalRoot: root });
+    vault.saveMemory({ title: 'The zebra', project: 'Shop', memoryType: 'summary', subject: 'zebra', summary: 'Stripes.' });
+    vault.close();
+    const dbPath = join(root, 'registry', 'vault.db');
+    const db = new Database(dbPath);
+    db.exec(`DROP TRIGGER memory_items_index_new; DROP TRIGGER memory_items_index_changed;
+      DROP TRIGGER memory_items_index_deleted; DROP TABLE memory_search;`);
+
+    // Another process is building it, and has not finished.
+    const other = new Worker(`
+      const { parentPort, workerData } = require('node:worker_threads');
+      const db = new (require(workerData.driver))(workerData.dbPath);
+      db.exec(\`BEGIN IMMEDIATE; CREATE VIRTUAL TABLE memory_search USING fts5(title, content='memory_items', content_rowid='id');\`);
+      parentPort.postMessage('created, not committed');
+      setTimeout(() => { db.exec('COMMIT'); db.close(); }, 300);
+    `, { eval: true, workerData: { dbPath, driver: createRequire(import.meta.url).resolve('better-sqlite3') } });
+    const closed = once(other, 'exit');
+    await once(other, 'message');
+
+    expect(() => vault.initialize()).not.toThrow();
+
+    await closed;
+    // What the other one made is still there, with the one column it had.
+    expect(db.pragma('table_info(memory_search)')).toHaveLength(1);
+    db.close();
+    vault.reset();
+    rmSync(root, { recursive: true, force: true });
+  });
+});

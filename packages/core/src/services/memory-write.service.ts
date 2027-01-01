@@ -8,6 +8,7 @@
 import { eq } from 'drizzle-orm';
 import { getRawDatabase } from '../database/connection.js';
 import { memoryItems } from '../database/schema.js';
+import { withSearchIndex } from '../database/search-index.js';
 import { logActivity } from './log.service.js';
 import { queueFiles, runFileQueue, type FileJob } from './memory-file-queue.service.js';
 import { latestVersionId, signLatestVersion } from './memory-history.service.js';
@@ -38,13 +39,15 @@ export function writeMemories<T>(db: VaultDB, work: () => T): { result: T; fileP
   let jobs: FileJob[] = [];
   changed = itemUids;
   let result: T;
+  const raw = getRawDatabase()!;
+  const write = raw.transaction(() => {
+    const value = work();
+    jobs = [...itemUids].map((itemUid) => ({ kind: 'write', itemUid }));
+    queueFiles(db, jobs);
+    return value;
+  });
   try {
-    result = getRawDatabase()!.transaction(() => {
-      const value = work();
-      jobs = [...itemUids].map((itemUid) => ({ kind: 'write', itemUid }));
-      queueFiles(db, jobs);
-      return value;
-    }).immediate();
+    result = withSearchIndex(raw, () => write.immediate());
   } finally {
     changed = null;
   }

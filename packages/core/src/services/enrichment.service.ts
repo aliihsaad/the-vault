@@ -71,8 +71,9 @@ function parseList(reply: string): unknown[] {
 // ---------------------------------------------------------------------------
 
 /**
- * Re-rank recall candidates using LLM scoring, with blended scores (60%
- * deterministic, 40% LLM). Returns null when there is nothing to ask.
+ * Ask the model which of these memories help. Those come first, in its order,
+ * and the others follow in Vault's own. What a memory scored stays as it is.
+ * Returns null when there is nothing to ask.
  */
 export async function reRankWithLLM(
   query: { project?: string; subject?: string; queryText?: string; keywords?: string[] },
@@ -83,7 +84,7 @@ export async function reRankWithLLM(
     query.subject,
     query.keywords?.join(', '),
   ].filter(Boolean).join(' | ');
-  if (!queryDescription || candidates.length < 3 || candidates.length > 15) return null;
+  if (!queryDescription || candidates.length < 3) return null;
 
   const candidateList = candidates.map((c, i) => ({
     idx: i,
@@ -94,32 +95,26 @@ export async function reRankWithLLM(
   }));
 
   const result = await client!.complete({
-    systemPrompt: 'Rate the relevance of each memory item to the query. Return ONLY a JSON array of objects: [{"idx": 0, "score": 85}, ...]. Score 0-100 where 100 is perfect match. Consider semantic relevance, not just keyword overlap.',
+    systemPrompt: 'Rate the relevance of memory items to the query. Return ONLY a JSON array of objects: [{"idx": 0, "score": 85}, ...], '
+      + 'with the items that help to answer it, 10 at most. Score 0-100 where 100 is perfect match. '
+      + 'Consider semantic relevance, not just keyword overlap. If no item helps, return [].',
     userPrompt: `Query: ${queryDescription}\n\nCandidates:\n${JSON.stringify(candidateList, null, 1)}`,
     maxTokens: 300,
     temperature: 0.1,
     timeoutMs: 3000,
   });
 
+  const entries = parseList(result.text) as Array<{ idx?: unknown; score?: unknown } | null>;
   const scores = new Map<number, number>();
-  for (const entry of parseList(result.text) as Array<{ idx?: unknown; score?: unknown } | null>) {
-    if (typeof entry?.idx === 'number' && typeof entry.score === 'number') {
-      scores.set(entry.idx, Math.max(0, Math.min(100, entry.score)));
-    }
+  for (const entry of entries) {
+    if (typeof entry?.idx === 'number' && typeof entry.score === 'number') scores.set(entry.idx, entry.score);
   }
-  if (scores.size === 0) throw new Error('The model replied without scores.');
-
-  // Blend: 60% deterministic + 40% LLM (normalized to same scale)
-  const maxDeterministic = Math.max(...candidates.map((c) => c.score), 1);
+  if (entries.length > 0 && scores.size === 0) throw new Error('The model replied without scores.');
 
   return candidates
-    .map((c, i) => {
-      const llmScore = scores.get(i);
-      if (llmScore === undefined) return c;
-      const normalizedDeterministic = (c.score / maxDeterministic) * 100;
-      return { ...c, score: (normalizedDeterministic * 0.6) + (llmScore * 0.4) };
-    })
-    .sort((a, b) => b.score - a.score);
+    .map((match, index) => ({ match, score: scores.get(index) ?? -1 }))
+    .sort((left, right) => right.score - left.score)
+    .map(({ match }) => match);
 }
 
 /**

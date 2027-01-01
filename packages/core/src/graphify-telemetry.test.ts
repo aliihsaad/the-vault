@@ -456,8 +456,9 @@ function memoryPack(): MemoryPack {
     topMatches: [{
       item,
       score: 100,
-      reasons: ['query words matched subject'],
-      signals: {},
+      reasons: ['has the word'],
+      matchedWords: [],
+      replaces: [],
     }],
     totalCandidates: 12,
     topScore: 100,

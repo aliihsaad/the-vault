@@ -62,8 +62,8 @@ export function normalizeRelatedFiles(values: string[]): string[] {
   );
 }
 
-/** A memory as a Markdown file with YAML frontmatter. */
-export function renderMemoryFile(item: MemoryItem): string {
+/** A memory as a Markdown file with YAML frontmatter. `supersedes`: the IDs of what it replaces. */
+export function renderMemoryFile(item: MemoryItem, supersedes: string[] = []): string {
   const frontmatterData: Record<string, unknown> = {
     item_uid: item.itemUid,
     title: item.title,
@@ -100,6 +100,9 @@ export function renderMemoryFile(item: MemoryItem): string {
   }
   if (item.relatedFiles.length > 0) {
     frontmatterData.related_files = item.relatedFiles;
+  }
+  if (supersedes.length > 0) {
+    frontmatterData.supersedes = supersedes;
   }
 
   return matter.stringify(renderMemoryBody(item), frontmatterData);
@@ -153,10 +156,13 @@ const FileHeaderSchema = z.object({
   next_steps: ListSchema,
   related_items: ListSchema,
   related_files: ListSchema,
+  supersedes: ListSchema,
 });
 
 /** What a file holds of its memory. How often it was used is only in the database. */
-export type MemoryInFile = Omit<MemoryItem, 'id' | 'vaultPath' | 'lastAccessedAt' | 'accessCount' | 'useCount'>;
+export type MemoryInFile = Omit<MemoryItem, 'id' | 'vaultPath' | 'lastAccessedAt' | 'accessCount' | 'useCount'> & {
+  supersedes: string[];
+};
 
 /** The memory that `renderMemoryFile` wrote, or null when the header doesn't hold one. */
 export function parseMemoryFile(text: string): { memory: MemoryInFile; isIntact: boolean } | null {
@@ -183,6 +189,7 @@ export function parseMemoryFile(text: string): { memory: MemoryInFile; isIntact:
     nextSteps: header.next_steps,
     relatedItemIds: header.related_items,
     relatedFiles: header.related_files,
+    supersedes: header.supersedes,
     createdAt: header.created_at,
     updatedAt: header.updated_at,
     snoozedUntil: header.snoozed_until ?? null,

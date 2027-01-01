@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDatabase, getRawDatabase } from '../database/connection.js';
 import { Vault } from '../vault.js';
 import { renderMemoryFile } from './file.service.js';
+import { listSupersedes } from './memory-references.js';
 import { listMemoryVersions } from './memory-history.service.js';
 import type { MemoryItem } from '../types/index.js';
 
@@ -70,7 +71,7 @@ function snapshot() {
 function expectFilesInStep(): void {
   for (const { item_uid: itemUid } of all('SELECT item_uid FROM memory_items') as Array<{ item_uid: string }>) {
     const item: MemoryItem = read(itemUid);
-    expect(readFileSync(item.vaultPath!, 'utf-8')).toBe(renderMemoryFile(item));
+    expect(readFileSync(item.vaultPath!, 'utf-8')).toBe(renderMemoryFile(item, listSupersedes(getDatabase(join(root, 'registry', 'vault.db')), item.itemUid)));
   }
   expect(vault.getSetting('memory_file_jobs') ?? []).toEqual([]);
 }

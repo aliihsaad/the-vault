@@ -11,6 +11,7 @@ import { normalizeOrderedValues, normalizeRelatedFiles, normalizeTagLikeValues }
 import { logActivity } from './log.service.js';
 import { getMemoryVersion, listMemoryVersions } from './memory-history.service.js';
 import { mapMemoryRow, type MemoryRow } from './memory-record.js';
+import { setSupersedes } from './memory-replacement.service.js';
 import { changeMemory, VAULT_ITSELF, writeMemory } from './memory-write.service.js';
 import { parseNextSteps } from './open-loop-reader.service.js';
 import { resolvePromotion } from './promotion.service.js';
@@ -29,11 +30,18 @@ export function updateMemory(
   by: string = VAULT_ITSELF,
 ): WrittenMemory | null {
   return writeMemory(db, itemUid, (row) => {
-    const values = toValues(db, row, typeof updates === 'function' ? updates(row) : updates);
+    const wanted = typeof updates === 'function' ? updates(row) : updates;
+    const values = toValues(db, row, wanted);
+    const { supersedes } = wanted;
+    if (supersedes !== undefined) setSupersedes(db, itemUid, supersedes);
     const updated = changeMemory(db, logsPath, row, {
       values,
       by,
-      log: { actionType: 'update', message: `Updated: ${Object.keys(values).join(', ')}` },
+      log: {
+        actionType: 'update',
+        message: `Updated: ${[...Object.keys(values), ...(supersedes ? ['supersedes'] : [])].join(', ')}`,
+        metadata: supersedes && { supersedes },
+      },
     });
     if (row.promoted && !updated.promoted) {
       logActivity(db, logsPath, {

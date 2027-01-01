@@ -14,7 +14,7 @@ import { claimFileCheck, finishFileCheck } from './memory-file-check.service.js'
 import { getMemoryVersion, listMemoryVersions } from './memory-history.service.js';
 import type { FileCheckResult, MemoryItem, SaveMemoryInput } from '../types/index.js';
 
-const NOTHING = { found: [], written: [], setAside: [], takenIn: [], added: [], left: [], waiting: [] };
+const NOTHING = { found: [], written: [], setAside: [], takenIn: [], added: [], left: [], waiting: [], searchRepaired: false };
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 let root: string;

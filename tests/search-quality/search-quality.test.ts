@@ -1,0 +1,68 @@
+// ============================================================================
+// Vault — Question Set
+// 75 questions with known answers, asked in vaults of 61 to 4,561 memories. The
+// numbers below are what search reached when it was built: a change may improve
+// them, but not make them worse. Raise them when it gets better.
+// ============================================================================
+
+import { afterEach, expect, it } from 'vitest';
+import { toSearchWords } from '../../packages/core/src/services/memory-search.service.js';
+import { suggestReplaced } from '../../packages/core/src/services/memory-replacement.service.js';
+import { getDatabase } from '../../packages/core/src/database/connection.js';
+import { MEMORIES } from './memories.js';
+import { buildQuestionVault, type QuestionVault, type Score } from './question-vault.js';
+import { QUESTIONS, type TestQuestion } from './questions.js';
+
+const NO_WORDS = () => [];
+const OTHER_WORDS = ({ otherWords }: TestQuestion) => otherWords;
+
+let questions: QuestionVault | undefined;
+afterEach(() => questions?.close());
+
+/** first, top3, neverSaved, usedRight and elsewhere at least; usedWrong and elsewhereWrong at most. */
+type Limits = [first: number, top3: number, neverSaved: number, usedRight: number, usedWrong: number, elsewhere: number, elsewhereWrong: number];
+
+function expectAtLeast(score: Score, [first, top3, neverSaved, usedRight, usedWrong, elsewhere, elsewhereWrong]: Limits): void {
+  const worse = Object.entries({
+    first: score.first < first,
+    top3: score.top3 < top3,
+    neverSaved: score.neverSaved < neverSaved,
+    usedRight: score.usedRight < usedRight,
+    usedWrong: score.usedWrong > usedWrong,
+    elsewhere: score.elsewhere < elsewhere,
+    elsewhereWrong: score.elsewhereWrong > elsewhereWrong,
+  }).filter(([, isWorse]) => isWorse).map(([name]) => name);
+  expect(worse, `${JSON.stringify(score)} is worse`).toEqual([]);
+}
+
+it.each<[number, { noise: number; isLong?: boolean }, Limits, Limits]>([
+  [61, { noise: 0 }, [47, 53, 12, 39, 3, 40, 0], [61, 63, 12, 56, 0, 56, 0]],
+  [511, { noise: 150 }, [44, 49, 9, 35, 13, 39, 3], [61, 63, 11, 53, 1, 53, 1]],
+  [4561, { noise: 1500 }, [42, 46, 9, 37, 12, 38, 3], [60, 62, 11, 53, 3, 53, 1]],
+  [4561, { noise: 1500, isLong: true }, [43, 48, 10, 38, 10, 38, 2], [58, 59, 11, 48, 3, 48, 1]],
+])('finds the right memory among %i: %o', async (size, vault, questionOnly, withOtherWords) => {
+  questions = buildQuestionVault(vault);
+  expect(questions.size).toBe(size);
+  expectAtLeast(await questions.ask(NO_WORDS), questionOnly);
+  expectAtLeast(await questions.ask(OTHER_WORDS), withOtherWords);
+}, 60_000);
+
+it('notices every decision that was replaced, without many wrong suggestions', () => {
+  questions = buildQuestionVault({ noise: 150, isLinked: false });
+  const db = getDatabase('');
+  const decisions = MEMORIES.filter(({ memoryType }) => memoryType === 'decision');
+  const suggested = decisions.map(({ key }) =>
+    suggestReplaced(db, questions!.vault.getMemoryDetail(questions!.uidOf(key))!).map(({ itemUid }) => questions!.keyOf(itemUid)));
+
+  const replacing = decisions.flatMap(({ supersedes }, index) => (supersedes ? [suggested[index]!.includes(supersedes)] : []));
+  expect(replacing).toEqual([true, true, true, true]);
+  expect(suggested.flat().length).toBeLessThanOrEqual(6);
+});
+
+it('asks about memories that exist, in words that can be searched for', () => {
+  const keys = MEMORIES.map(({ key }) => key);
+  expect(QUESTIONS).toHaveLength(75);
+  expect(QUESTIONS.flatMap(({ answers }) => answers).filter((key) => !keys.includes(key))).toEqual([]);
+  expect(QUESTIONS.filter(({ question }) => toSearchWords(question).length === 0)).toEqual([]);
+  expect(QUESTIONS.filter(({ kind, answers }) => (kind === 'never') !== (answers.length === 0))).toEqual([]);
+});

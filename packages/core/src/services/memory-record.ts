@@ -1,11 +1,13 @@
 // ============================================================================
 // Vault — Memory Record
-// Turns a database row into a MemoryItem.
+// Reads memories, and turns a database row into a MemoryItem.
 // ============================================================================
 
+import { inArray } from 'drizzle-orm';
 import { memoryItems } from '../database/schema.js';
 import { locateMemoryFile } from './memory-path.js';
 import type { MemoryItem } from '../types/index.js';
+import type { VaultDB } from '../database/connection.js';
 
 export type MemoryRow = typeof memoryItems.$inferSelect;
 
@@ -39,6 +41,13 @@ export function mapMemoryRow(row: MemoryRow): MemoryItem {
     snoozedUntil: row.snoozedUntil,
     outcome: row.outcome as MemoryItem['outcome'],
   };
+}
+
+/** Each of these memories once, in the order of the IDs. */
+export function readMemories(db: VaultDB, itemUids: string[]): MemoryItem[] {
+  const rows = db.select().from(memoryItems).where(inArray(memoryItems.itemUid, itemUids)).all();
+  const items = new Map(rows.map((row) => [row.itemUid, mapMemoryRow(row)]));
+  return [...new Set(itemUids)].flatMap((itemUid) => items.get(itemUid) ?? []);
 }
 
 /** Old and new use together, for rules that also cover memories from v0.7 and older. */

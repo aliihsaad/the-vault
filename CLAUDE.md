@@ -21,7 +21,7 @@ pnpm --filter @the-vault/cli dev -- <cmd> # Run CLI directly (e.g. `-- status`, 
 pnpm --filter @the-vault/mcp-server dev   # Start MCP server over stdio
 ```
 
-Tests go in `packages/*/src/**/*.test.ts` or `tests/**/*.test.ts`. `tests/skills-contract.test.ts` compares every tool call in `skills/`, the README and the desktop prompts with the real MCP server: when a tool changes, change the skills with it.
+Tests go in `packages/*/src/**/*.test.ts` or `tests/**/*.test.ts`. `tests/skills-contract.test.ts` compares every tool call in `skills/`, the README and the desktop prompts with the real MCP server: when a tool changes, change the skills with it. `tests/search-quality/` asks 75 questions with known answers in vaults of up to 4,561 memories, and fails when fewer are answered than before: run it after every change to search or ranking.
 
 ## Architecture
 
@@ -29,7 +29,7 @@ Tests go in `packages/*/src/**/*.test.ts` or `tests/**/*.test.ts`. `tests/skills
 
 - **`packages/core`** (`@the-vault/core`) — The engine. All domain logic lives here. Other packages are thin wrappers.
 - **`packages/cli`** (`@the-vault/cli`) — Commander-based CLI test harness. Single file.
-- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server over stdio. `index.ts` has the memory, task and project tools, `open-loops-v2-tools.ts` the dedicated loops, `graphify-tools.ts` the project graph, `history-tools.ts` the older versions of a memory, `confirmed-tools.ts` deleting, merging and answering suggestions. Every tool is registered through `register-tool.ts`, which rejects unknown fields. What only the user may decide goes through `user-decision.ts`: it asks them a question from `questions.ts` with MCP elicitation (`ask-user.ts`).
+- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server over stdio. `index.ts` has the memory, task and project tools, `open-loops-v2-tools.ts` the dedicated loops, `graphify-tools.ts` the project graph, `history-tools.ts` the older versions of a memory, `recall-replies.ts` what a recall says about its results, `confirmed-tools.ts` deleting, merging and answering suggestions. Every tool is registered through `register-tool.ts`, which rejects unknown fields. What only the user may decide goes through `user-decision.ts`: it asks them a question from `questions.ts` with MCP elicitation (`ask-user.ts`).
 - **`packages/desktop`** (`@the-vault/desktop`) — Electron + React desktop app (Vite build).
 - **`skills/`** — Claude and Codex skill Markdown files (behavioral instructions for how agents should use Vault).
 - **`docs/`** — Planning and status docs. `plan.md` at root is the full master plan.
@@ -41,17 +41,22 @@ vault.ts              — Vault class, main entry point. Must call initialize() 
 database/
   schema.ts           — Drizzle ORM table definitions (memory_items, projects, tags, memory_links, activity_logs, settings)
   connection.ts       — SQLite via better-sqlite3 + Drizzle. Singleton pattern. WAL mode.
+  search-index.ts     — The full-text index (FTS5) over memory_items, and the triggers that keep it up to date. Rebuilds it when it is damaged
 services/
   memory-write.service.ts — The one way to change a memory: record, tags, log and file job in one transaction, the file afterwards
   save.service.ts     — Validates and saves a new memory. An exact repeat returns the one that is there
   memory-update.service.ts — Editing, archiving, and putting an older version back
   loop-resolution.service.ts — Closing memory loops, one or many
   memory-history.service.ts — Reads the older versions. A trigger in connection.ts writes them, so no code can skip it
-  retrieve.service.ts — findMemory (filter), recallContext (ranked recall), getLatest, getMemoryDetail
+  retrieve.service.ts — findMemory (filter), recallContext (recall), getLatest, getMemoryDetail
+  memory-search.service.ts — Finds the memories that have the words of a question, and how much of it each one has
+  recall-answer.service.ts — Turns search results into an answer: strong, weak or no match, and the current memory in place of a replaced one
+  memory-replacement.service.ts — Which memory takes the place of which (`supersedes` links), and older decisions a new one may replace
+  recall-check.service.ts — Asks the questions from the activity log again and counts clear answers
   promotion.service.ts — The promoted flag: what promoting does to a memory, and counting real use
   promotion-suggestion.service.ts — Proposes promoting memories in heavy use. Only an accepted proposal promotes
   promotion-repair.service.ts — Runs at every start. Restores what v0.7 and older did to promoted memories
-  ranking.service.ts  — Deterministic scoring engine for recall. Weighted signals: project match, subject/title match, keyword/tag overlap, promoted boost, recency, type priority, etc.
+  ranking.service.ts  — The order of results. With a question: how well the words fit, plus at most 10% each for promoted and recent. Without one: what matters most in a project
   file.service.ts     — What a memory's Markdown file says, and reading one back
   memory-path.ts      — Where a memory's file is, whatever computer its path was written on
   open-loop-reader.service.ts — The one list of open loops: memories with next steps, open debugging entries and dedicated loops. Recall, lists, counts and the desktop app all read it
@@ -87,7 +92,7 @@ utils/                — UID generation (nanoid), datetime helpers
 - **Electron main** (`packages/desktop/electron/main.ts`): Creates Vault instance, registers IPC handlers for vault operations, manages encrypted settings (Electron safeStorage or AES-256-GCM fallback), integrates OpenRouter API for enrichment models, and manages MCP client setup for external Codex/Claude clients.
 - **User actions** (`electron/user-actions.ts`): Everything the user does in the window that Vault records under their name. The window never says who acts.
 - **Preload** (`electron/preload.ts`): Exposes `window.vaultAPI` bridge via contextBridge.
-- **React renderer** (`src/`): Tab-based UI — Dashboard, Memory Bank, Recall Console (chat), Activity Logs, Settings. Uses lucide-react for icons.
+- **React renderer** (`src/`): Tab-based UI — Dashboard, Memory Bank, Recall, Activity Logs, Settings. Uses lucide-react for icons.
 - External agents should connect through the `vault-memory` MCP server; Vault does not launch Codex or Claude CLI sessions itself.
 
 ### Data flow
@@ -102,7 +107,8 @@ utils/                — UID generation (nanoid), datetime helpers
 
 - **Registry is source of truth**, not the filesystem. DB for fast retrieval, Markdown files for portability. Only Vault writes those files.
 - **"Saved" means saved, "failed" means nothing happened** — change a memory only through `memory-write.service.ts`. A file or log file that can't be written never fails a change that was made.
-- **Deterministic ranking** — recall scoring uses weighted signals (see `ranking.service.ts` WEIGHTS object), no vector DB.
+- **Words, not vectors** — recall is a full-text search with fixed rules, so the same question gives the same answer. No vector DB and no model. Agents bridge different wording: they add other words in `keywords`, and the skills tell them to.
+- **Say when nothing fits** — a recall says `strong`, `weak` or `none`. Only an opened memory or the first result of a strong match counts as used.
 - **Controlled vocabulary** — memory types, statuses, priorities, etc. are enforced enums, not free-form.
 - **Memory layers**: raw sessions -> structured summaries/decisions -> promoted long-term -> canonical project knowledge.
 - **Skills decide, MCP executes** — agent behavior is defined in skill files; MCP tools are pure execution.
