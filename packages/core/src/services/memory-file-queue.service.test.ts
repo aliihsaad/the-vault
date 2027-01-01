@@ -47,6 +47,9 @@ function moveRecord(itemUid: string): void {
   getRawDatabase()!.prepare("UPDATE memory_items SET project = 'Storefront' WHERE item_uid = ?").run(itemUid);
 }
 
+/** How Vault writes a path, on every system. */
+const withSlashes = (path: string) => path.replace(/\\/g, '/');
+
 const pathOf = (itemUid: string) => vault.getMemoryDetail(itemUid, { countUse: false })!.vaultPath!;
 
 describe('an ID with dashes in a file name', () => {
@@ -159,7 +162,7 @@ describe('a file that follows its record', () => {
 
     run([{ kind: 'write', itemUid }]);
 
-    expect(pathOf(itemUid)).toBe(elsewhere);
+    expect(pathOf(itemUid)).toBe(withSlashes(elsewhere));
     expect(readFileSync(elsewhere, 'utf-8')).toMatch(/^project: Storefront$/m);
   });
 
@@ -198,7 +201,7 @@ describe('a file that is removed', () => {
     mkdirSync(join(path, 'inside'), { recursive: true });
     const job: FileJob = { kind: 'remove', itemUid: 'vm_gone', path };
 
-    expect(run([job]).waiting).toEqual([path]);
+    expect(run([job]).waiting).toEqual([withSlashes(path)]);
     run([job]);
     expect(listFileJobs(db())).toEqual([job]);
 

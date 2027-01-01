@@ -3,7 +3,7 @@
 // The primary entry point that ties all services together.
 // ============================================================================
 
-import { getDatabase, initializeSchema, closeDatabase, resetConnection, type VaultDB } from './database/connection.js';
+import { getDatabase, getRawDatabase, initializeSchema, closeDatabase, resetConnection, type VaultDB } from './database/connection.js';
 import {
   getOpenLoopInstallationDefaults,
   seedOpenLoopPolicies,
@@ -346,9 +346,11 @@ export class Vault {
     initializeSchema(this.dbPath);
     this.db = getDatabase(this.dbPath);
 
-    // 3. Seed default settings
-    seedDefaultSettings(this.db);
-    seedOpenLoopPolicies(this.db);
+    // 3. Seed default settings, in one commit
+    getRawDatabase()!.transaction(() => {
+      seedDefaultSettings(this.db);
+      seedOpenLoopPolicies(this.db);
+    }).immediate();
 
     // 4. See whether an older database was put back, before anything is logged
     if (isBehindLogFile(this.db, this.logsPath)) requestFileCheck(this.db);

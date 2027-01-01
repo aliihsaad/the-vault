@@ -81,7 +81,26 @@ export function initializeSchema(dbPath: string): void {
     : captureOpenLoopsPreMigrationState(raw, dbPath);
   createOpenLoopsPreMigrationBackup(raw, dbPath);
 
-  // Create tables using raw SQL for reliability
+  // All of it in one commit: every commit waits for the disk, and an upgrade
+  // that fails halfway must leave the vault as it was.
+  raw.transaction(() => {
+    createTables(raw);
+    // Idempotent additive migrations for columns introduced after the initial
+    // bootstrap. SQLite has no IF NOT EXISTS for ADD COLUMN, so we probe via
+    // PRAGMA and only run when missing. Existing databases pick up the column
+    // on next start; new databases match the CREATE TABLE definition.
+    applyAdditiveMigrations(raw);
+    createHistorySchema(raw);
+    createSearchIndex(raw);
+    createOpenLoopsSchema(raw);
+    if (preMigrationState) {
+      recordOpenLoopsMigration(raw, preMigrationState);
+    }
+  }).immediate();
+}
+
+/** Create tables using raw SQL for reliability. */
+function createTables(raw: Database.Database): void {
   raw.exec(`
     CREATE TABLE IF NOT EXISTS memory_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -311,18 +330,6 @@ export function initializeSchema(dbPath: string): void {
     CREATE INDEX IF NOT EXISTS idx_graphify_builds_status ON graphify_builds(status);
     CREATE INDEX IF NOT EXISTS idx_graphify_builds_started_at ON graphify_builds(started_at);
   `);
-
-  // Idempotent additive migrations for columns introduced after the initial
-  // bootstrap. SQLite has no IF NOT EXISTS for ADD COLUMN, so we probe via
-  // PRAGMA and only run when missing. Existing databases pick up the column
-  // on next start; new databases match the CREATE TABLE definition.
-  applyAdditiveMigrations(raw);
-  createHistorySchema(raw);
-  createSearchIndex(raw);
-  createOpenLoopsSchema(raw);
-  if (preMigrationState) {
-    recordOpenLoopsMigration(raw, preMigrationState);
-  }
 }
 
 function applyAdditiveMigrations(raw: Database.Database): void {

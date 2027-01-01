@@ -63,6 +63,17 @@ describe('adding columns to an old vault', () => {
     await closed;
     expect(countColumns()).toBe(1);
   });
+
+  it('changes nothing when a later step of the upgrade fails', () => {
+    const db = new Database(dbPath);
+    // The last step adds triggers to this table, which a view can't have.
+    db.exec('DROP TABLE migration_ledger; CREATE VIEW migration_ledger AS SELECT 1 AS id');
+    db.close();
+
+    expect(() => vault.initialize()).toThrow('migration_ledger');
+
+    expect(countColumns()).toBe(0);
+  });
 });
 
 describe('building the search index of an old vault', () => {

@@ -4,7 +4,7 @@
 // server, as a client would.
 // ============================================================================
 
-import { chmodSync, rmSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { startShopServer, type ShopServer } from './test-support/shop.js';
@@ -144,8 +144,9 @@ it('logs every change under the name of the client', async () => {
 it('says when the file could not be written, and that the change is saved', async () => {
   const { item_uid, vault_path } = await server.save('Login fix', { next_steps: ['Ship it'] });
   const folder = dirname(vault_path);
-  rmSync(vault_path);
-  chmodSync(folder, 0o500);
+  // A file in place of the folder stops every write, also on Windows and for root.
+  rmSync(folder, { recursive: true });
+  writeFileSync(folder, '');
   try {
     for (const [tool, extra] of [
       ['vault_update_memory', { priority: 'high' }],
@@ -157,7 +158,7 @@ it('says when the file could not be written, and that the change is saved', asyn
       expect(reply.file_note, tool).toContain("Don't");
     }
   } finally {
-    chmodSync(folder, 0o700);
+    rmSync(folder);
   }
   expect(await server.call('vault_archive_memory', { item_uid })).not.toHaveProperty('file_pending');
 });
