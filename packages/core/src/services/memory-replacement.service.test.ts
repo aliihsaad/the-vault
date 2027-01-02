@@ -280,10 +280,55 @@ describe('noticing what a new memory may replace', () => {
     expect(mayReplace(saveResult('Two machines in Amsterdam after the crash in February', { subject: 'hosting ' }))).toEqual([old]);
   });
 
+  it.each([
+    ['plan', 1], ['decision', 1], ['session', 0], ['artifact', 0], ['reference', 0],
+  ] as const)('names an older %s with nearly the same title: %i', (memoryType, count) => {
+    save('Move the shop to the new server', { memoryType, subject: 'Spring', summary: 'Stop the orders on Sunday, copy the data, start again.' });
+    const result = saveResult('Move the shop to the new server, second version', {
+      memoryType, subject: 'Summer', summary: 'Both run side by side for a week, so nobody has to wait.',
+    });
+    expect(result.mayReplace).toHaveLength(count);
+  });
+
+  it('names what its text says it replaces, whatever the words are', () => {
+    const plan = { memoryType: 'plan', subject: 'Payments', summary: 'Card payments first.' } as const;
+    const [inTitle, inText, onlyNamed] = [save('Stripe first', plan), save('Bank transfer later', plan), save('Vouchers', plan)];
+    const elsewhere = save('Stripe for the blog', { ...plan, project: 'Blog' });
+    const archived = save('Cash', plan);
+    vault.archiveMemory(archived, 'codex');
+
+    const result = saveResult(`Everything in one go (supersedes ${inTitle})`, {
+      memoryType: 'handoff', subject: 'Checkout', summary: `Done. See ${onlyNamed} for the rest.`,
+      content: `What changed:\n- Replaces the steps in \`${inText}\`.\n- Supersedes ${elsewhere}, replaces ${archived}, replaces vm_not_there.`,
+    });
+    expect(mayReplace(result)).toEqual([inTitle, inText]);
+  });
+
+  it('does not name a long memory that has all of its words somewhere', () => {
+    const words = 'The footer of the shop fades into the photo without a visible edge.';
+    save('START HERE: how we work on the shop', {
+      memoryType: 'reference', subject: 'Overview', summary: `Read this first. ${words}`,
+      content: `Footer, newsletter, menu, cart, photos, languages. ${words} Fade of the footer: approved.`,
+    });
+    expect(mayReplace(saveResult('Footer fades into the photo', { memoryType: 'session', subject: 'Footer', summary: words }))).toEqual([]);
+  });
+
+  it('does not name the step before in the same work', () => {
+    save('Five fixes of the cart drawer verified in the editor', {
+      memoryType: 'session', subject: 'Shop review', summary: 'All five fixes of the cart drawer are saved in the theme editor and the ZIP file. Checked in English and Arabic on a phone.',
+    });
+    const next = saveResult('Six fixes of the contact page verified in the editor', {
+      memoryType: 'session', subject: 'Shop review', summary: 'All six fixes of the contact page are saved in the theme editor and the ZIP file. Opening hours and the map are right now.',
+    });
+    expect(mayReplace(next)).toEqual([]);
+  });
+
   it('names at most three, the best first', () => {
-    for (let index = 0; index < 4; index += 1) save(`Database choice for the reporting server ${index}`);
-    const same = save('Database choice');
-    const named = mayReplace(saveResult('Database choice', { summary: 'Another.' }));
+    const subject = 'Databases';
+    for (let index = 0; index < 2; index += 1) save(`Where the reports are kept ${index}`, { subject });
+    const same = save('Database choice', { subject });
+    for (let index = 2; index < 4; index += 1) save(`Where the reports are kept ${index}`, { subject });
+    const named = mayReplace(saveResult('Database choice', { subject, summary: 'Another.' }));
     expect(named).toHaveLength(3);
     expect(named[0]).toBe(same);
   });

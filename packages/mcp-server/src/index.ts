@@ -70,7 +70,7 @@ const CREATED_TO = 'Only include items created up to and including this date (20
 // ============================================================================
 server.tool(
   'vault_save_memory',
-  'Save a structured memory item to an existing, classified Vault project. If the project does not exist, ask the user, then call vault_create_project. The reply says which older memories it may_replace (ones that say nearly the same, or older decisions about the same thing) and which open loops, among those it links to, it may_close. Saving the same memory again is safe: the reply says already_saved and nothing is added twice.',
+  'Save a structured memory item to an existing, classified Vault project. If the project does not exist, ask the user, then call vault_create_project. The reply says which older memories it may_replace (ones that your text says it replaces, that say nearly the same, or that look like an older version of a decision or plan) and which open loops, among those it links to, it may_close. Saving the same memory again is safe: the reply says already_saved and nothing is added twice.',
   {
     title: z.string().describe('Human-readable title for the memory item'),
     project: z.string().describe('Project name this memory belongs to (always honoured; project_suggestion flags related files that point elsewhere)'),

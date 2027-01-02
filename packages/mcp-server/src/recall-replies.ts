@@ -64,7 +64,7 @@ export function possiblyReplaced({ mayReplace }: SaveMemoryResult): object {
   if (mayReplace.length === 0) return {};
   return {
     may_replace: mayReplace.map(nameMemory),
-    may_replace_note: 'These older memories say nearly the same or are about the same thing. If this one takes the place of any of them, '
+    may_replace_note: 'Your text says that this one replaces these older memories, or they say nearly the same, or look like an older version. If it takes their place, '
       + 'call vault_update_memory for this one, with their IDs in supersedes. Recall then shows this one instead. If not, do nothing.',
   };
 }

@@ -140,7 +140,7 @@ export interface SaveMemoryResult {
   notApplied: Array<
     'tags' | 'keywords' | 'relatedFiles' | 'relatedItemIds' | 'priority' | 'routineType' | 'status' | 'openLoop' | 'supersedes'
   >;
-  /** Older memories that say nearly the same, and for a decision, older ones about the same thing. It may replace them. */
+  /** Older memories that its text says it replaces, that say nearly the same, or that look like an older version of it. */
   mayReplace: MemoryReference[];
   /** Open loops of the project that it may have finished: it links to them or replaces them. */
   mayClose: MemoryReference[];

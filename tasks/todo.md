@@ -21,7 +21,10 @@ Tried on a private copy of a real vault with 4,876 memories:
 - No memory is gone, and the 3 dedicated loops are memories with their full text.
 - The first clean-up after the upgrade moved nothing. 85 old, little used memories stay because they are promoted or protected in another way.
 - `may_close` first guessed by similar words too. That gave a hint at 340 of 380 real saves, mostly for the wrong loop, so now only links and replacements count.
-- Open: `may_replace` guesses by words in the same way, and gave a hint at 230 of 400 real saves.
+- `may_replace` guessed by words in the same way: a hint at 234 of 400 real saves. It counted how many words of the new memory
+  an older one has anywhere, and a long one has them all. Now it names what the text says it replaces, what says nearly the same
+  when both are compared, and older versions of a decision or plan. That is a hint at 3 of the 400, and it finds 33 instead of 25
+  of the 34 replacements that memories declare in their text. The same thing told in other words mostly stays unseen now.
 
 # Codex plugin setup (2026-07-23)
 

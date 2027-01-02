@@ -495,7 +495,7 @@ export class Vault {
   }
 
   /**
-   * Memories that already say most of what a draft says, the best first. A
+   * Memories that already say nearly the same as a draft, the best first. A
    * project that doesn't exist yet has none.
    */
   findSimilarMemories({ project, title = '', subject = '', summary = '' }: MemoryDraft, limit?: number): SimilarMemory[] {

@@ -8,17 +8,29 @@ import { and, desc, eq, inArray, notInArray } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { memoryItems, memoryLinks } from '../database/schema.js';
 import { now } from '../utils/datetime.js';
+import { extractMemoryUidTokens } from '../utils/memory-uid.js';
 import { isDiscarded } from './discarded.js';
 import { listSupersedes, REPLACES } from './memory-references.js';
-import { CLEAR_MATCH, searchMemories, toSearchWords, type SearchScope } from './memory-search.service.js';
+import { searchMemories, toSearchWords, weighWords, type SearchScope } from './memory-search.service.js';
 import { readMemories } from './memory-record.js';
 import { fileFollows, readMemoryRow } from './memory-write.service.js';
+import type { MemoryType } from '../rules/controlled-values.js';
 import type { MemoryItem, MemoryReference, SimilarMemory } from '../types/index.js';
 import type { VaultDB } from '../database/connection.js';
 
 const MAX_SUGGESTED = 3;
 /** Among the best so many, one that says nearly the same is always found. */
 const MAX_COPIES = 10;
+/**
+ * So much of both texts, or both titles, has to be the same. In a real vault with 4,876
+ * memories, the steps of one piece of work have up to half of their words in common.
+ */
+const SAME_TEXT = 0.6;
+const SAME_TITLE = 0.5;
+/** A new version of these mostly keeps the title. Other kinds come in series with similar titles. */
+const HAS_VERSIONS: MemoryType[] = ['decision', 'plan'];
+/** The word and the ID stand in one sentence, close together. */
+const SAYS_IT_REPLACES = /\b(?:supersed(?:es|ing)|replac(?:es|ing)|obsoletes)\b[^.\n]{0,60}?\bvm_[A-Za-z0-9_-]+/gi;
 
 // ---------------------------------------------------------------------------
 // What counts now
@@ -196,15 +208,18 @@ function insertLink(db: VaultDB, newerUid: string, olderUid: string, createdAt: 
 // ---------------------------------------------------------------------------
 
 /**
- * Older memories that say nearly the same, and for a decision, older ones about
- * the same thing. Only whoever saves the new one knows if it replaces them.
+ * Older memories that this one may replace: those that its text says it replaces,
+ * those that say nearly the same, and older versions of a decision or a plan.
+ * Words in common are not enough, because all memories of a long project have them.
+ * Only whoever saves the new one knows if it replaces them.
  */
 export function suggestReplaced(db: VaultDB, item: MemoryItem): MemoryReference[] {
   if (isDiscarded(item)) return [];
   const replacements = readReplacements(db);
   const found = [
+    ...findNamed(db, item),
     ...findCopies(db, item, { project: item.project, before: item.createdAt }).map((copy) => copy.item),
-    ...(item.memoryType === 'decision' ? findSameDecision(db, item) : []),
+    ...(HAS_VERSIONS.includes(item.memoryType) ? findVersions(db, item) : []),
   ];
   return [...new Map(found.map((older) => [older.itemUid, older])).values()]
     .filter(({ itemUid }) => !replacements.currentOf(itemUid))
@@ -212,27 +227,51 @@ export function suggestReplaced(db: VaultDB, item: MemoryItem): MemoryReference[
     .map(toReference);
 }
 
-/** Memories that have most of what a text says, the best first. The text may not be saved yet. */
+/** What the text itself says it replaces, like "Supersedes the plan vm_…". */
+function findNamed(db: VaultDB, { itemUid, title, summary, content, project, createdAt }: MemoryItem): MemoryItem[] {
+  const named = extractMemoryUidTokens([title, summary, content ?? ''].flatMap((text) => text.match(SAYS_IT_REPLACES) ?? []));
+  return readMemories(db, named).filter((older) =>
+    older.itemUid !== itemUid && older.project === project && older.createdAt <= createdAt && !isDiscarded(older));
+}
+
+/** Memories that say nearly the same as a text, the best first. The text may not be saved yet. */
 export function findCopies(
   db: VaultDB,
-  { title, subject, summary }: Pick<MemoryItem, 'title' | 'subject' | 'summary'>,
+  text: Pick<MemoryItem, 'title' | 'subject' | 'summary'>,
   scope: SearchScope,
   limit = MAX_COPIES,
 ): SimilarMemory[] {
-  const hits = searchMemories(db, toSearchWords(title, subject, summary), scope, MAX_COPIES)
-    .filter(({ coverage }) => coverage >= CLEAR_MATCH)
-    .sort((left, right) => right.coverage - left.coverage)
+  const wordsOf = ({ title, subject, summary }: typeof text) => toSearchWords(title, subject, summary);
+  const hits = searchMemories(db, wordsOf(text), scope, MAX_COPIES);
+  return compare(db, wordsOf(text), readMemories(db, hits.map(({ itemUid }) => itemUid)), wordsOf)
+    .filter(({ similarity }) => similarity >= SAME_TEXT)
     .slice(0, limit);
-  const coverages = new Map(hits.map(({ itemUid, coverage }) => [itemUid, coverage]));
-  return readMemories(db, [...coverages.keys()]).map((item) => ({ item, similarity: coverages.get(item.itemUid)! }));
 }
 
-/** Older decisions with a similar title and subject, or the same subject. */
-function findSameDecision(db: VaultDB, { title, subject, project, memoryType, createdAt: before }: MemoryItem): MemoryItem[] {
+/** Older ones of the same kind with nearly the same title, or the same subject. */
+function findVersions(db: VaultDB, { title, subject, project, memoryType, createdAt: before }: MemoryItem): MemoryItem[] {
   const hits = searchMemories(db, toSearchWords(title, subject), { project, memoryType, before });
-  const shares = new Map(hits.map(({ itemUid, share }) => [itemUid, share]));
-  return readMemories(db, [...shares.keys()])
-    .filter((older) => shares.get(older.itemUid)! >= CLEAR_MATCH || toSubjectKey(older.subject) === toSubjectKey(subject));
+  const older = readMemories(db, hits.map(({ itemUid }) => itemUid));
+  return compare(db, toSearchWords(title), older, (memory) => toSearchWords(memory.title))
+    .filter(({ item, similarity }) => similarity >= SAME_TITLE || toSubjectKey(item.subject) === toSubjectKey(subject))
+    .map(({ item }) => item);
+}
+
+/**
+ * How much of the longer text each memory has in common with these words, the best
+ * first. Rare words count more. A long text that has all words of a short one is not like it.
+ */
+function compare(db: VaultDB, words: string[], items: MemoryItem[], wordsOf: (item: MemoryItem) => string[]): SimilarMemory[] {
+  const others = items.map(wordsOf);
+  const weights = weighWords(db, [...new Set([words, ...others].flat())]);
+  const weigh = (some: string[]) => some.reduce((sum, word) => sum + weights.get(word)!, 0);
+  return items
+    .map((item, index) => {
+      const other = others[index]!;
+      const longer = Math.max(weigh(words), weigh(other));
+      return { item, similarity: longer === 0 ? 0 : weigh(other.filter((word) => words.includes(word))) / longer };
+    })
+    .sort((left, right) => right.similarity - left.similarity);
 }
 
 function toSubjectKey(subject: string): string {

@@ -250,8 +250,9 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
   });
 
   it('says afterwards what a decision replaced, when Vault noticed it', async () => {
-    const old = await save('Opening hours: nine to five', project, { memory_type: 'decision' });
-    const now = await save('Opening hours: ten to six', project, { memory_type: 'decision' });
+    const hours = { memory_type: 'decision', subject: 'Opening hours' };
+    const old = await save('Open from nine to five', project, hours);
+    const now = await save('Open from ten to six', project, hours);
     expect(now).toMatchObject({ may_replace: [{ item_uid: old.item_uid }] });
 
     await follow('When a Decision Changes', 'vault_update_memory', { '<memory ID>': now.item_uid, '<older memory ID>': old.item_uid });

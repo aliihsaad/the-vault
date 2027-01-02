@@ -367,7 +367,7 @@ vault_save_memory({
 
 Recall then shows the new one in the old one's place. The old one stays as it is, and its open steps stay open. This works for every type of memory, within one project.
 
-**`may_replace` in the reply** to any save names older memories that are about the same thing, or say nearly the same. Look at them every time. If the new one takes the place of one, say so. If not, there is nothing to do:
+**`may_replace` in the reply** to any save names older memories that your text says it replaces, that say nearly the same, or that look like an older version of a decision or plan. Look at them every time. Vault names clear cases only, so if you know of another one, add it yourself. If the new one takes the place of one, say so. If not, there is nothing to do:
 
 ```js
 vault_update_memory({ item_uid: "<memory ID>", supersedes: ["<older memory ID>"] })

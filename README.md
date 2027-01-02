@@ -502,7 +502,7 @@ Every answer says how well it fits:
 
 **Without a question,** as at the start of a session, recall shows what matters most in the project: promoted and canonical memories, decisions, plans and recent work.
 
-**When a decision changes,** the new memory names the older one in `supersedes`. Recall, briefings and lists then show the current one, and recall names the one it replaced. Nothing is deleted, and it can be undone. After every save, Vault names older memories that the new one may replace: decisions about the same thing, and memories that say nearly the same.
+**When a decision changes,** the new memory names the older one in `supersedes`. Recall, briefings and lists then show the current one, and recall names the one it replaced. Nothing is deleted, and it can be undone. After every save, Vault names older memories that the new one may replace: those that its text says it replaces, those that say nearly the same, and older versions of a decision or plan. It names clear cases only.
 
 To see how this works out for you, `vault recall-check` asks the questions from your activity log again. It counts strong, weak and missing answers, and lists the questions without a clear one. It changes nothing.
 

@@ -15,13 +15,8 @@ import { NOT_DISCARDED } from './discarded.js';
 import type { MemoryType } from '../rules/controlled-values.js';
 import type { VaultDB } from '../database/connection.js';
 
-/**
- * From this share of a memory's own words on, another one is about the same thing.
- * Whether a memory answers a question is a stricter rule, see passage.service.ts.
- * This and the numbers below come from the question set in tests/search-quality,
- * which fails when a change makes search worse.
- */
-export const CLEAR_MATCH = 0.4;
+// These numbers come from the question set in tests/search-quality, which fails when a
+// change makes search worse. Whether a memory answers a question: see passage.service.ts.
 
 /** A memory with this many words of a long question has all that can be expected. */
 const EXPECTED_WORDS = 8;
@@ -50,8 +45,6 @@ export interface SearchScope {
 export interface Match {
   /** How much of the question the memory has, from 0 to 1. Rare words count more. */
   share: number;
-  /** The same for a whole text: of a long one, `share` expects only some of the words. */
-  coverage: number;
   matchedWords: string[];
 }
 
@@ -107,7 +100,6 @@ export function measureMatch(db: VaultDB, words: string[], itemUids: string[]): 
   return new Map([...matched].map(([itemUid, matchedWords]) =>
     [itemUid, {
       share: shareOf(words, new Set(matchedWords), weights),
-      coverage: sumOf(matchedWords, weights) / sumOf(words, weights),
       matchedWords,
     }]));
 }
