@@ -49,11 +49,22 @@ export const STATUS_VALUES = [
   'stale',
   'archived',
   'pending_delete',
-  'promoted',
 ] as const;
 
 export type StatusValue = (typeof STATUS_VALUES)[number];
-export const StatusSchema = z.enum(STATUS_VALUES);
+
+/** Next steps on a memory with one of these are history, not open work. */
+export const CLOSED_STATUS_VALUES: readonly StatusValue[] = ['resolved', 'archived', 'pending_delete'];
+
+export function isClosedStatus(status: StatusValue): boolean {
+  return CLOSED_STATUS_VALUES.includes(status);
+}
+
+/** What callers may pass as a status. `promoted` sets the flag and is never stored. */
+export const STATUS_INPUT_VALUES = [...STATUS_VALUES, 'promoted'] as const;
+
+export type StatusInput = (typeof STATUS_INPUT_VALUES)[number];
+export const StatusInputSchema = z.enum(STATUS_INPUT_VALUES);
 
 // ---------------------------------------------------------------------------
 // Priority Values
@@ -117,6 +128,7 @@ export const PROPOSAL_TYPES = [
   'description',
   'relationship',
   'merge',
+  'promotion',
 ] as const;
 
 export type ProposalType = (typeof PROPOSAL_TYPES)[number];
@@ -132,49 +144,14 @@ export const PROPOSAL_STATUSES = [
 export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
 export const ProposalStatusSchema = z.enum(PROPOSAL_STATUSES);
 
-// ---------------------------------------------------------------------------
-// Task Types
-// ---------------------------------------------------------------------------
-export const TASK_TYPES = [
-  'coding',
-  'image',
-  'analysis',
-  'summarize',
-  'organize',
-  'research',
-  'enrich',
-  'general',
-] as const;
+/** What an agent can report about Vault itself. */
+export const REPORT_KINDS = ['error', 'wrong_answer', 'missing', 'idea'] as const;
+export type ReportKind = (typeof REPORT_KINDS)[number];
+export const ReportKindSchema = z.enum(REPORT_KINDS);
 
-export type TaskType = (typeof TASK_TYPES)[number];
-export const TaskTypeSchema = z.enum(TASK_TYPES);
-
-// ---------------------------------------------------------------------------
-// Task Statuses
-// ---------------------------------------------------------------------------
-export const TASK_STATUSES = [
-  'pending',
-  'running',
-  'completed',
-  'failed',
-  'cancelled',
-] as const;
-
-export type TaskStatus = (typeof TASK_STATUSES)[number];
-export const TaskStatusSchema = z.enum(TASK_STATUSES);
-
-// ---------------------------------------------------------------------------
-// Task Priorities
-// ---------------------------------------------------------------------------
-export const TASK_PRIORITIES = [
-  'low',
-  'normal',
-  'high',
-  'urgent',
-] as const;
-
-export type TaskPriority = (typeof TASK_PRIORITIES)[number];
-export const TaskPrioritySchema = z.enum(TASK_PRIORITIES);
+/** What the user decided about a report. */
+export const REPORT_STATUSES = ['new', 'accepted', 'fixed', 'declined'] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
 
 // ---------------------------------------------------------------------------
 // Outcome Values — set by vault_resolve_loop when closing an open loop.
@@ -192,7 +169,7 @@ export type OutcomeValue = (typeof OUTCOME_VALUES)[number];
 export const OutcomeSchema = z.enum(OUTCOME_VALUES);
 
 // ---------------------------------------------------------------------------
-// Open-Loops v2 — project typing, lifecycle, governance, and loop controls
+// Project types, and who may decide what
 // ---------------------------------------------------------------------------
 export const PROJECT_TYPES = [
   'work_project',
@@ -202,17 +179,6 @@ export const PROJECT_TYPES = [
 
 export type ProjectType = (typeof PROJECT_TYPES)[number];
 export const ProjectTypeSchema = z.enum(PROJECT_TYPES);
-
-export const PROJECT_LIFECYCLE_STATES = [
-  'legacy_cleanup',
-  'shadow',
-  'gate_ready',
-  'gate_active',
-  'suspended',
-] as const;
-
-export type ProjectLifecycleState = (typeof PROJECT_LIFECYCLE_STATES)[number];
-export const ProjectLifecycleStateSchema = z.enum(PROJECT_LIFECYCLE_STATES);
 
 export const AUTHORIZATION_POLICY_MODES = [
   'owner',
@@ -227,12 +193,6 @@ export const AuthorizationPolicyModeSchema = z.enum(AUTHORIZATION_POLICY_MODES);
 export const AUTHORIZATION_ACTIONS = [
   'classify_project',
   'convert_project_type',
-  'transition_project_lifecycle',
-  'create_open_loop',
-  'request_loop_snooze',
-  'decide_loop_snooze',
-  'recover_open_loop',
-  'urgent_safety_bypass',
 ] as const;
 
 export type AuthorizationAction = (typeof AUTHORIZATION_ACTIONS)[number];
@@ -248,85 +208,6 @@ export const ACTOR_KINDS = [
 
 export type ActorKind = (typeof ACTOR_KINDS)[number];
 export const ActorKindSchema = z.enum(ACTOR_KINDS);
-
-export const LOOP_STATES = [
-  'open',
-  'verification_needed',
-  'awaiting_approval',
-  'awaiting_user',
-  'externally_blocked',
-  'snoozed',
-  'resolved',
-] as const;
-
-export type LoopState = (typeof LOOP_STATES)[number];
-export const LoopStateSchema = z.enum(LOOP_STATES);
-
-export const NONTERMINAL_LOOP_STATES = LOOP_STATES.filter(
-  (state): state is Exclude<LoopState, 'resolved'> => state !== 'resolved',
-);
-
-export const LOOP_OUTCOMES = [
-  'fixed',
-  'obsolete',
-  'duplicate',
-  'wont_fix',
-] as const;
-
-export type LoopOutcome = (typeof LOOP_OUTCOMES)[number];
-export const LoopOutcomeSchema = z.enum(LOOP_OUTCOMES);
-
-export const LOOP_PRIORITIES = [
-  'low',
-  'normal',
-  'high',
-  'critical',
-] as const;
-
-export type LoopPriority = (typeof LOOP_PRIORITIES)[number];
-export const LoopPrioritySchema = z.enum(LOOP_PRIORITIES);
-
-export const LOOP_BLOCKING_SCOPES = ['project'] as const;
-export type LoopBlockingScope = (typeof LOOP_BLOCKING_SCOPES)[number];
-export const LoopBlockingScopeSchema = z.enum(LOOP_BLOCKING_SCOPES);
-
-export const LOOP_TRIGGER_KINDS = [
-  'deadline',
-  'review_date',
-  'dependency',
-  'checkpoint',
-] as const;
-
-export type LoopTriggerKind = (typeof LOOP_TRIGGER_KINDS)[number];
-export const LoopTriggerKindSchema = z.enum(LOOP_TRIGGER_KINDS);
-
-export const LOOP_EVENT_TYPES = [
-  'created',
-  'state_changed',
-  'evidence_added',
-  'snooze_requested',
-  'snooze_decided',
-  'snooze_expired',
-  'resolved',
-  'recovered',
-  'migrated',
-] as const;
-
-export type LoopEventType = (typeof LOOP_EVENT_TYPES)[number];
-export const LoopEventTypeSchema = z.enum(LOOP_EVENT_TYPES);
-
-export const WORK_INTENTS = [
-  'normal_work',
-  'close_loop',
-  'gather_evidence',
-  'request_decision',
-  'request_snooze',
-  'urgent_safety',
-  'memory_maintenance',
-] as const;
-
-export type WorkIntent = (typeof WORK_INTENTS)[number];
-export const WorkIntentSchema = z.enum(WORK_INTENTS);
 
 export const EVIDENCE_KINDS = [
   'source',
@@ -364,6 +245,7 @@ export const ACTION_TYPES = [
   'archive',
   'enrich',
   'promote',
+  'demote',
   'error',
   'delete',
   'task_create',
@@ -425,6 +307,9 @@ export const OPEN_LOOP_ROUTINE_WEIGHT: Record<RoutineType, number> = {
   planning: 0,
   brainstorming: -3,
 };
+
+/** A loop that nobody changed or opened for this long leaves the lists. Each of them says how many did. */
+export const LOOP_QUIET_DAYS = 30;
 
 export const OPEN_LOOP_RECENT_REFERENCE_BOOST = 5;
 export const OPEN_LOOP_RECENT_REFERENCE_DAYS = 3;

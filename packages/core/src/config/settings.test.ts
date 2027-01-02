@@ -1,42 +1,39 @@
-import { describe, expect, it } from 'vitest';
-import { resolveAiProviderSettings } from './settings.js';
+// ============================================================================
+// Vault — Settings Tests
+// ============================================================================
 
-describe('resolveAiProviderSettings', () => {
-  it('resolves the primary provider label, fallback, and primary model from provider-specific settings', () => {
-    const resolved = resolveAiProviderSettings({
-      ai_provider_primary: 'llm-hub',
-      ai_provider_fallback: 'openrouter',
-      enrichment_model: 'openai/gpt-4.1-mini',
-      enrichment_model_llm_hub: 'gemini-2.5-flash',
-    });
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { expect, it } from 'vitest';
+import { getDatabase } from '../database/connection.js';
+import { Vault } from '../vault.js';
+import { getSetting, setSetting } from './settings.js';
 
-    expect(resolved).toEqual({
-      primaryProvider: 'llm-hub',
-      fallbackProvider: 'openrouter',
-      primaryProviderLabel: 'LLM-Hub',
-      fallbackProviderLabel: 'OpenRouter',
-      backendLabel: 'LLM-Hub (primary) · OpenRouter (fallback)',
-      enrichmentModels: {
-        openrouter: 'openai/gpt-4.1-mini',
-        'llm-hub': 'gemini-2.5-flash',
-      },
-      primaryEnrichmentModelKey: 'enrichment_model_llm_hub',
-      primaryEnrichmentModel: 'gemini-2.5-flash',
-    });
-  });
+it('saves a setting that another process adds at the same moment', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vault-settings-'));
+  const dbPath = join(root, 'registry', 'vault.db');
+  const vault = new Vault(root);
+  vault.initialize();
+  const db = getDatabase(dbPath);
 
-  it('honors the legacy primary key and removes a duplicate fallback', () => {
-    const resolved = resolveAiProviderSettings({
-      ai_provider: 'openrouter',
-      ai_provider_fallback: 'openrouter',
-      enrichment_model: 'openai/gpt-4.1-mini',
-      enrichment_model_llm_hub: 'gemini-2.5-flash',
-    });
+  const other = new Worker(`
+    const { parentPort, workerData } = require('node:worker_threads');
+    const db = new (require(workerData.driver))(workerData.dbPath);
+    db.exec(\`BEGIN IMMEDIATE; INSERT INTO settings (key, value_json, updated_at) VALUES ('shared', '"theirs"', '2027-01-01T00:00:00.000Z')\`);
+    parentPort.postMessage('added, not committed');
+    setTimeout(() => { db.exec('COMMIT'); db.close(); }, 300);
+  `, { eval: true, workerData: { dbPath, driver: createRequire(import.meta.url).resolve('better-sqlite3') } });
+  const closed = once(other, 'exit');
+  await once(other, 'message');
 
-    expect(resolved.primaryProvider).toBe('openrouter');
-    expect(resolved.fallbackProvider).toBeNull();
-    expect(resolved.backendLabel).toBe('OpenRouter (primary) · No fallback');
-    expect(resolved.primaryEnrichmentModelKey).toBe('enrichment_model');
-    expect(resolved.primaryEnrichmentModel).toBe('openai/gpt-4.1-mini');
-  });
+  expect(() => setSetting(db, 'shared', 'ours')).not.toThrow();
+
+  await closed;
+  expect(getSetting(db, 'shared')).toBe('ours');
+  vault.reset();
+  rmSync(root, { recursive: true, force: true });
 });

@@ -8,12 +8,16 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, renameSync, rm
 import { join } from 'node:path';
 import { getDatabasePath } from '../config/vault-root.js';
 import { openSqlite } from '../database/connection.js';
+import { rebuildSearchIndex } from '../database/search-index.js';
+import type Database from 'better-sqlite3';
 
 const DAILY_BACKUPS = 7;
 const WEEKLY_BACKUPS = 4;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A partial file this old was left behind by a process that was stopped. */
 const ABANDONED_AFTER_MS = 60 * 60 * 1000;
+const MERGE_BACKUPS = 5;
+const MERGE_BACKUP_NAME = /^before-merge-.*\.db$/;
 const BACKUP_NAME = /^vault-(\d{4}-\d{2}-\d{2})\.db$/;
 
 /**
@@ -48,6 +52,41 @@ export async function backupDatabaseIfDue(
     rmSync(join(folder, name), { force: true });
   }
   return target;
+}
+
+/**
+ * Copy the database right before projects are merged, to <vault>/backups/merges.
+ * The newest five are kept. Returns the path of the copy.
+ */
+export function backupBeforeMerge(vaultRoot: string): string {
+  const folder = join(vaultRoot, 'backups', 'merges');
+  mkdirSync(folder, { recursive: true });
+  const target = unusedMergeBackup(folder);
+  const partial = `${target}.partial`;
+
+  const source = openSqlite(getDatabasePath(vaultRoot));
+  try {
+    source.prepare('VACUUM INTO ?').run(partial);
+    verifyBackup(partial);
+    renameSync(partial, target);
+  } catch (error) {
+    rmSync(partial, { force: true });
+    throw error;
+  } finally {
+    source.close();
+  }
+
+  const older = readdirSync(folder).filter((name) => MERGE_BACKUP_NAME.test(name)).sort().slice(0, -MERGE_BACKUPS);
+  for (const name of older) rmSync(join(folder, name), { force: true });
+  return target;
+}
+
+/** Named after the moment, so that sorting by name sorts by age. */
+function unusedMergeBackup(folder: string): string {
+  for (let moment = Date.now(); ; moment += 1) {
+    const path = join(folder, `before-merge-${new Date(moment).toISOString().replace(/[:.]/g, '-')}.db`);
+    if (!existsSync(path)) return path;
+  }
 }
 
 /**
@@ -124,11 +163,25 @@ function verifyBackup(path: string): void {
   const copy = openSqlite(path);
   try {
     copy.pragma('journal_mode = DELETE');
-    const result = copy.pragma('quick_check(1)', { simple: true });
-    if (result !== 'ok') {
-      throw new Error(`the copy failed its integrity check: ${String(result)}`);
+    const result = check(copy);
+    if (result !== 'ok' && !canRepairIndex(copy)) {
+      throw new Error(`the copy failed its integrity check: ${result}`);
     }
   } finally {
     copy.close();
+  }
+}
+
+function check(copy: Database.Database): string {
+  return String(copy.pragma('quick_check(1)', { simple: true }));
+}
+
+/** The search index can be built again from the memories, so damage to it alone must not cost a backup. */
+function canRepairIndex(copy: Database.Database): boolean {
+  try {
+    rebuildSearchIndex(copy);
+    return check(copy) === 'ok';
+  } catch {
+    return false;
   }
 }

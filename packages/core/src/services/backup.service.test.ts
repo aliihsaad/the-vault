@@ -158,7 +158,7 @@ describe('database backups', () => {
 
   it('runs on its own after start-up and reports what it wrote', async () => {
     const lines: string[] = [];
-    vault.startAutomaticBackups((line) => lines.push(line), { firstCheckMs: 10, intervalMs: 60_000 });
+    vault.startMaintenance((line) => lines.push(line), { firstCheckMs: 10, intervalMs: 60_000 });
 
     await vi.waitFor(() => expect(lines.some((line) => line.startsWith('database backed up to '))).toBe(true));
     expect(readdirSync(folder)).toHaveLength(1);
@@ -168,7 +168,7 @@ describe('database backups', () => {
     mkdirSync(join(root, 'backups'), { recursive: true });
     writeFileSync(folder, 'a file where the backup folder belongs');
     const lines: string[] = [];
-    vault.startAutomaticBackups((line) => lines.push(line), { firstCheckMs: 10, intervalMs: 60_000 });
+    vault.startMaintenance((line) => lines.push(line), { firstCheckMs: 10, intervalMs: 60_000 });
 
     await vi.waitFor(() => expect(lines.some((line) => line.startsWith('database backup failed: '))).toBe(true));
     expect(vault.getRecentLogs(5, { actionType: 'error' })[0]?.message).toContain('database backup failed: ');
@@ -176,7 +176,7 @@ describe('database backups', () => {
 
   it('stops checking once the vault is closed', async () => {
     const lines: string[] = [];
-    vault.startAutomaticBackups((line) => lines.push(line), { firstCheckMs: 20, intervalMs: 20 });
+    vault.startMaintenance((line) => lines.push(line), { firstCheckMs: 20, intervalMs: 20 });
     vault.close();
     lines.length = 0;
 

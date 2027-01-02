@@ -154,6 +154,7 @@ describe('Vault recall with Graphify graph context', () => {
     const failedContext = await vault.recallWithGraphContext({
       project: 'Broken Graph',
       queryText: 'recallWithGraphContext',
+      keywords: ['graph', 'recall'],
       limit: 2,
     });
 

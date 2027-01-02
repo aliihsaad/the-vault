@@ -1,7 +1,7 @@
 // electron/main.ts
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron';
 import { spawn as spawnProcess } from 'node:child_process';
-import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, watch as fsWatch, type FSWatcher } from 'node:fs';
 import { access, copyFile, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -21,19 +21,11 @@ let lazySpawnPty: NodePtySpawn | null = null;
 import {
   approveVaultCollabLaunchRequest,
   buildVaultCollabLaunchCommand,
-  createProviderClient,
-  detectDuplicates,
-  FailoverEnrichmentClient,
-  getEnrichmentModelKey,
   GraphifyBuildQueue,
-  isProviderConfigUsable,
-  OpenAICompatibleClient,
   OpenLoopServiceError,
   executeVaultCollabAction,
   executeVaultCollabDashboardSessionRegistration,
   executeVaultCollabHandoffActions,
-  portableDecrypt,
-  portableEncrypt,
   getGraphifyExtensionPaths,
   getVaultCollabExtensionPaths,
   resolveGraphifyCommandForRuntimeConfig,
@@ -45,7 +37,6 @@ import {
   createGraphifySourceFilter,
   shouldTriggerGraphifyBuildForWatchEvent,
 } from '@the-vault/core';
-import type { MemoryItemDetail, MemoryPack, ModelRoutingTable, RecallQuery } from '@the-vault/core';
 import {
   hasCodexMcpEntry,
   hasCurrentCodexMcpEntry,
@@ -55,7 +46,6 @@ import {
   shouldAutoConnectJsonMcp,
   shouldAutoInstallClaudeSkill,
 } from './connection-migration.js';
-import { TaskExecutor } from './task-executor.js';
 import { getDirectorySizeSummary } from './vault-directory-size.js';
 import {
   buildGraphifyArtifactProtocolUrl,
@@ -63,6 +53,15 @@ import {
   type GraphifyArtifactName,
   type GraphifyArtifactUrlRequest,
 } from '../src/graphify-artifact-url.js';
+import { userActions, type OpenLoopFilters } from './user-actions.js';
+import { buildVaultCollabCommandContent } from './vault-collab-command.js';
+import {
+  compareSkillReference,
+  installSkillFile,
+  installSkillReference,
+  readSkillFileState,
+  type ConnectStep,
+} from './skill-guides.js';
 import type {
   GraphifyAvailableTools,
   GraphifyArtifactPaths,
@@ -84,9 +83,6 @@ import type {
   VaultCollabPolicyPackSnapshot,
   VaultCollabRuntimeConfig,
   SaveVaultCollabRuntimeConfigInput,
-  AiProviderChain,
-  AiProviderConfig,
-  AiProviderId,
 } from '@the-vault/core';
 
 // Recreate __dirname for ESM
@@ -94,8 +90,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // Initialize Vault
 const vault = new Vault();
+const asUser = userActions(vault);
 vault.initialize();
-vault.startAutomaticBackups((line) => console.log(`[vault] ${line}`));
+vault.startMaintenance((line) => console.log(`[vault] ${line}`));
 
 function runVaultOperation<T>(operation: () => T) {
   try {
@@ -110,55 +107,6 @@ function runVaultOperation<T>(operation: () => T) {
   }
 }
 
-// Initialize AI enrichment from saved settings.
-// Enrichment is active when API key + model are configured, unless the user
-// turned off `enrichment_enabled`, which core checks before every AI call.
-// Build a provider's enrichment client using that provider's own saved
-// enrichment model. Also mirrors the API key into the portable encrypted
-// copy so the MCP server process can decrypt it.
-function buildEnrichmentClientFor(config: AiProviderConfig): OpenAICompatibleClient | null {
-  const model = String(vault.getSetting(getEnrichmentModelKey(config.provider)) || '').trim();
-
-  if (!isProviderConfigUsable(config) || !model) {
-    return null;
-  }
-
-  const portableKeyName = config.provider === 'llm-hub'
-    ? 'llm_hub_api_key_portable'
-    : 'openrouter_api_key_portable';
-  vault.setSetting(portableKeyName, portableEncrypt(config.apiKey, vault.getVaultRoot()));
-
-  return createProviderClient(config, model);
-}
-
-function initializeEnrichment(): boolean {
-  try {
-    const chain = getAiProviderChain();
-    const primaryClient = buildEnrichmentClientFor(chain.primary);
-    const fallbackClient = chain.fallback ? buildEnrichmentClientFor(chain.fallback) : null;
-
-    if (!primaryClient && !fallbackClient) {
-      vault.setEnrichmentClient(null);
-      return false;
-    }
-
-    vault.setEnrichmentClient(primaryClient && fallbackClient
-      ? new FailoverEnrichmentClient(primaryClient, fallbackClient)
-      : (primaryClient ?? fallbackClient));
-    return vault.isEnrichmentAvailable();
-  } catch (err) {
-    console.error('[vault] initializeEnrichment failed:', err instanceof Error ? err.message : String(err));
-    vault.setEnrichmentClient(null);
-    return false;
-  }
-}
-
-// Defer until safeStorage is available — on Windows it requires app.whenReady(),
-// otherwise decryptSecret fails silently on cold start and the key resolves empty.
-app.whenReady().then(() => {
-  initializeEnrichment();
-});
-
 const rendererPath = join(__dirname, '../dist-renderer');
 const publicPath = app.isPackaged ? rendererPath : join(__dirname, '../public');
 const skillsPath = app.isPackaged ? join(process.resourcesPath, 'skills') : resolve(__dirname, '../../..', 'skills');
@@ -171,12 +119,6 @@ const mcpDevPath = resolve(__dirname, '../../mcp-server/dist/index.js');
 const mcpPackagedRoot = join(process.resourcesPath, 'mcp');
 const mcpPackagedNodePath = join(mcpPackagedRoot, process.platform === 'win32' ? 'node.exe' : 'node');
 const mcpPackagedEntryPath = join(mcpPackagedRoot, 'dist', 'index.js');
-const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
-const OPENROUTER_CURRENT_KEY_URL = 'https://openrouter.ai/api/v1/key';
-const DEFAULT_RECALL_CONTEXT_LIMIT = 6;
-const DEFAULT_RECALL_TOP_MATCH_LIMIT = 4;
-const DEFAULT_RECALL_DETAIL_EXPANSION_LIMIT = 2;
-const DEFAULT_RECALL_SIDE_CHANNEL_LIMIT = 2;
 
 interface VaultCollabSourcePathDetection {
   detected: boolean;
@@ -368,18 +310,6 @@ process.env.VITE_PUBLIC = publicPath;
 
 let win: BrowserWindow | null;
 const VITE_DEV_SERVER_URL = app.isPackaged ? undefined : process.env['VITE_DEV_SERVER_URL'];
-const taskExecutor = new TaskExecutor({
-  vault,
-  getApiKey: () => resolveOpenRouterApiKey(),
-  getProviderChain: () => getAiProviderChain(),
-  emitEvent: (event) => {
-    win?.webContents.send('vault:taskEvent', event);
-  },
-  pollIntervalMs: 5000,
-});
-// After the first backup check, because the first run also cleans up old memories.
-taskExecutor.startAfter(2 * 60_000);
-
 // --- Graphify auto-build: debounced queue + per-project source watchers ---
 // Source changes for an enabled, source-rooted project queue a debounced build.
 // Builds write to managed app data (not the source root), but on Windows merely
@@ -737,19 +667,8 @@ function startManagedVaultCollabTerminal(
 
   managedVaultCollabTerminals.set(managedSession.sessionUid, terminal);
 
-  ptyProcess.onData((data) => {
+  ptyProcess.onData(() => {
     terminal.lastOutputAt = Date.now();
-    win?.webContents.send('vault:taskEvent', {
-      type: 'vault-collab-terminal-output',
-      taskUid: managedSession.sessionUid,
-      task: null,
-      timestamp: new Date().toISOString(),
-      message: data.slice(-2000),
-      metadata: {
-        launchRequestUid: launchRequest.launchRequestUid,
-        sessionUid: managedSession.sessionUid,
-      },
-    });
   });
 
   ptyProcess.onExit(({ exitCode }) => {
@@ -945,17 +864,7 @@ async function deliverManagedVaultCollabAttention(
       terminal.lastAttentionEventId = latestEventId;
     }
   } catch (error) {
-    win?.webContents.send('vault:taskEvent', {
-      type: 'vault-collab-terminal-attention-error',
-      taskUid: terminal.sessionUid,
-      task: null,
-      timestamp: new Date().toISOString(),
-      message: error instanceof Error ? error.message : String(error),
-      metadata: {
-        launchRequestUid: terminal.launchRequestUid,
-        sessionUid: terminal.sessionUid,
-      },
-    });
+    console.error(`[vault] could not pass news to Collab session ${terminal.sessionUid}:`, error instanceof Error ? error.message : String(error));
   } finally {
     terminal.polling = false;
   }
@@ -1239,44 +1148,6 @@ function runProcess(
   });
 }
 
-type EncryptedSettingValue =
-  | {
-      version: 1;
-      scheme: 'electron-safe-storage';
-      cipherText: string;
-    }
-  | {
-      version: 1;
-      scheme: 'aes-256-gcm';
-      cipherText: string;
-      iv: string;
-      authTag: string;
-    };
-
-type OpenRouterModel = {
-  id: string;
-  name: string;
-  contextLength: number | null;
-  promptPrice: string | null;
-  completionPrice: string | null;
-};
-
-type RecallMemoryContextInput = {
-  queryText?: unknown;
-  limit?: unknown;
-  topMatchLimit?: unknown;
-  detailExpansionLimit?: unknown;
-  relatedLimit?: unknown;
-  proactiveLimit?: unknown;
-};
-
-type RecallMemoryContextResult = {
-  memoryContext: string;
-  totalCandidates: number;
-  topMatches: number;
-  expandedDetails: number;
-};
-
 function createWindow() {
   win = new BrowserWindow({
     title: 'The Vault',
@@ -1311,512 +1182,12 @@ function createWindow() {
   }
 }
 
-function getFallbackSecretKey(): Buffer {
-  const secretSeed = [
-    app.getPath('userData'),
-    process.env.USERNAME || '',
-    process.env.COMPUTERNAME || '',
-  ].join('|');
-
-  const salt = createHash('sha256')
-    .update('the-vault-settings-salt')
-    .digest();
-
-  return scryptSync(secretSeed, salt, 32);
-}
-
-function encryptSecret(value: string): EncryptedSettingValue | '' {
-  if (!value) {
-    return '';
-  }
-
-  if (safeStorage.isEncryptionAvailable()) {
-    return {
-      version: 1,
-      scheme: 'electron-safe-storage',
-      cipherText: safeStorage.encryptString(value).toString('base64'),
-    };
-  }
-
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', getFallbackSecretKey(), iv);
-  const cipherText = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
-  const authTag = cipher.getAuthTag();
-
-  return {
-    version: 1,
-    scheme: 'aes-256-gcm',
-    cipherText: cipherText.toString('base64'),
-    iv: iv.toString('base64'),
-    authTag: authTag.toString('base64'),
-  };
-}
-
-function decryptSecret(value: unknown): string {
-  if (!value) {
-    return '';
-  }
-
-  if (typeof value === 'string') {
-    return value;
-  }
-
-  if (
-    typeof value !== 'object' ||
-    value === null ||
-    !('scheme' in value) ||
-    !('cipherText' in value)
-  ) {
-    return '';
-  }
-
-  const encryptedValue = value as EncryptedSettingValue;
-
-  try {
-    if (encryptedValue.scheme === 'electron-safe-storage') {
-      return safeStorage.decryptString(Buffer.from(encryptedValue.cipherText, 'base64'));
-    }
-
-    const decipher = createDecipheriv(
-      'aes-256-gcm',
-      getFallbackSecretKey(),
-      Buffer.from(encryptedValue.iv, 'base64'),
-    );
-    decipher.setAuthTag(Buffer.from(encryptedValue.authTag, 'base64'));
-
-    const plainText = Buffer.concat([
-      decipher.update(Buffer.from(encryptedValue.cipherText, 'base64')),
-      decipher.final(),
-    ]);
-
-    return plainText.toString('utf8');
-  } catch (err) {
-    console.error('[vault] decryptSecret failed:', err instanceof Error ? err.message : String(err));
-    return '';
-  }
-}
-
-/**
- * Resolve a provider API key with a fallback chain:
- *   1. Env var override
- *   2. electron-safe-storage / AES-GCM encrypted copy ({settingKey})
- *   3. Portable AES-GCM encrypted copy ({settingKey}_portable)
- *
- * The portable blob is the cross-process share-line with the MCP server and
- * also the last-resort fallback if safeStorage can no longer decrypt (e.g.
- * DPAPI master key rotation on Windows).
- */
-function resolveProviderApiKey(envVar: string, settingKey: string): string {
-  const envKey = (process.env[envVar] || '').trim();
-  if (envKey) return envKey;
-
-  const primary = getSecretSetting(settingKey).trim();
-  if (primary) return primary;
-
-  const portableBlob = vault.getSetting(`${settingKey}_portable`);
-  if (portableBlob) {
-    try {
-      const portable = portableDecrypt(portableBlob, vault.getVaultRoot()).trim();
-      if (portable) {
-        console.warn(`[vault] safeStorage decrypt failed or empty — using portable fallback for ${settingKey}`);
-        return portable;
-      }
-    } catch (err) {
-      console.error('[vault] portableDecrypt fallback failed:', err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  return '';
-}
-
-function resolveOpenRouterApiKey(): string {
-  return resolveProviderApiKey('VAULT_OPENROUTER_API_KEY', 'openrouter_api_key');
-}
-
-function resolveLlmHubApiKey(): string {
-  return resolveProviderApiKey('VAULT_LLM_HUB_API_KEY', 'llm_hub_api_key');
-}
-
-/** Coerce an IPC-supplied provider argument to a valid provider id. */
-function normalizeProviderArg(provider: unknown): AiProviderId {
-  return provider === 'llm-hub' ? 'llm-hub' : 'openrouter';
-}
-
-/** Build the runtime config for one provider. */
-function buildProviderConfig(provider: AiProviderId): AiProviderConfig {
-  if (provider === 'llm-hub') {
-    return {
-      provider: 'llm-hub',
-      apiKey: resolveLlmHubApiKey(),
-      baseUrl: (process.env.VAULT_LLM_HUB_BASE_URL || String(vault.getSetting('llm_hub_base_url') || '')).trim(),
-    };
-  }
-
-  return { provider: 'openrouter', apiKey: resolveOpenRouterApiKey() };
-}
-
-/**
- * Resolve the primary + fallback provider chain for the executor and
- * enrichment. VAULT_AI_PROVIDER overrides the primary; roles come from
- * settings (with the legacy single 'ai_provider' honored for migration).
- */
-function getAiProviderChain(): AiProviderChain {
-  const envPrimary = (process.env.VAULT_AI_PROVIDER || '').trim();
-  const primaryId: AiProviderId = envPrimary === 'llm-hub' || envPrimary === 'openrouter'
-    ? envPrimary
-    : vault.getPrimaryProviderId();
-  const fallbackId = vault.getFallbackProviderId();
-
-  return {
-    primary: buildProviderConfig(primaryId),
-    fallback: fallbackId && fallbackId !== primaryId ? buildProviderConfig(fallbackId) : null,
-  };
-}
-
-function getSecretSetting(key: string): string {
-  const value = vault.getSetting(key);
-  return decryptSecret(value);
-}
-
-function setSecretSetting(key: string, value: string): void {
-  vault.setSetting(key, encryptSecret(value));
-
-  // Mirror provider API keys into a portable AES-GCM copy at save time, so
-  // the fallback chain (and the MCP server) always has something to decrypt
-  // even if safeStorage later fails (DPAPI rotation, packaging change, etc).
-  if ((key === 'openrouter_api_key' || key === 'llm_hub_api_key') && value) {
-    try {
-      vault.setSetting(
-        `${key}_portable`,
-        portableEncrypt(value, vault.getVaultRoot()),
-      );
-    } catch (err) {
-      console.error(
-        '[vault] portable mirror failed:',
-        err instanceof Error ? err.message : String(err),
-      );
-    }
-  }
-}
-
-async function fetchOpenRouterJson<T>(url: string, apiKey: string): Promise<T> {
-  const response = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      Accept: 'application/json',
-    },
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`OpenRouter request failed (${response.status}): ${errorText || response.statusText}`);
-  }
-
-  return response.json() as Promise<T>;
-}
-
-async function getOpenRouterModels(apiKey: string): Promise<OpenRouterModel[]> {
-  const payload = await fetchOpenRouterJson<{
-    data?: Array<{
-      id: string;
-      name?: string;
-      context_length?: number;
-      pricing?: {
-        prompt?: string;
-        completion?: string;
-      };
-      architecture?: {
-        output_modalities?: string[];
-      };
-    }>;
-  }>(OPENROUTER_MODELS_URL, apiKey);
-
-  return (payload.data || [])
-    .filter((model) => {
-      const outputModalities = model.architecture?.output_modalities || ['text'];
-      return outputModalities.includes('text');
-    })
-    .map((model) => ({
-      id: model.id,
-      name: model.name || model.id,
-      contextLength: model.context_length ?? null,
-      promptPrice: model.pricing?.prompt ?? null,
-      completionPrice: model.pricing?.completion ?? null,
-    }))
-    .sort((left, right) => left.name.localeCompare(right.name));
-}
-
-async function testOpenRouterApiKey(apiKey: string): Promise<{
-  label: string;
-  limitRemaining: number | null;
-  usage: number | null;
-  isFreeTier: boolean;
-}> {
-  const payload = await fetchOpenRouterJson<{
-    data?: {
-      label?: string;
-      limit_remaining?: number;
-      usage?: number;
-      is_free_tier?: boolean;
-    };
-  }>(OPENROUTER_CURRENT_KEY_URL, apiKey);
-
-  return {
-    label: payload.data?.label || 'Connected',
-    limitRemaining: payload.data?.limit_remaining ?? null,
-    usage: payload.data?.usage ?? null,
-    isFreeTier: payload.data?.is_free_tier ?? false,
-  };
-}
-
-async function executeVaultApiAgent(input: { prompt?: unknown; memoryContext?: unknown }): Promise<{
-  provider: string;
-  model: string;
-  durationMs: number;
-  output: string;
-  usage: {
-    promptTokens: number;
-    completionTokens: number;
-  };
-}> {
-  const prompt = typeof input?.prompt === 'string' ? input.prompt.trim() : '';
-  if (!prompt) {
-    throw new Error('Prompt is required.');
-  }
-
-  const chain = getAiProviderChain();
-  const primaryClient = buildEnrichmentClientFor(chain.primary);
-  const fallbackClient = chain.fallback ? buildEnrichmentClientFor(chain.fallback) : null;
-  const enrichmentEnabled = Boolean(vault.getSetting('enrichment_enabled'));
-
-  if (!primaryClient && !fallbackClient) {
-    throw new Error('Configure an AI provider (API key + enrichment model) in Settings first.');
-  }
-
-  if (!enrichmentEnabled) {
-    throw new Error('Enable enrichment in Settings before using the Vault API backend.');
-  }
-
-  const memoryContext = typeof input?.memoryContext === 'string' ? input.memoryContext.trim() : '';
-  const client = primaryClient && fallbackClient
-    ? new FailoverEnrichmentClient(primaryClient, fallbackClient)
-    : (primaryClient ?? fallbackClient)!;
-  const startedAt = Date.now();
-  const result = await client.complete({
-    systemPrompt: [
-      'You are the Vault agent for a local-first memory system.',
-      'Answer concisely and operationally.',
-      'Use the provided Vault memory context when it is relevant.',
-      'Do not invent tool calls or claim you changed files unless the user explicitly asked for analysis only.',
-    ].join(' '),
-    userPrompt: [
-      memoryContext ? `Vault memory context:\n${memoryContext}` : '',
-      `User request:\n${prompt}`,
-    ].filter(Boolean).join('\n\n'),
-    maxTokens: 700,
-    temperature: 0.25,
-    timeoutMs: 30000,
-  });
-
-  return {
-    provider: primaryClient ? chain.primary.provider : chain.fallback!.provider,
-    model: result.model,
-    durationMs: Date.now() - startedAt,
-    output: result.text,
-    usage: result.usage,
-  };
-}
-
-/**
- * List models from an LLM-Hub (OpenAI-compatible) endpoint, mapped to the
- * same summary shape the OpenRouter model list uses so the Settings
- * dropdowns work identically for both providers.
- */
-async function getLlmHubModels(baseUrl: string, apiKey: string): Promise<OpenRouterModel[]> {
-  const client = new OpenAICompatibleClient({
-    baseUrl,
-    apiKey,
-    model: 'unused-for-listing',
-    providerLabel: 'LLM-Hub',
-  });
-
-  return client.listModels();
-}
-
-async function testLlmHubConnection(baseUrl: string, apiKey: string): Promise<{
-  label: string;
-  modelCount: number;
-}> {
-  const models = await getLlmHubModels(baseUrl, apiKey);
-  return {
-    label: 'LLM-Hub connected',
-    modelCount: models.length,
-  };
-}
-
-async function buildRecallMemoryContext(input: RecallMemoryContextInput): Promise<RecallMemoryContextResult> {
-  const queryText = typeof input?.queryText === 'string' ? input.queryText.trim() : '';
-
-  if (!queryText) {
-    return {
-      memoryContext: '',
-      totalCandidates: 0,
-      topMatches: 0,
-      expandedDetails: 0,
-    };
-  }
-
-  const recallSettings = getRecallPackingSettings();
-  const recallQuery: RecallQuery = {
-    queryText,
-    limit: clampPositiveInteger(input?.limit, recallSettings.limit, 1, 12),
-  };
-  const topMatchLimit = clampPositiveInteger(input?.topMatchLimit, recallSettings.topMatchLimit, 1, 8);
-  const detailExpansionLimit = clampPositiveInteger(input?.detailExpansionLimit, recallSettings.detailExpansionLimit, 0, 4);
-  const relatedLimit = clampPositiveInteger(input?.relatedLimit, recallSettings.relatedLimit, 0, 4);
-  const proactiveLimit = clampPositiveInteger(input?.proactiveLimit, recallSettings.proactiveLimit, 0, 4);
-
-  const pack = await vault.recallContext(recallQuery);
-  const topMatches = pack.topMatches.slice(0, topMatchLimit);
-
-  if (topMatches.length === 0) {
-    return {
-      memoryContext: '',
-      totalCandidates: pack.totalCandidates,
-      topMatches: 0,
-      expandedDetails: 0,
-    };
-  }
-
-  const detailUids = topMatches
-    .slice(0, detailExpansionLimit)
-    .map((match) => match.item.itemUid);
-  const detailEntries = await Promise.all(
-    detailUids.map(async (uid) => {
-      const detail = vault.getMemoryDetail(uid);
-      return detail ? [uid, detail] as const : null;
-    }),
-  );
-
-  const details = new Map<string, MemoryItemDetail>();
-  for (const entry of detailEntries) {
-    if (entry) {
-      details.set(entry[0], entry[1]);
-    }
-  }
-
-  return {
-    memoryContext: formatCompactRecallContext(pack, details, {
-      topMatchLimit,
-      relatedLimit,
-      proactiveLimit,
-    }),
-    totalCandidates: pack.totalCandidates,
-    topMatches: topMatches.length,
-    expandedDetails: details.size,
-  };
-}
-
-function formatCompactRecallContext(
-  pack: MemoryPack,
-  details: Map<string, MemoryItemDetail>,
-  limits: {
-    topMatchLimit: number;
-    relatedLimit: number;
-    proactiveLimit: number;
-  },
-): string {
-  const items = pack.topMatches.slice(0, limits.topMatchLimit);
-
-  if (items.length === 0) {
-    return '';
-  }
-
-  const related = pack.related.slice(0, limits.relatedLimit);
-  const proactive = pack.proactive.slice(0, limits.proactiveLimit);
-  const openLoops = (pack.openLoops || []).slice(0, 5);
-  const detailSections = items
-    .map((match) => details.get(match.item.itemUid))
-    .filter((detail): detail is MemoryItemDetail => Boolean(detail))
-    .map((detail) => {
-      const nextSteps = detail.nextSteps.slice(0, 2).join(' | ');
-      const relatedFiles = detail.relatedFiles.slice(0, 3).join(' | ');
-      const contentSnippet = detail.content
-        ? collapseText(detail.content, 220)
-        : '';
-
-      return [
-        `- ${detail.title} [${detail.itemUid}]`,
-        `  summary: ${collapseText(detail.summary, 180)}`,
-        nextSteps ? `  next_steps: ${nextSteps}` : '',
-        relatedFiles ? `  files: ${relatedFiles}` : '',
-        contentSnippet ? `  detail: ${contentSnippet}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-    });
-
-  return [
-    'Vault recall snapshot:',
-    pack.contextSummary ? `Summary: ${pack.contextSummary}` : '',
-    `Candidates scanned: ${pack.totalCandidates}`,
-    ...items.map((match) => {
-      const reasonText = match.reasons.length > 0 ? ` | why: ${match.reasons.join(', ')}` : '';
-      return `- ${match.item.title} [${match.item.project}] (${match.item.memoryType}, ${match.score.toFixed(1)}) :: ${collapseText(match.item.summary, 140)}${reasonText}`;
-    }),
-    related.length > 0 ? 'Related cues:' : '',
-    ...related.map((item) => `- ${item.title} [${item.project}] :: ${collapseText(item.summary, 120)}`),
-    proactive.length > 0 ? 'Proactive cues:' : '',
-    ...proactive.map((item) => `- ${item.title} [${item.project}] :: ${collapseText(item.summary, 120)}`),
-    openLoops.length > 0 ? 'Open loops (surface these to the user before answering — confirm if pending, resolve if done):' : '',
-    ...openLoops.map((loop) => {
-      const next = loop.nextSteps.slice(0, 1).join(' | ');
-      const nextHint = next ? ` next: ${collapseText(next, 100)}` : '';
-      return `- [${loop.bucket}] ${loop.title} [${loop.project}] (${loop.daysOpen}d, score ${loop.score}) :: ${collapseText(loop.summary, 110)} | uid: ${loop.itemUid}${nextHint}`;
-    }),
-    detailSections.length > 0 ? 'Expanded details:' : '',
-    ...detailSections,
-  ]
-    .filter(Boolean)
-    .join('\n');
-}
-
 function clampPositiveInteger(value: unknown, fallback: number, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
   }
 
   return Math.max(min, Math.min(max, Math.floor(value)));
-}
-
-function getRecallPackingSettings(): {
-  limit: number;
-  topMatchLimit: number;
-  detailExpansionLimit: number;
-  relatedLimit: number;
-  proactiveLimit: number;
-} {
-  return {
-    limit: readNumberSetting('recall_compact_limit', DEFAULT_RECALL_CONTEXT_LIMIT),
-    topMatchLimit: readNumberSetting('recall_top_match_limit', DEFAULT_RECALL_TOP_MATCH_LIMIT),
-    detailExpansionLimit: readNumberSetting('recall_detail_expansion_limit', DEFAULT_RECALL_DETAIL_EXPANSION_LIMIT),
-    relatedLimit: readNumberSetting('recall_related_limit', DEFAULT_RECALL_SIDE_CHANNEL_LIMIT),
-    proactiveLimit: readNumberSetting('recall_proactive_limit', DEFAULT_RECALL_SIDE_CHANNEL_LIMIT),
-  };
-}
-
-function readNumberSetting(key: string, fallback: number): number {
-  const value = vault.getSetting(key);
-  return typeof value === 'number' && Number.isFinite(value)
-    ? value
-    : fallback;
-}
-
-function collapseText(text: string, maxLength: number): string {
-  const collapsed = text.replace(/\s+/g, ' ').trim();
-  return collapsed.length > maxLength
-    ? `${collapsed.slice(0, Math.max(maxLength - 3, 0)).trimEnd()}...`
-    : collapsed;
 }
 
 type VaultStructureNode = {
@@ -2084,7 +1455,6 @@ function resolveSkillFile(relativePathInput: unknown): { absolutePath: string; r
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
-    taskExecutor.stop();
     disposeGraphifyAutoBuild();
     vault.close();
     app.quit();
@@ -2132,34 +1502,20 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('vault:getOpenLoops', (_, project?: string) => {
-    try {
-      const projectArg = typeof project === 'string' && project.trim().length > 0 ? project : undefined;
-      return { success: true, data: vault.getOpenLoops(projectArg) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
+  ipcMain.handle('vault:getOpenLoops', (_, filters?: OpenLoopFilters) => runVaultOperation(
+    () => vault.getOpenLoops(filters?.project?.trim() || undefined, { includeQuiet: filters?.includeQuiet }),
+  ));
+
+  ipcMain.handle('vault:countOpenLoops', (_, project?: string) => runVaultOperation(
+    () => vault.countOpenLoops({ project: project?.trim() || undefined }),
+  ));
+
+  ipcMain.handle('vault:listOpenLoops', (_, input) => runVaultOperation(() => vault.listOpenLoops(input)));
 
   ipcMain.handle('vault:createProject', (_, input) => runVaultOperation(() => vault.createProject(input)));
 
-  // Open-Loops v2 dedicated operations. These remain shadow-only: none of the
-  // task or memory handlers below consult the gate during phases A-D.
-  ipcMain.handle('vault:createOpenLoop', (_, input) => runVaultOperation(() => vault.createOpenLoop(input)));
-  ipcMain.handle('vault:getDedicatedOpenLoop', (_, loopUid) => runVaultOperation(() => vault.getDedicatedOpenLoop(loopUid)));
-  ipcMain.handle('vault:listDedicatedOpenLoops', (_, input) => runVaultOperation(() => vault.listDedicatedOpenLoops(input)));
-  ipcMain.handle('vault:countDedicatedOpenLoops', (_, input) => runVaultOperation(() => vault.countDedicatedOpenLoops(input)));
-  ipcMain.handle('vault:addLoopEvidence', (_, input) => runVaultOperation(() => vault.addLoopEvidence(input)));
-  ipcMain.handle('vault:evaluateProjectGate', (_, input) => runVaultOperation(() => vault.evaluateProjectGate(input)));
-  ipcMain.handle('vault:transitionProjectLifecycle', (_, input) => runVaultOperation(() => vault.transitionProjectLifecycle(input)));
-  ipcMain.handle('vault:requestLoopSnooze', (_, input) => runVaultOperation(() => vault.requestLoopSnooze(input)));
-  ipcMain.handle('vault:decideLoopSnooze', (_, input) => runVaultOperation(() => vault.decideLoopSnooze(input)));
-  ipcMain.handle('vault:resolveOpenLoop', (_, input) => runVaultOperation(() => vault.resolveOpenLoop(input)));
-  ipcMain.handle('vault:recoverOpenLoop', (_, input) => runVaultOperation(() => vault.recoverOpenLoop(input)));
-  ipcMain.handle('vault:classifyProject', (_, input) => runVaultOperation(() => vault.classifyProject(input)));
-  ipcMain.handle('vault:convertProjectType', (_, input) => runVaultOperation(() => vault.convertProjectType(input)));
-  ipcMain.handle('vault:inventoryLegacyLoopCandidates', (_, project) => runVaultOperation(() => vault.inventoryLegacyLoopCandidates(project)));
-  ipcMain.handle('vault:getOpenLoopShadowTelemetry', (_, project) => runVaultOperation(() => vault.getOpenLoopShadowTelemetry(project)));
+  ipcMain.handle('vault:classifyProject', (_, input) => runVaultOperation(() => asUser.classifyProject(input)));
+  ipcMain.handle('vault:convertProjectType', (_, input) => runVaultOperation(() => asUser.convertProjectType(input)));
 
   ipcMain.handle('vault:saveMemory', (_, input) => {
     try {
@@ -2180,14 +1536,6 @@ app.whenReady().then(() => {
   ipcMain.handle('vault:recallContext', async (_, query) => {
     try {
       return { success: true, data: await vault.recallContext(query) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:buildRecallMemoryContext', async (_, input) => {
-    try {
-      return { success: true, data: await buildRecallMemoryContext(input) };
     } catch (e: any) {
       return { success: false, error: e.message };
     }
@@ -2233,14 +1581,6 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('vault:buildProjectContextPack', async (_, input) => {
-    try {
-      return { success: true, data: await vault.buildProjectContextPack(input) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
   ipcMain.handle('vault:getLatest', (_, project, limit) => {
     try {
       return { success: true, data: vault.getLatest(project, limit) };
@@ -2249,9 +1589,9 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('vault:getMemoryDetail', (_, uid) => {
+  ipcMain.handle('vault:getMemoryDetail', (_, uid, options?: { countUse?: boolean }) => {
     try {
-      return { success: true, data: vault.getMemoryDetail(uid) };
+      return { success: true, data: vault.getMemoryDetail(uid, { countUse: options?.countUse !== false }) };
     } catch (e: any) {
       return { success: false, error: e.message };
     }
@@ -2265,101 +1605,31 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('vault:detectSimilarMemories', async (_, input) => {
+  ipcMain.handle('vault:detectSimilarMemories', (_, { limit, ...draft }) => {
     try {
-      const project = typeof input?.project === 'string' ? input.project.trim() : '';
-      const title = typeof input?.title === 'string' ? input.title.trim() : '';
-      const subject = typeof input?.subject === 'string' ? input.subject.trim() : '';
-      const summary = typeof input?.summary === 'string' ? input.summary.trim() : '';
-      const limit = typeof input?.limit === 'number' ? Math.max(1, Math.min(20, input.limit)) : 6;
-      const candidateLimit = Math.max(limit * 6, 40);
-      const queryText = [title, subject, summary].filter(Boolean).join('\n');
-
-      if (!queryText) {
-        return { success: true, data: [] };
-      }
-
-      const matches = vault
-        .findMemory({
-          project: project || undefined,
-          limit: candidateLimit,
-        })
-        .filter((item) => item.status !== 'archived');
-      const duplicates = await detectDuplicates(
-        queryText,
-        matches.map((item) => ({
-          itemUid: item.itemUid,
-          summary: [item.title, item.subject, item.summary].filter(Boolean).join('\n'),
-        })),
-      );
-      const matchMap = new Map(matches.map((item) => [item.itemUid, item]));
-
-      return {
-        success: true,
-        data: duplicates
-          .map((duplicate: { itemUid: string; similarity: number }) => {
-            const item = matchMap.get(duplicate.itemUid);
-            if (!item) {
-              return null;
-            }
-
-            return {
-              itemUid: item.itemUid,
-              title: item.title,
-              project: item.project,
-              memoryType: item.memoryType,
-              subject: item.subject,
-              summary: item.summary,
-              similarity: duplicate.similarity,
-            };
-          })
-          .filter((item): item is {
-            itemUid: string;
-            title: string;
-            project: string;
-            memoryType: typeof matches[number]['memoryType'];
-            subject: string;
-            summary: string;
-            similarity: number;
-          } => item !== null)
-          .slice(0, limit),
-      };
+      const similar = vault.findSimilarMemories(draft, limit).map(({ item, similarity }) => ({
+        itemUid: item.itemUid,
+        title: item.title,
+        project: item.project,
+        memoryType: item.memoryType,
+        subject: item.subject,
+        summary: item.summary,
+        similarity,
+      }));
+      return { success: true, data: similar };
     } catch (e: any) {
       return { success: false, error: e.message };
     }
   });
 
-  ipcMain.handle('vault:updateMemory', (_, uid, updates) => {
-    try {
-      return { success: true, data: vault.updateMemory(uid, updates) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:promoteMemory', (_, uid) => {
-    try {
-      return { success: true, data: vault.promoteMemory(uid) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:archiveMemory', (_, uid) => {
-    try {
-      return { success: true, data: vault.archiveMemory(uid) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:resolveLoop', (_, input) => {
-    try {
-      return { success: true, data: vault.resolveLoop(input) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
+  ipcMain.handle('vault:updateMemory', (_, uid, updates) => runVaultOperation(() => asUser.updateMemory(uid, updates)));
+  ipcMain.handle('vault:getMemoryHistory', (_, uid) => runVaultOperation(() => vault.getMemoryHistory(uid)));
+  ipcMain.handle('vault:getMemoryVersion', (_, uid, versionId) => runVaultOperation(() => vault.getMemoryVersion(uid, versionId)));
+  ipcMain.handle('vault:restoreMemoryVersion', (_, uid, versionId) => runVaultOperation(() => asUser.restoreMemoryVersion(uid, versionId)));
+  ipcMain.handle('vault:promoteMemory', (_, uid) => runVaultOperation(() => asUser.promoteMemory(uid)));
+  ipcMain.handle('vault:archiveMemory', (_, uid) => runVaultOperation(() => asUser.archiveMemory(uid)));
+  ipcMain.handle('vault:resolveLoop', (_, input) => runVaultOperation(() => asUser.resolveLoop(input)));
+  ipcMain.handle('vault:resolveLoopBatch', (_, input) => runVaultOperation(() => asUser.resolveLoopBatch(input)));
 
   ipcMain.handle('vault:listProjectProposals', (_, query) => {
     try {
@@ -2389,137 +1659,15 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('vault:decideProjectProposal', (_, input) => {
-    try {
-      return { success: true, data: vault.decideProjectProposal(input) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:mergeProject', (_, sourceName, targetName, options) => {
-    try {
-      return { success: true, data: vault.mergeProject(sourceName, targetName, options) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:addProjectRelationship', (_, input) => {
-    try {
-      return { success: true, data: vault.addProjectRelationship(input) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:confirmMemoryDelete', (_, uid) => {
-    try {
-      return { success: true, data: vault.confirmMemoryDelete(uid) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:createTask', (_, input) => {
-    try {
-      const task = vault.createTask(input);
-      win?.webContents.send('vault:taskEvent', {
-        type: 'task-created',
-        taskUid: task.taskUid,
-        task,
-        timestamp: new Date().toISOString(),
-        message: `Created task: ${task.title}`,
-      });
-      return { success: true, data: task };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:findTasks', (_, query) => {
-    try {
-      return { success: true, data: vault.findTasks(query) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:getTask', (_, taskUid) => {
-    try {
-      return { success: true, data: vault.getTask(taskUid) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:cancelTask', (_, taskUid) => {
-    try {
-      const task = vault.cancelTask(taskUid);
-      if (task) {
-        win?.webContents.send('vault:taskEvent', {
-          type: 'task-cancelled',
-          taskUid: task.taskUid,
-          task,
-          timestamp: new Date().toISOString(),
-          message: `Cancelled task: ${task.title}`,
-        });
-      }
-      return { success: true, data: task };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:getTaskQueueStats', () => {
-    try {
-      return { success: true, data: vault.getTaskQueueStats() };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:getTaskExecutorStatus', () => {
-    try {
-      return {
-        success: true,
-        data: {
-          ...taskExecutor.getStatus(),
-          queue: vault.getTaskQueueStats(),
-        },
-      };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:startTaskExecutor', () => {
-    try {
-      return {
-        success: true,
-        data: {
-          ...taskExecutor.turnOn(),
-          queue: vault.getTaskQueueStats(),
-        },
-      };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:stopTaskExecutor', () => {
-    try {
-      return {
-        success: true,
-        data: {
-          ...taskExecutor.turnOff(),
-          queue: vault.getTaskQueueStats(),
-        },
-      };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
+  ipcMain.handle('vault:decideProjectProposal', (_, input) => runVaultOperation(() => asUser.decideProjectProposal(input)));
+  ipcMain.handle('vault:listReports', () => runVaultOperation(() => asUser.listReports()));
+  ipcMain.handle('vault:decideReport', (_, input) => runVaultOperation(() => asUser.decideReport(input)));
+  ipcMain.handle('vault:previewProjectMerge', (_, source, target) => runVaultOperation(() => asUser.previewProjectMerge(source, target)));
+  ipcMain.handle('vault:mergeProject', (_, input) => runVaultOperation(() => asUser.mergeProject(input)));
+  ipcMain.handle('vault:getProjectContents', (_, name) => runVaultOperation(() => vault.getProjectContents(name)));
+  ipcMain.handle('vault:removeEmptyProject', (_, name) => runVaultOperation(() => asUser.removeEmptyProject(name)));
+  ipcMain.handle('vault:addProjectRelationship', (_, input) => runVaultOperation(() => asUser.addProjectRelationship(input)));
+  ipcMain.handle('vault:deleteMemories', (_, itemUids) => runVaultOperation(() => asUser.deleteMemories(itemUids)));
 
   ipcMain.handle('vault:getRecentLogs', (_, limit, filters) => {
     try {
@@ -2541,50 +1689,6 @@ app.whenReady().then(() => {
     try {
       vault.setSetting(key, value);
       return { success: true, data: true };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:getSecretSetting', (_, key) => {
-    try {
-      return { success: true, data: getSecretSetting(key) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:setSecretSetting', (_, key, value) => {
-    try {
-      setSecretSetting(key, value);
-      return { success: true, data: true };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:getModelRoutingTable', (_, provider) => {
-    try {
-      return { success: true, data: vault.getModelRoutingTable(normalizeProviderArg(provider)) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:setModelRoutingTable', (_, overrides, provider) => {
-    try {
-      const providerId = normalizeProviderArg(provider);
-      vault.setModelRoutingTable((overrides || {}) as Partial<ModelRoutingTable>, providerId);
-      return { success: true, data: vault.getModelRoutingTable(providerId) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:refreshEnrichment', () => {
-    try {
-      const active = initializeEnrichment();
-      return { success: true, data: { enrichmentActive: active } };
     } catch (e: any) {
       return { success: false, error: e.message };
     }
@@ -3473,46 +2577,6 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('vault:getOpenRouterModels', async (_, apiKey) => {
-    try {
-      return { success: true, data: await getOpenRouterModels(apiKey) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:testOpenRouterApiKey', async (_, apiKey) => {
-    try {
-      return { success: true, data: await testOpenRouterApiKey(apiKey) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:getLlmHubModels', async (_, baseUrl, apiKey) => {
-    try {
-      return { success: true, data: await getLlmHubModels(baseUrl, apiKey) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:testLlmHubConnection', async (_, baseUrl, apiKey) => {
-    try {
-      return { success: true, data: await testLlmHubConnection(baseUrl, apiKey) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
-  ipcMain.handle('vault:executeVaultApiAgent', async (_, input) => {
-    try {
-      return { success: true, data: await executeVaultApiAgent(input) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
-
   ipcMain.handle('vault:readSkillFile', async (_, relativePathInput) => {
     try {
       const skillFile = resolveSkillFile(relativePathInput);
@@ -3618,7 +2682,6 @@ app.whenReady().then(() => {
     }
   }
 
-  type ConnectStep = { id: string; label: string; status: 'success' | 'fail' | 'skipped'; detail?: string };
   type McpLaunchConfig = {
     mode: 'packaged' | 'development';
     command: string;
@@ -3682,26 +2745,6 @@ app.whenReady().then(() => {
 
   function getServerDisplayName(serverName: string): string {
     return serverName === 'vault-collab' ? 'Vault Collab MCP' : 'Vault memory MCP';
-  }
-
-  function buildVaultCollabCommandContent(): string {
-    return [
-      '---',
-      'description: Register this session with Vault Collab, show active inbox state, and ask before claiming handoffs.',
-      '---',
-      '',
-      '# Vault Collab',
-      '',
-      'Use Vault Collab MCP for this session.',
-      '',
-      '1. If `vault_collab_register_session` is unavailable, say that Vault Collab MCP is not connected and tell the user to run Vault Settings -> Client setup -> Connect Vault Collab MCP.',
-      '2. If this session is not registered, call `vault_collab_register_session` with the current client type, project, workspace path, and capabilities.',
-      '3. Report the current registered session state.',
-      '4. Call `vault_collab_list_inbox` for the current project and related project context.',
-      '5. Show available handoffs briefly and ask before calling `vault_collab_claim_handoff`.',
-      '6. Do not claim, resolve, reopen, or execute risky work without user approval.',
-      '',
-    ].join('\n');
   }
 
   async function validateMcpRuntime(steps: ConnectStep[], launchConfig: McpLaunchConfig): Promise<boolean> {
@@ -3965,21 +3008,7 @@ app.whenReady().then(() => {
       const codeConfigured = mcpEntriesMatch(codeResult.data?.mcpServers?.['vault-memory'], launchConfig);
       const vaultCollabCodeConfigured = mcpEntriesMatch(codeResult.data?.mcpServers?.['vault-collab'], vaultCollabLaunchConfig);
 
-      // Check the active Claude Code skill vector only. Legacy CLAUDE.md references
-      // are migration signals, not proof that Claude Code will load the skill.
-      const claudeSkillInstalled = await fileExists(claudeUserSkillPath);
-
-      let codexSkillInstalled = false;
-      let codexCollabSkillInstalled = false;
-      try {
-        const codexAgentsContent = await readFile(codexAgentsPath, 'utf8');
-        codexSkillInstalled = codexAgentsContent.includes('codex-vault-skill') || codexAgentsContent.includes('Vault Memory Skill');
-        codexCollabSkillInstalled = codexAgentsContent.includes('codex-vault-collab-skill') || codexAgentsContent.includes('Vault Collab Skill');
-      } catch {
-        // File doesn't exist — not installed
-      }
-
-      const claudeCollabSkillInstalled = await fileExists(claudeUserCollabSkillPath);
+      const codexAgentsContent = await readTextFileIfExists(codexAgentsPath);
 
       const codexConfigContent = await readTextFileIfExists(codexConfigPath);
 
@@ -4001,15 +3030,15 @@ app.whenReady().then(() => {
             displayPath: launchConfig.displayPath,
           },
           skill: {
-            claudeInstalled: claudeSkillInstalled,
+            claudeState: await readSkillFileState(claudeUserSkillPath, claudeSkillPath),
             claudeMdPath,
             claudeSkillPath: claudeUserSkillPath,
-            codexInstalled: codexSkillInstalled,
+            codexState: compareSkillReference(codexAgentsContent, codexSkillPath),
             codexAgentsPath,
             collab: {
-              claudeInstalled: claudeCollabSkillInstalled,
+              claudeState: await readSkillFileState(claudeUserCollabSkillPath, claudeCollabSkillPath),
               claudeSkillPath: claudeUserCollabSkillPath,
-              codexInstalled: codexCollabSkillInstalled,
+              codexState: compareSkillReference(codexAgentsContent, codexCollabSkillPath),
               codexAgentsPath,
             },
           },
@@ -4079,306 +3108,42 @@ app.whenReady().then(() => {
     }
   });
 
-  // Claude Code: install the actual skill file at ~/.claude/skills/vault-memory/SKILL.md.
-  // The CLI only loads skills from that location — appending a doc reference to CLAUDE.md
-  // (the previous behavior) made the install look successful while leaving the skill inert.
-  async function installClaudeSkill(): Promise<{ success: boolean; steps: ConnectStep[] }> {
-    const steps: ConnectStep[] = [];
+  // Claude Code only loads skills from ~/.claude/skills. A reference in CLAUDE.md, as
+  // older versions wrote, looked installed and did nothing.
+  const installClaudeSkill = () => installSkillFile({
+    shippedPath: claudeSkillPath,
+    installedPath: claudeUserSkillPath,
+  });
 
-    if (!(await fileExists(claudeSkillPath))) {
-      steps.push({ id: 'locate-skill', label: 'Locate bundled skill', status: 'fail', detail: `Not found: ${claudeSkillPath}` });
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'skipped' });
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-    steps.push({ id: 'locate-skill', label: 'Locate bundled skill', status: 'success', detail: claudeSkillPath });
+  const installClaudeCollabSkill = () => installSkillFile({
+    shippedPath: claudeCollabSkillPath,
+    installedPath: claudeUserCollabSkillPath,
+  });
 
-    let skillContent: string;
-    try {
-      skillContent = await readFile(claudeSkillPath, 'utf8');
-    } catch (err: any) {
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'fail', detail: err.message });
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    try {
-      await mkdir(claudeUserSkillDir, { recursive: true });
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'success', detail: claudeUserSkillDir });
-    } catch (err: any) {
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'fail', detail: err.message });
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    // If a SKILL.md is already present, back it up before overwriting so we don't blow away
-    // hand-edited skills the user may have customised.
-    if (await fileExists(claudeUserSkillPath)) {
-      try {
-        const existing = await readFile(claudeUserSkillPath, 'utf8');
-        if (existing.trim() === skillContent.trim()) {
-          steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped', detail: 'Already up-to-date' });
-          steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: claudeUserSkillPath });
-          return { success: true, steps };
-        }
-        await copyFile(claudeUserSkillPath, `${claudeUserSkillPath}.vault-backup-${Date.now()}`);
-      } catch {
-        // Best-effort backup; don't fail the install if the backup write fails.
-      }
-    }
-
-    try {
-      await writeFile(claudeUserSkillPath, skillContent, 'utf8');
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'success', detail: claudeUserSkillPath });
-    } catch (err: any) {
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'fail', detail: err.message });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    try {
-      const written = await readFile(claudeUserSkillPath, 'utf8');
-      if (written.trim() === skillContent.trim()) {
-        steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: 'SKILL.md confirmed on disk' });
-        return { success: true, steps };
-      }
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: 'Content mismatch after write' });
-      return { success: false, steps };
-    } catch (err: any) {
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: err.message });
-      return { success: false, steps };
-    }
-  }
-
-  // Codex: append a reference into ~/.codex/AGENTS.md. Codex actually reads AGENTS.md so this
-  // is the right install vector for Codex (unlike Claude Code, which needs a real SKILL.md).
-  async function installCodexSkillReference(): Promise<{ success: boolean; steps: ConnectStep[] }> {
-    const steps: ConnectStep[] = [];
-    const skillPath = codexSkillPath;
-    const instructionPath = codexAgentsPath;
-    const instructionLabel = 'AGENTS.md';
-    const referenceToken = 'codex-vault-skill';
-    const skillSection = [
-      '',
-      '',
+  // Codex reads ~/.codex/AGENTS.md, so there a reference is enough.
+  const installCodexSkillReference = () => installSkillReference({
+    shippedPath: codexSkillPath,
+    agentsPath: codexAgentsPath,
+    section: [
       '## Vault Memory Skill',
       '',
       `Codex should use the Vault memory skill at \`${codexSkillPath}\` when working in this repository.`,
       'Use Vault MCP when the `vault-memory` server is attached, and use the skill file as the operating guide for recall/save behavior.',
       'Keep the skill path stable so Codex setup prompts and future sessions can reference it directly.',
-      '',
-    ].join('\n');
+    ],
+  });
 
-    if (!(await fileExists(skillPath))) {
-      steps.push({ id: 'locate-skill', label: 'Locate skill file', status: 'fail', detail: `Not found: ${skillPath}` });
-      steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'skipped' });
-      steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'skipped' });
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-    steps.push({ id: 'locate-skill', label: 'Locate skill file', status: 'success', detail: skillPath });
-
-    let instructionContent = '';
-    try {
-      instructionContent = await readFile(instructionPath, 'utf8');
-      steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'success', detail: instructionPath });
-    } catch (err: any) {
-      if (err.code === 'ENOENT') {
-        steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'success', detail: `Will create: ${instructionPath}` });
-      } else {
-        steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'fail', detail: err.message });
-        steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'skipped' });
-        steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'skipped' });
-        steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-        return { success: false, steps };
-      }
-    }
-
-    if (instructionContent.includes(referenceToken) || instructionContent.includes('## Vault Memory Skill')) {
-      steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'success', detail: 'Skill reference already present' });
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'skipped', detail: 'No changes needed' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: `Already installed in ${instructionLabel}` });
-      return { success: true, steps };
-    }
-    steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'success', detail: 'No existing reference found' });
-
-    try {
-      await mkdir(dirname(instructionPath), { recursive: true });
-      await writeFile(instructionPath, instructionContent + skillSection, 'utf8');
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'success', detail: `Appended Vault Memory Skill section to ${instructionLabel}` });
-    } catch (err: any) {
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'fail', detail: err.message });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    try {
-      const verifyContent = await readFile(instructionPath, 'utf8');
-      if (verifyContent.includes(referenceToken) || verifyContent.includes('## Vault Memory Skill')) {
-        steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: `Skill reference confirmed in ${instructionLabel}` });
-        return { success: true, steps };
-      }
-
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: 'Reference not found after write' });
-      return { success: false, steps };
-    } catch (err: any) {
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: err.message });
-      return { success: false, steps };
-    }
-  }
-
-  // Claude Code: install the Vault Collab skill at ~/.claude/skills/vault-collab/SKILL.md.
-  // Mirrors installClaudeSkill but for the separate coordination-layer skill.
-  async function installClaudeCollabSkill(): Promise<{ success: boolean; steps: ConnectStep[] }> {
-    const steps: ConnectStep[] = [];
-
-    if (!(await fileExists(claudeCollabSkillPath))) {
-      steps.push({ id: 'locate-skill', label: 'Locate bundled skill', status: 'fail', detail: `Not found: ${claudeCollabSkillPath}` });
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'skipped' });
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-    steps.push({ id: 'locate-skill', label: 'Locate bundled skill', status: 'success', detail: claudeCollabSkillPath });
-
-    let skillContent: string;
-    try {
-      skillContent = await readFile(claudeCollabSkillPath, 'utf8');
-    } catch (err: any) {
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'fail', detail: err.message });
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    try {
-      await mkdir(claudeUserCollabSkillDir, { recursive: true });
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'success', detail: claudeUserCollabSkillDir });
-    } catch (err: any) {
-      steps.push({ id: 'prepare-dir', label: 'Prepare skill directory', status: 'fail', detail: err.message });
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    // Back up an existing SKILL.md before overwriting so we don't blow away a customised skill.
-    if (await fileExists(claudeUserCollabSkillPath)) {
-      try {
-        const existing = await readFile(claudeUserCollabSkillPath, 'utf8');
-        if (existing.trim() === skillContent.trim()) {
-          steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'skipped', detail: 'Already up-to-date' });
-          steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: claudeUserCollabSkillPath });
-          return { success: true, steps };
-        }
-        await copyFile(claudeUserCollabSkillPath, `${claudeUserCollabSkillPath}.vault-backup-${Date.now()}`);
-      } catch {
-        // Best-effort backup; don't fail the install if the backup write fails.
-      }
-    }
-
-    try {
-      await writeFile(claudeUserCollabSkillPath, skillContent, 'utf8');
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'success', detail: claudeUserCollabSkillPath });
-    } catch (err: any) {
-      steps.push({ id: 'write-skill', label: 'Write SKILL.md', status: 'fail', detail: err.message });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    try {
-      const written = await readFile(claudeUserCollabSkillPath, 'utf8');
-      if (written.trim() === skillContent.trim()) {
-        steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: 'SKILL.md confirmed on disk' });
-        return { success: true, steps };
-      }
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: 'Content mismatch after write' });
-      return { success: false, steps };
-    } catch (err: any) {
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: err.message });
-      return { success: false, steps };
-    }
-  }
-
-  // Codex: append a "## Vault Collab Skill" reference into ~/.codex/AGENTS.md.
-  async function installCodexCollabSkillReference(): Promise<{ success: boolean; steps: ConnectStep[] }> {
-    const steps: ConnectStep[] = [];
-    const skillPath = codexCollabSkillPath;
-    const instructionPath = codexAgentsPath;
-    const instructionLabel = 'AGENTS.md';
-    const referenceToken = 'codex-vault-collab-skill';
-    const skillSection = [
-      '',
-      '',
+  const installCodexCollabSkillReference = () => installSkillReference({
+    shippedPath: codexCollabSkillPath,
+    agentsPath: codexAgentsPath,
+    section: [
       '## Vault Collab Skill',
       '',
       `Codex should use the Vault Collab skill at \`${codexCollabSkillPath}\` when joining the Vault Collab coordination layer.`,
       'Use Vault Collab MCP tools only when the `vault-collab` server is attached, and read vault_collab_get_agent_guide as the authoritative live loop.',
       'Keep the skill path stable so Codex setup prompts and future sessions can reference it directly.',
-      '',
-    ].join('\n');
-
-    if (!(await fileExists(skillPath))) {
-      steps.push({ id: 'locate-skill', label: 'Locate skill file', status: 'fail', detail: `Not found: ${skillPath}` });
-      steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'skipped' });
-      steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'skipped' });
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'skipped' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-    steps.push({ id: 'locate-skill', label: 'Locate skill file', status: 'success', detail: skillPath });
-
-    let instructionContent = '';
-    try {
-      instructionContent = await readFile(instructionPath, 'utf8');
-      steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'success', detail: instructionPath });
-    } catch (err: any) {
-      if (err.code === 'ENOENT') {
-        steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'success', detail: `Will create: ${instructionPath}` });
-      } else {
-        steps.push({ id: 'read-instructions', label: `Read ${instructionLabel}`, status: 'fail', detail: err.message });
-        steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'skipped' });
-        steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'skipped' });
-        steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-        return { success: false, steps };
-      }
-    }
-
-    if (instructionContent.includes(referenceToken) || instructionContent.includes('## Vault Collab Skill')) {
-      steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'success', detail: 'Skill reference already present' });
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'skipped', detail: 'No changes needed' });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: `Already installed in ${instructionLabel}` });
-      return { success: true, steps };
-    }
-    steps.push({ id: 'check-existing', label: 'Check existing reference', status: 'success', detail: 'No existing reference found' });
-
-    try {
-      await mkdir(dirname(instructionPath), { recursive: true });
-      await writeFile(instructionPath, instructionContent + skillSection, 'utf8');
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'success', detail: `Appended Vault Collab Skill section to ${instructionLabel}` });
-    } catch (err: any) {
-      steps.push({ id: 'append-reference', label: 'Add skill reference', status: 'fail', detail: err.message });
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'skipped' });
-      return { success: false, steps };
-    }
-
-    try {
-      const verifyContent = await readFile(instructionPath, 'utf8');
-      if (verifyContent.includes(referenceToken) || verifyContent.includes('## Vault Collab Skill')) {
-        steps.push({ id: 'verify', label: 'Verify installation', status: 'success', detail: `Skill reference confirmed in ${instructionLabel}` });
-        return { success: true, steps };
-      }
-
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: 'Reference not found after write' });
-      return { success: false, steps };
-    } catch (err: any) {
-      steps.push({ id: 'verify', label: 'Verify installation', status: 'fail', detail: err.message });
-      return { success: false, steps };
-    }
-  }
+    ],
+  });
 
   // Remove the Vault Collab skill: delete Claude's SKILL.md or strip the Codex AGENTS.md section.
   async function uninstallCollabSkill(

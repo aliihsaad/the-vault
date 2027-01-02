@@ -1,11 +1,11 @@
 // ============================================================================
 // Vault — Project Proposal Service
-// CRUD + decision routing for the project_review duty's review surface.
-// See artifact vm_9KF5xz-QhjzMO5um for the design.
+// Suggestions that wait for the user: from the project review, from heavy use
+// of a memory, and from clients that can't ask the user themselves.
 // ============================================================================
 
 import { and, desc, eq, inArray } from 'drizzle-orm';
-import { projectProposals, projectRelationships } from '../database/schema.js';
+import { memoryItems, projectProposals, projectRelationships } from '../database/schema.js';
 import { now } from '../utils/datetime.js';
 import { generateProposalUid } from '../utils/uid.js';
 import {
@@ -15,16 +15,17 @@ import {
   type ProposalType,
 } from '../rules/controlled-values.js';
 import { logActivity } from './log.service.js';
-import {
-  addProjectRelationship,
-  mergeProject,
-  updateProjectDescription,
-} from './project.service.js';
+import { answerOrigin, requireUser } from './actor.service.js';
+import { mergeProject } from './project-merge.service.js';
+import { addProjectRelationship, updateProjectDescription } from './project.service.js';
+import { parseProposalPayload } from './proposal-payload.js';
+import { canBePromoted, promoteMemory } from './promotion.service.js';
 import type {
   CreateProjectProposalInput,
   DecideProjectProposalInput,
   DecideProjectProposalResult,
   FindProjectProposalsQuery,
+  MergeProjectResult,
   ProjectProposal,
   ProjectProposalPayload,
 } from '../types/index.js';
@@ -33,21 +34,16 @@ import type * as schema from '../database/schema.js';
 
 type DB = BetterSQLite3Database<typeof schema>;
 
-const ACTIVE_STATUSES: ProposalStatus[] = ['pending', 'accepted'];
-
 // ---------------------------------------------------------------------------
 // Create
 // ---------------------------------------------------------------------------
 
 /**
- * Create a project proposal. Idempotent per the design's dedupe rules:
- *  - description: any existing pending description proposal for the project is
- *    marked superseded; the new one becomes pending.
- *  - relationship: if a pending|accepted proposal with the same triple exists,
- *    or if the relationship already exists in project_relationships, return
- *    the existing/equivalent row instead of inserting a duplicate.
- *  - merge: if a pending|accepted merge with the same (source, target) exists,
- *    return that row instead of inserting.
+ * Suggest something for the user to decide. Doesn't ask twice:
+ *  - description: replaces one that is waiting for the same project.
+ *  - relationship: returns the one that is waiting or was answered.
+ *  - merge, promotion: returns the one that is waiting. Whether to suggest one
+ *    that was rejected is up to the caller: the user may have asked for it.
  */
 export function createProjectProposal(
   db: DB,
@@ -59,24 +55,62 @@ export function createProjectProposal(
 
   if (payload.type === 'description') {
     supersedePendingDescriptions(db, input.project);
-  } else if (payload.type === 'relationship') {
-    const dup = findEquivalentRelationshipProposal(
-      db,
-      payload.sourceProject,
-      payload.targetProject,
-      payload.linkType,
-    );
-    if (dup) return dup;
-    if (relationshipAlreadyApplied(db, payload.sourceProject, payload.targetProject, payload.linkType)) {
-      // Already applied — record as accepted so the audit trail reflects reality
-      return insertProposal(db, logsPath, input, payload, 'accepted', timestamp);
-    }
-  } else if (payload.type === 'merge') {
-    const dup = findEquivalentMergeProposal(db, payload.sourceProject, payload.targetProject);
-    if (dup) return dup;
+    return insertProposal(db, logsPath, input, payload, 'pending', timestamp);
   }
 
-  return insertProposal(db, logsPath, input, payload, 'pending', timestamp);
+  const known = findSuggestion(db, payload, payload.type === 'relationship' ? ANSWERED_OR_WAITING : ['pending']);
+  if (known) return known;
+
+  // Already there: record it as accepted so the history reflects reality.
+  const isDone = payload.type === 'relationship'
+    && relationshipAlreadyApplied(db, payload.sourceProject, payload.targetProject, payload.linkType);
+  return insertProposal(db, logsPath, input, payload, isDone ? 'accepted' : 'pending', timestamp);
+}
+
+const ANSWERED_OR_WAITING: ProposalStatus[] = ['pending', 'accepted', 'rejected'];
+
+type SuggestionBetween = Exclude<ProjectProposalPayload, { type: 'description' }>;
+
+function findSuggestion(
+  db: DB,
+  payload: SuggestionBetween,
+  statuses: ProposalStatus[],
+): ProjectProposal | null {
+  const row = db
+    .select()
+    .from(projectProposals)
+    .where(and(eq(projectProposals.proposalType, payload.type), inArray(projectProposals.status, statuses)))
+    .orderBy(desc(projectProposals.id))
+    .all()
+    .find((candidate) => isSameSuggestion(parseProposalPayload(candidate.payloadJson), payload));
+  return row ? mapRow(row) : null;
+}
+
+function isSameSuggestion(left: ProjectProposalPayload | null, right: SuggestionBetween): boolean {
+  if (left?.type === 'promotion' && right.type === 'promotion') return left.itemUid === right.itemUid;
+  if (left?.type === 'relationship' && right.type === 'relationship') {
+    return isSamePair(left, right) && left.linkType === right.linkType;
+  }
+  return left?.type === 'merge' && right.type === 'merge' && isSamePair(left, right);
+}
+
+interface ProjectPair {
+  sourceProject: string;
+  targetProject: string;
+}
+
+function isSamePair(left: ProjectPair, right: ProjectPair): boolean {
+  return left.sourceProject === right.sourceProject && left.targetProject === right.targetProject;
+}
+
+// ---------------------------------------------------------------------------
+// What the review leaves alone
+// ---------------------------------------------------------------------------
+
+/** Whether merging these two is waiting for an answer or was turned down, in either direction. */
+export function isMergeSettledOrWaiting(db: DB, one: string, other: string): boolean {
+  return [[one, other], [other, one]].some(([sourceProject, targetProject]) =>
+    findSuggestion(db, { type: 'merge', sourceProject: sourceProject!, targetProject: targetProject! }, ['pending', 'rejected']));
 }
 
 function insertProposal(
@@ -97,10 +131,9 @@ function insertProposal(
       rationale: input.rationale ?? null,
       confidence: input.confidence ?? null,
       status,
-      sourceTaskUid: input.sourceTaskUid ?? null,
       evidenceItemUidsJson: JSON.stringify(input.evidenceItemUids ?? []),
-      createdBy: input.createdBy ?? 'agent',
-      decidedBy: status === 'pending' ? null : (input.createdBy ?? 'agent'),
+      createdBy: input.createdBy,
+      decidedBy: status === 'pending' ? null : input.createdBy,
       decidedAt: status === 'pending' ? null : timestamp,
       decisionNote: status === 'pending'
         ? null
@@ -119,7 +152,7 @@ function insertProposal(
 
   logActivity(db, logsPath, {
     timestamp,
-    sourceClient: input.createdBy ?? 'agent',
+    sourceClient: input.createdBy,
     project: input.project,
     actionType: 'proposal_create',
     targetItemId: proposalUid,
@@ -163,62 +196,42 @@ function supersedePendingDescriptions(db: DB, project: string): void {
     .run();
 }
 
-function findEquivalentRelationshipProposal(
-  db: DB,
-  source: string,
-  target: string,
-  linkType: string,
-): ProjectProposal | null {
-  const candidates = db
-    .select()
-    .from(projectProposals)
-    .where(
-      and(
-        eq(projectProposals.proposalType, 'relationship'),
-        inArray(projectProposals.status, ACTIVE_STATUSES),
-      ),
-    )
-    .all();
-  for (const row of candidates) {
-    const payload = safeParsePayload(row.payloadJson);
-    if (
-      payload?.type === 'relationship'
-      && payload.sourceProject === source
-      && payload.targetProject === target
-      && payload.linkType === linkType
-    ) {
-      return mapRow(row);
-    }
-  }
-  return null;
+/**
+ * Withdraw suggestions whose memory is gone, discarded or already promoted.
+ * Checked when the queue is read, so it holds whichever way the memory changed.
+ */
+function withdrawOutdatedPromotions(db: DB): void {
+  const outdated = listPendingPromotions(db).filter(({ itemUid }) => {
+    const memory = db.select().from(memoryItems).where(eq(memoryItems.itemUid, itemUid)).get();
+    return !memory || !canBePromoted(memory);
+  });
+  if (outdated.length === 0) return;
+
+  const timestamp = now();
+  db.update(projectProposals)
+    .set({
+      status: 'superseded',
+      decidedAt: timestamp,
+      decisionNote: 'Withdrawn: the memory was promoted, archived or deleted',
+      updatedAt: timestamp,
+    })
+    .where(and(
+      eq(projectProposals.status, 'pending'),
+      inArray(projectProposals.id, outdated.map(({ row }) => row.id)),
+    ))
+    .run();
 }
 
-function findEquivalentMergeProposal(
-  db: DB,
-  source: string,
-  target: string,
-): ProjectProposal | null {
-  const candidates = db
+function listPendingPromotions(db: DB): Array<{ row: typeof projectProposals.$inferSelect; itemUid: string }> {
+  return db
     .select()
     .from(projectProposals)
-    .where(
-      and(
-        eq(projectProposals.proposalType, 'merge'),
-        inArray(projectProposals.status, ACTIVE_STATUSES),
-      ),
-    )
-    .all();
-  for (const row of candidates) {
-    const payload = safeParsePayload(row.payloadJson);
-    if (
-      payload?.type === 'merge'
-      && payload.sourceProject === source
-      && payload.targetProject === target
-    ) {
-      return mapRow(row);
-    }
-  }
-  return null;
+    .where(and(eq(projectProposals.proposalType, 'promotion'), eq(projectProposals.status, 'pending')))
+    .all()
+    .flatMap((row) => {
+      const payload = parseProposalPayload(row.payloadJson);
+      return payload?.type === 'promotion' ? [{ row, itemUid: payload.itemUid }] : [];
+    });
 }
 
 function relationshipAlreadyApplied(
@@ -249,6 +262,8 @@ export function listProjectProposals(
   db: DB,
   query: FindProjectProposalsQuery = {},
 ): ProjectProposal[] {
+  withdrawOutdatedPromotions(db);
+
   const conditions = [];
   if (query.project) conditions.push(eq(projectProposals.project, query.project));
   if (query.status) conditions.push(eq(projectProposals.status, query.status));
@@ -257,13 +272,14 @@ export function listProjectProposals(
   const baseQuery = db.select().from(projectProposals);
   const filtered = conditions.length > 0 ? baseQuery.where(and(...conditions)) : baseQuery;
   const rows = filtered
-    .orderBy(desc(projectProposals.createdAt))
+    .orderBy(desc(projectProposals.createdAt), desc(projectProposals.id))
     .limit(query.limit ?? 50)
     .all();
   return rows.map(mapRow);
 }
 
 export function getProjectProposal(db: DB, proposalUid: string): ProjectProposal | null {
+  withdrawOutdatedPromotions(db);
   const row = db
     .select()
     .from(projectProposals)
@@ -277,13 +293,8 @@ export function getProjectProposal(db: DB, proposalUid: string): ProjectProposal
 // ---------------------------------------------------------------------------
 
 /**
- * Decide a pending proposal. On accept, the apply path runs:
- *  - description → updateProjectDescription
- *  - relationship → addProjectRelationship
- *  - merge → mergeProject (NOT YET IMPLEMENTED — throws)
- *
- * Returns { proposal, applied, error? }. `applied` is true only when the apply
- * path succeeded. On apply failure the proposal status reverts to pending.
+ * Record what the user decided. On accept, it is applied first, so a suggestion
+ * that can't be carried out keeps waiting and `error` says why.
  */
 export function decideProjectProposal(
   db: DB,
@@ -291,147 +302,103 @@ export function decideProjectProposal(
   logsPath: string,
   input: DecideProjectProposalInput,
 ): DecideProjectProposalResult {
+  requireUser(input.actor, 'decide about a suggestion');
+  withdrawOutdatedPromotions(db);
+
   const row = db
     .select()
     .from(projectProposals)
     .where(eq(projectProposals.proposalUid, input.proposalUid))
     .get();
   if (!row) throw new Error(`Proposal not found: ${input.proposalUid}`);
-
-  if (row.status !== 'pending') {
-    throw new Error(`Proposal already decided: ${row.status}`);
-  }
-
-  const timestamp = now();
-  const decidedBy = input.decidedBy ?? 'user';
+  if (row.status !== 'pending') throw new Error(`Proposal already decided: ${row.status}`);
 
   if (input.decision === 'reject') {
-    db.update(projectProposals)
-      .set({
-        status: 'rejected',
-        decidedBy,
-        decidedAt: timestamp,
-        decisionNote: input.decisionNote ?? null,
-        updatedAt: timestamp,
-      })
-      .where(eq(projectProposals.id, row.id))
-      .run();
-
-    logActivity(db, logsPath, {
-      timestamp,
-      sourceClient: decidedBy,
-      project: row.project,
-      actionType: 'proposal_reject',
-      targetItemId: input.proposalUid,
-      status: 'success',
-      aiUsed: false,
-      message: `Rejected ${row.proposalType} proposal for ${row.project}`,
-      metadata: { proposalType: row.proposalType },
-    });
-
-    const refreshed = db
-      .select()
-      .from(projectProposals)
-      .where(eq(projectProposals.id, row.id))
-      .get();
-    return { proposal: mapRow(refreshed!), applied: false };
+    const proposal = recordDecision(db, row, 'rejected', input);
+    logDecision(db, logsPath, row, input, `Rejected ${row.proposalType} proposal for ${row.project}`);
+    return { proposal, applied: false };
   }
 
-  // accept path — flip status first so concurrent reads see the decision,
-  // then run the apply path; on apply failure, revert.
-  db.update(projectProposals)
-    .set({
-      status: 'accepted',
-      decidedBy,
-      decidedAt: timestamp,
-      decisionNote: input.decisionNote ?? null,
-      updatedAt: timestamp,
-    })
-    .where(eq(projectProposals.id, row.id))
-    .run();
-
-  const payload = safeParsePayload(row.payloadJson);
-  if (!payload) {
-    revertToPending(db, row.id);
-    throw new Error(`Proposal ${input.proposalUid} has invalid payload_json`);
-  }
-
-  let applyError: string | undefined;
+  let merge: MergeProjectResult | undefined;
   try {
-    if (payload.type === 'description') {
-      const result = updateProjectDescription(db, row.project, payload.description);
-      if (!result) throw new Error(`Project not found: ${row.project}`);
-    } else if (payload.type === 'relationship') {
-      addProjectRelationship(db, {
-        sourceProject: payload.sourceProject,
-        targetProject: payload.targetProject,
-        linkType: payload.linkType,
-        note: payload.note,
-        createdBy: decidedBy,
-      });
-    } else if (payload.type === 'merge') {
-      mergeProject(db, vaultRoot, logsPath, payload.sourceProject, payload.targetProject, {
-        relocateFiles: payload.relocateFiles,
-        decidedBy,
-      });
-    }
+    merge = applyProposal(db, vaultRoot, logsPath, row, input);
   } catch (err) {
-    applyError = err instanceof Error ? err.message : String(err);
-    revertToPending(db, row.id);
+    const error = err instanceof Error ? err.message : String(err);
+    logDecision(db, logsPath, row, input, `Failed to apply ${row.proposalType} proposal: ${error}`, 'failure');
+    return { proposal: mapRow(row), applied: false, error };
   }
-
-  if (applyError) {
-    logActivity(db, logsPath, {
-      timestamp,
-      sourceClient: decidedBy,
-      project: row.project,
-      actionType: 'proposal_accept',
-      targetItemId: input.proposalUid,
-      status: 'failure',
-      aiUsed: false,
-      message: `Failed to apply ${row.proposalType} proposal: ${applyError}`,
-      metadata: { proposalType: row.proposalType },
-    });
-    const refreshed = db
-      .select()
-      .from(projectProposals)
-      .where(eq(projectProposals.id, row.id))
-      .get();
-    return { proposal: mapRow(refreshed!), applied: false, error: applyError };
-  }
-
-  logActivity(db, logsPath, {
-    timestamp,
-    sourceClient: decidedBy,
-    project: row.project,
-    actionType: 'proposal_accept',
-    targetItemId: input.proposalUid,
-    status: 'success',
-    aiUsed: false,
-    message: `Accepted ${row.proposalType} proposal for ${row.project}`,
-    metadata: { proposalType: row.proposalType },
-  });
-
-  const refreshed = db
-    .select()
-    .from(projectProposals)
-    .where(eq(projectProposals.id, row.id))
-    .get();
-  return { proposal: mapRow(refreshed!), applied: true };
+  const proposal = recordDecision(db, row, 'accepted', input);
+  logDecision(db, logsPath, row, input, `Accepted ${row.proposalType} proposal for ${row.project}`);
+  return { proposal, applied: true, ...(merge && { merge }) };
 }
 
-function revertToPending(db: DB, id: number): void {
+type ProposalRow = typeof projectProposals.$inferSelect;
+
+function applyProposal(
+  db: DB,
+  vaultRoot: string,
+  logsPath: string,
+  row: ProposalRow,
+  { actor, expected }: DecideProjectProposalInput,
+): MergeProjectResult | undefined {
+  const payload = parseProposalPayload(row.payloadJson);
+  if (!payload) throw new Error(`Proposal ${row.proposalUid} has invalid payload_json`);
+
+  switch (payload.type) {
+    case 'description':
+      if (!updateProjectDescription(db, row.project, payload.description)) {
+        throw new Error(`Project not found: ${row.project}`);
+      }
+      return undefined;
+    case 'relationship':
+      addProjectRelationship(db, { ...payload, createdBy: 'user' });
+      return undefined;
+    case 'merge':
+      return mergeProject(db, vaultRoot, logsPath, { ...payload, actor, expected });
+    case 'promotion':
+      if (!promoteMemory(db, logsPath, payload.itemUid, 'user')) throw new Error(`Memory not found: ${payload.itemUid}`);
+      return undefined;
+  }
+}
+
+function recordDecision(
+  db: DB,
+  row: ProposalRow,
+  status: 'accepted' | 'rejected',
+  { decisionNote }: DecideProjectProposalInput,
+): ProjectProposal {
   const timestamp = now();
-  db.update(projectProposals)
+  return mapRow(db.update(projectProposals)
     .set({
-      status: 'pending',
-      decidedBy: null,
-      decidedAt: null,
-      decisionNote: null,
+      status,
+      decidedBy: 'user',
+      decidedAt: timestamp,
+      decisionNote: decisionNote ?? null,
       updatedAt: timestamp,
     })
-    .where(eq(projectProposals.id, id))
-    .run();
+    .where(eq(projectProposals.id, row.id))
+    .returning()
+    .get());
+}
+
+function logDecision(
+  db: DB,
+  logsPath: string,
+  row: ProposalRow,
+  { decision, actor }: DecideProjectProposalInput,
+  message: string,
+  status: 'success' | 'failure' = 'success',
+): void {
+  logActivity(db, logsPath, {
+    sourceClient: 'user',
+    project: row.project,
+    actionType: decision === 'accept' ? 'proposal_accept' : 'proposal_reject',
+    targetItemId: row.proposalUid,
+    status,
+    aiUsed: false,
+    message,
+    metadata: { proposalType: row.proposalType, ...answerOrigin(actor) },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -444,18 +411,6 @@ function isProposalType(value: string): value is ProposalType {
 
 function isProposalStatus(value: string): value is ProposalStatus {
   return (PROPOSAL_STATUSES as readonly string[]).includes(value);
-}
-
-function safeParsePayload(json: string): ProjectProposalPayload | null {
-  try {
-    const parsed = JSON.parse(json);
-    if (parsed && typeof parsed === 'object' && typeof parsed.type === 'string') {
-      return parsed as ProjectProposalPayload;
-    }
-  } catch {
-    // fall through
-  }
-  return null;
 }
 
 function safeParseEvidence(json: string): string[] {
@@ -473,7 +428,7 @@ function safeParseEvidence(json: string): string[] {
 function mapRow(row: typeof projectProposals.$inferSelect): ProjectProposal {
   const proposalType: ProposalType = isProposalType(row.proposalType) ? row.proposalType : 'description';
   const status: ProposalStatus = isProposalStatus(row.status) ? row.status : 'pending';
-  const payload = safeParsePayload(row.payloadJson) ?? { type: 'description', description: '' };
+  const payload = parseProposalPayload(row.payloadJson) ?? { type: 'description', description: '' };
   return {
     id: row.id,
     proposalUid: row.proposalUid,
@@ -483,7 +438,6 @@ function mapRow(row: typeof projectProposals.$inferSelect): ProjectProposal {
     rationale: row.rationale,
     confidence: row.confidence,
     status,
-    sourceTaskUid: row.sourceTaskUid,
     evidenceItemUids: safeParseEvidence(row.evidenceItemUidsJson),
     createdBy: row.createdBy,
     decidedBy: row.decidedBy,

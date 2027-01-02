@@ -13,6 +13,7 @@ import {
   extractTotalCandidates,
   getOverviewTelemetryDateFrom,
   getOperationalAnalyticsDateFrom,
+  matchesStatusFilter,
   partitionProjectCockpitRows,
   OVERVIEW_TELEMETRY_DAYS,
   OVERVIEW_TELEMETRY_LOG_LIMIT,
@@ -50,6 +51,7 @@ function memory(overrides: Partial<VaultMemory>): VaultMemory {
     status: 'active',
     priority: 'normal',
     promoted: false,
+    openLoop: false,
     nextSteps: [],
     relatedItemIds: [],
     relatedFiles: [],
@@ -58,6 +60,7 @@ function memory(overrides: Partial<VaultMemory>): VaultMemory {
     updatedAt: '2026-05-18T12:00:00.000Z',
     lastAccessedAt: null,
     accessCount: 0,
+    useCount: 0,
     snoozedUntil: null,
     outcome: null,
     ...overrides,
@@ -72,6 +75,13 @@ describe('cockpit metrics', () => {
     expect(extractResultCount(log({ metadata: {}, message: 'Recalled 4 items from 19 candidates' }))).toBe(4);
   });
 
+  it('counts what a recall left out, and nothing when it returned everything', () => {
+    expect(estimateTokensSaved(20, 4)).toBe(16 * 120);
+    expect(estimateTokensSaved(20, 10)).toBe(10 * 120);
+    expect(estimateTokensSaved(5, 5)).toBe(0);
+    expect(estimateTokensSaved(0, 3)).toBe(0);
+  });
+
   it('builds honest seven-day recall trend rows with estimated savings', () => {
     const trend = buildRecallTrend(
       [
@@ -80,14 +90,13 @@ describe('cockpit metrics', () => {
         log({ actionType: 'save', timestamp: '2026-05-18T11:00:00.000Z' }),
       ],
       2,
-      { topMatchLimit: 4, detailExpansionLimit: 2 },
       new Date('2026-05-18T12:00:00.000Z'),
     );
 
     expect(trend).toHaveLength(2);
     expect(trend[0]).toMatchObject({ isoDate: '2026-05-17', recallCount: 1, candidates: 10, returned: 2 });
     expect(trend[1]).toMatchObject({ isoDate: '2026-05-18', recallCount: 1, candidates: 20, returned: 4 });
-    expect(trend[1].tokensSaved).toBe(estimateTokensSaved(20, 4, { topMatchLimit: 4, detailExpansionLimit: 2 }));
+    expect(trend[1].tokensSaved).toBe(estimateTokensSaved(20, 4));
   });
 
   it('summarizes recall efficiency for the CTA band', () => {
@@ -97,7 +106,6 @@ describe('cockpit metrics', () => {
         log({ timestamp: '2026-05-18T10:00:00.000Z', metadata: { totalCandidates: 20, resultCount: 4, topScore: 89 } }),
         log({ actionType: 'save', timestamp: '2026-05-18T11:00:00.000Z', metadata: { totalCandidates: 100, resultCount: 100, topScore: 100 } }),
       ],
-      { topMatchLimit: 4, detailExpansionLimit: 2 },
       new Date('2026-05-18T12:00:00.000Z'),
     );
 
@@ -110,10 +118,7 @@ describe('cockpit metrics', () => {
       averageTopScore: 75,
       latestTimestamp: '2026-05-18T10:00:00.000Z',
     });
-    expect(summary.tokensSaved14d).toBe(
-      estimateTokensSaved(10, 2, { topMatchLimit: 4, detailExpansionLimit: 2 })
-      + estimateTokensSaved(20, 4, { topMatchLimit: 4, detailExpansionLimit: 2 }),
-    );
+    expect(summary.tokensSaved14d).toBe(estimateTokensSaved(10, 2) + estimateTokensSaved(20, 4));
   });
 
   it('summarizes filtered memory workspaces for Handoffs and Decisions CTAs', () => {
@@ -218,8 +223,8 @@ describe('cockpit metrics', () => {
   it('derives project cockpit rows from real project, workspace, log, memory, and loop inputs', () => {
     const rows = buildProjectCockpitRows({
       projects: [
-        { id: 1, name: 'the-vault', slug: 'the-vault', projectType: 'work_project', lifecycleState: 'gate_active', description: 'Memory system', createdAt: '2026-05-01T00:00:00.000Z', updatedAt: '', memoryCount: 12 },
-        { id: 2, name: 'other', slug: 'other', projectType: 'brain_context', lifecycleState: 'shadow', description: null, createdAt: '', updatedAt: '', memoryCount: 2 },
+        { id: 1, name: 'the-vault', slug: 'the-vault', projectType: 'work_project', description: 'Memory system', createdAt: '2026-05-01T00:00:00.000Z', updatedAt: '', memoryCount: 12 },
+        { id: 2, name: 'other', slug: 'other', projectType: 'brain_context', description: null, createdAt: '', updatedAt: '', memoryCount: 2 },
       ],
       momentum: [
         { name: 'the-vault', last7dCount: 5, prior7dCount: 2, delta: 3, direction: 'up', lastActivityAt: '2026-05-18T00:00:00.000Z' },
@@ -231,6 +236,8 @@ describe('cockpit metrics', () => {
       logs: [log({ project: 'the-vault' }), log({ project: 'the-vault', actionType: 'save' })],
       openLoops: [
         {
+          snoozedUntil: null,
+          maybeFinishedBy: null,
           itemUid: 'loop',
           title: 'Loop',
           project: 'the-vault',
@@ -255,7 +262,6 @@ describe('cockpit metrics', () => {
       name: 'the-vault',
       slug: 'the-vault',
       projectType: 'work_project',
-      lifecycleState: 'gate_active',
       createdAt: '2026-05-01T00:00:00.000Z',
       memoryCount: 12,
       last7dCount: 5,
@@ -293,7 +299,7 @@ describe('cockpit metrics', () => {
     ]);
   });
 
-  it('separates brain contexts from every non-brain project', () => {
+  it('separates work, brains and projects that have no type yet', () => {
     const baseRow = {
       slug: 'project',
       description: 'Project',
@@ -308,7 +314,8 @@ describe('cockpit metrics', () => {
       workspacePath: null,
       workspaceTrusted: false,
       logCount: 0,
-      lifecycleState: 'shadow' as const,
+      version: 1,
+      canonicalRoot: null,
     };
     const groups = partitionProjectCockpitRows([
       { ...baseRow, name: 'Delivery app', projectType: 'work_project' },
@@ -317,7 +324,18 @@ describe('cockpit metrics', () => {
     ]);
 
     expect(groups.brains.map((row) => row.name)).toEqual(['Codex-brain']);
-    expect(groups.workProjects.map((row) => row.name)).toEqual(['Delivery app', 'Legacy app']);
+    expect(groups.workProjects.map((row) => row.name)).toEqual(['Delivery app']);
+    expect(groups.unclassified.map((row) => row.name)).toEqual(['Legacy app']);
+  });
+
+  it('finds promoted memories by their flag, whatever their status', () => {
+    const promotedLoop = memory({ status: 'active', promoted: true });
+    const plain = memory({ status: 'active', promoted: false });
+
+    expect([promotedLoop, plain].map((item) => matchesStatusFilter(item, 'promoted'))).toEqual([true, false]);
+    expect([promotedLoop, plain].map((item) => matchesStatusFilter(item, 'active'))).toEqual([true, true]);
+    expect(matchesStatusFilter(plain, 'all')).toBe(true);
+    expect(matchesStatusFilter(plain, 'resolved')).toBe(false);
   });
 
   it('builds a relationship graph only from actual project, memory, file, and related-item data', () => {

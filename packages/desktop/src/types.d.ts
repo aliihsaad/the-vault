@@ -1,21 +1,16 @@
 /// <reference types="vite/client" />
 
+import type { OpenLoopFilters, ProjectMergePreview, ReportListing } from '../electron/user-actions.js';
 import type {
-  AddLoopEvidenceInput,
+  AddProjectRelationshipInput,
+  AgentReport,
   ClassifyProjectInput,
   ConvertProjectTypeInput,
-  CountDedicatedOpenLoopsInput,
-  CountDedicatedOpenLoopsResult,
-  CreateOpenLoopInput,
-  CreateOpenLoopResult,
   CreateProjectInput,
-  DecideLoopSnoozeInput,
-  DedicatedOpenLoop,
-  EvaluateProjectGateInput,
-  TransitionProjectLifecycleInput,
-  ProjectLifecycleTransitionResult,
-  WorkIntent,
-  ActorContext,
+  CountOpenLoopsResult,
+  DecideReportInput,
+  DeleteMemoriesResult,
+  OpenLoop,
   GraphifyArtifactDiscoveryResult,
   GraphifyArtifactReportReadResult,
   GraphifyBuildMode,
@@ -28,22 +23,20 @@ import type {
   GraphifyRuntimeConfig,
   GraphifyRuntimeStatus,
   GraphifyUpdateCheck,
-  LegacyLoopCandidateReport,
-  ListDedicatedOpenLoopsInput,
-  ListDedicatedOpenLoopsResult,
-  OpenLoopMutationResult,
-  OpenLoopShadowTelemetry,
+  ListOpenLoopsInput,
+  ListOpenLoopsResult,
+  MemoryHistory,
+  MemoryUpdates,
+  MemoryVersion,
+  MergeProjectResult,
   ProjectClassificationResult,
-  ProjectGateResult,
-  RecoverOpenLoopInput,
-  RequestLoopSnoozeInput,
-  RequestLoopSnoozeResult,
-  ResolveOpenLoopInput,
-  ResolveOpenLoopResult,
-  SnoozeDecisionResult,
+  ProjectProposalPayload,
+  ProjectRelationship,
+  ResolveLoopBatchInput,
+  ResolveLoopBatchResult,
+  RestoredMemory,
   SaveGraphifyRuntimeConfigInput,
   SaveVaultCollabRuntimeConfigInput,
-  TaskResultMetadata,
   VaultCollabActionResult,
   VaultCollabAgentRequestInput,
   VaultCollabDashboardActionInput,
@@ -93,10 +86,11 @@ declare global {
     | 'handoff'
     | 'reference';
 
-  type VaultStatusValue = 'active' | 'resolved' | 'draft' | 'stale' | 'archived' | 'pending_delete' | 'promoted';
+  type VaultStatusValue = 'active' | 'resolved' | 'draft' | 'stale' | 'archived' | 'pending_delete';
+  /** Promoted is a flag next to the status, but people look for it among the states. */
+  type VaultStatusFilter = 'all' | VaultStatusValue | 'promoted';
   type VaultPriorityValue = 'low' | 'normal' | 'high' | 'critical' | 'canonical';
   type VaultSourceApp = 'claude' | 'codex' | 'openclaw' | 'manual' | 'other';
-  type VaultOpenLoopShadowTelemetry = OpenLoopShadowTelemetry;
   type VaultActionType =
     | 'save'
     | 'recall'
@@ -104,28 +98,12 @@ declare global {
     | 'archive'
     | 'enrich'
     | 'promote'
+    | 'demote'
     | 'error'
     | 'delete'
     | 'task_create'
     | 'task_complete'
     | 'task_fail';
-  type VaultTaskType = 'coding' | 'image' | 'analysis' | 'summarize' | 'organize' | 'research' | 'enrich' | 'general';
-  type VaultTaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
-  type VaultTaskPriority = 'low' | 'normal' | 'high' | 'urgent';
-
-  interface ModelRouteConfig {
-    taskType: VaultTaskType;
-    modelId: string;
-    fallbackModelId?: string;
-    maxTokens?: number;
-    temperature?: number;
-    timeoutMs?: number;
-  }
-
-  interface ModelRoutingTable {
-    routes: ModelRouteConfig[];
-    defaultModelId: string;
-  }
 
   interface VaultProject {
     id: number;
@@ -133,8 +111,9 @@ declare global {
     name: string;
     slug: string;
     projectType?: 'work_project' | 'brain_context' | 'unclassified';
-    lifecycleState?: 'unclassified' | 'legacy_cleanup' | 'shadow' | 'gate_ready' | 'gate_active' | 'suspended' | null;
     description: string | null;
+    version?: number;
+    canonicalRoot?: string | null;
     createdAt: string;
     updatedAt: string;
     memoryCount?: number;
@@ -162,24 +141,7 @@ declare global {
     | 'refactor'
     | 'deployment';
 
-  interface VaultOpenLoop {
-    itemUid: string;
-    title: string;
-    project: string;
-    memoryType: VaultMemoryType;
-    subject: string;
-    summary: string;
-    priority: VaultPriorityValue;
-    routineType: VaultRoutineType | null;
-    tags: string[];
-    nextSteps: string[];
-    lastUpdated: string;
-    lastAccessedAt: string | null;
-    daysOpen: number;
-    score: number;
-    bucket: VaultOpenLoopBucket;
-    recentlyReferenced: boolean;
-  }
+  type VaultOpenLoop = OpenLoop;
 
   interface VaultMemory {
     id: number;
@@ -199,6 +161,7 @@ declare global {
     priority: VaultPriorityValue;
     promoted: boolean;
     nextSteps: string[];
+    openLoop: boolean;
     relatedItemIds: string[];
     relatedFiles: string[];
     vaultPath: string | null;
@@ -206,6 +169,7 @@ declare global {
     updatedAt: string;
     lastAccessedAt: string | null;
     accessCount: number;
+    useCount: number;
     snoozedUntil: string | null;
     outcome: VaultOutcomeValue | null;
   }
@@ -219,28 +183,23 @@ declare global {
   }
 
   interface VaultMemoryDetail extends VaultMemory {
-    fileContent: string | null;
+    /** How many versions the history has. */
+    olderVersions: number;
+    /** The memory that counts now instead of this one. */
+    replacedBy: VaultMemoryReference | null;
+    /** The older memories that this one took the place of. */
+    supersedes: VaultMemoryReference[];
   }
 
-  type VaultProposalType = 'description' | 'relationship' | 'merge';
-  type VaultProposalStatus = 'pending' | 'accepted' | 'rejected' | 'superseded';
-  type VaultProjectLinkType = 'predecessor_of' | 'related_to' | 'merged_into' | 'fork_of';
+  interface VaultMemoryReference {
+    itemUid: string;
+    title: string;
+    createdAt: string;
+  }
 
-  type VaultProposalPayload =
-    | { type: 'description'; description: string }
-    | {
-        type: 'relationship';
-        sourceProject: string;
-        targetProject: string;
-        linkType: VaultProjectLinkType;
-        note?: string;
-      }
-    | {
-        type: 'merge';
-        sourceProject: string;
-        targetProject: string;
-        relocateFiles: boolean;
-      };
+  type VaultProposalType = 'description' | 'relationship' | 'merge' | 'promotion';
+  type VaultProposalStatus = 'pending' | 'accepted' | 'rejected' | 'superseded';
+  type VaultProposalPayload = ProjectProposalPayload;
 
   interface VaultProjectProposal {
     id: number;
@@ -251,7 +210,6 @@ declare global {
     rationale: string | null;
     confidence: number | null;
     status: VaultProposalStatus;
-    sourceTaskUid: string | null;
     evidenceItemUids: string[];
     createdBy: string;
     decidedBy: string | null;
@@ -271,8 +229,7 @@ declare global {
     | 'disabled'
     | 'cooldown'
     | 'project_not_found'
-    | 'below_item_threshold'
-    | 'held_back';
+    | 'below_item_threshold';
 
   interface VaultProjectReviewResult {
     project: string;
@@ -291,9 +248,10 @@ declare global {
     related: VaultMemory[];
     proactive: VaultMemory[];
     topMatches: VaultRecallMatch[];
+    match?: 'strong' | 'weak' | 'none';
+    matchNote?: string;
     totalCandidates: number;
     topScore: number;
-    contextSummary?: string;
     openLoops: VaultOpenLoop[];
   }
 
@@ -301,14 +259,10 @@ declare global {
     item: VaultMemory;
     score: number;
     reasons: string[];
-    signals: Record<string, number>;
-  }
-
-  interface VaultRecallMemoryContext {
-    memoryContext: string;
-    totalCandidates: number;
-    topMatches: number;
-    expandedDetails: number;
+    matchedWords: string[];
+    isClear: boolean;
+    passage?: string;
+    replaces: VaultMemoryReference[];
   }
 
   interface VaultLogEntry {
@@ -325,73 +279,6 @@ declare global {
     metadata?: Record<string, unknown>;
   }
 
-  interface VaultTask {
-    id: number;
-    taskUid: string;
-    title: string;
-    taskType: VaultTaskType;
-    status: VaultTaskStatus;
-    priority: VaultTaskPriority;
-    project: string | null;
-    prompt: string;
-    context: Record<string, unknown>;
-    routedModel: string | null;
-    resultText: string | null;
-    resultMetadata: TaskResultMetadata | null;
-    errorMessage: string | null;
-    retryCount: number;
-    maxRetries: number;
-    parentTaskUid: string | null;
-    sourceMemoryUid: string | null;
-    targetMemoryUid: string | null;
-    workIntent?: WorkIntent;
-    relatedLoopUid?: string | null;
-    createdBy: string;
-    createdAt: string;
-    startedAt: string | null;
-    completedAt: string | null;
-    updatedAt: string;
-  }
-
-  interface VaultTaskQueueStats {
-    pending: number;
-    running: number;
-    completed: number;
-    failed: number;
-    cancelled: number;
-    byType: Record<string, number>;
-  }
-
-  interface VaultTaskExecutorStatus {
-    running: boolean;
-    pollIntervalMs: number;
-    activeTaskUid: string | null;
-    lastTickAt: string | null;
-    lastCompletedAt: string | null;
-    lastError: string | null;
-    idleReason: string | null;
-    processedCount: number;
-    failedCount: number;
-    queue: VaultTaskQueueStats;
-  }
-
-  type VaultTaskEventType =
-    | 'task-created'
-    | 'task-started'
-    | 'task-completed'
-    | 'task-failed'
-    | 'task-retried'
-    | 'task-cancelled';
-
-  interface VaultTaskEvent {
-    type: VaultTaskEventType;
-    taskUid: string;
-    task: VaultTask | null;
-    timestamp: string;
-    message: string;
-    metadata?: TaskResultMetadata;
-  }
-
   interface VaultStatus {
     initialized: boolean;
     root: string;
@@ -406,32 +293,10 @@ declare global {
     } | null;
   }
 
-  type AiProviderId = 'openrouter' | 'llm-hub';
-
   interface VaultSettings {
     vault_root: string;
-    ai_provider?: AiProviderId;
-    ai_provider_primary?: AiProviderId;
-    ai_provider_fallback?: AiProviderId | 'none';
-    llm_hub_base_url?: string;
-    enrichment_model: string;
-    enrichment_model_llm_hub?: string;
-    enrichment_enabled: boolean;
-    recall_max_results: number;
-    recall_compact_limit?: number;
-    recall_top_match_limit?: number;
-    recall_detail_expansion_limit?: number;
-    recall_related_limit?: number;
-    recall_proactive_limit?: number;
-    auto_log: boolean;
-    model_routing_table?: Partial<ModelRoutingTable> | null;
     project_workspace_registry?: Record<string, ProjectWorkspaceConfig>;
     [key: string]: unknown;
-  }
-
-  interface VaultApiAgentExecutionInput {
-    prompt: string;
-    memoryContext?: string;
   }
 
   interface ProjectWorkspaceConfig {
@@ -459,60 +324,6 @@ declare global {
     message: string;
   }
 
-  interface ProjectContextPackInput {
-    project: string;
-    title?: string;
-    prompt?: string;
-    maxRecall?: number;
-    maxLatest?: number;
-    maxLogs?: number;
-  }
-
-  interface ProjectContextPackSection {
-    kind: 'description' | 'recall' | 'latest' | 'activity';
-    title: string;
-    content: string;
-  }
-
-  interface ProjectContextPack {
-    project: string;
-    queryText: string;
-    markdown: string;
-    sections: ProjectContextPackSection[];
-    generatedAt: string;
-  }
-
-  interface OpenRouterModelSummary {
-    id: string;
-    name: string;
-    contextLength: number | null;
-    promptPrice: string | null;
-    completionPrice: string | null;
-  }
-
-  interface OpenRouterKeyTestResult {
-    label: string;
-    limitRemaining: number | null;
-    usage: number | null;
-    isFreeTier: boolean;
-  }
-
-  interface LlmHubConnectionTestResult {
-    label: string;
-    modelCount: number;
-  }
-
-  interface VaultApiAgentExecutionResult {
-    provider: string;
-    model: string;
-    durationMs: number;
-    output: string;
-    usage: {
-      promptTokens: number;
-      completionTokens: number;
-    };
-  }
-
   interface VaultSaveResult {
     success: boolean;
     item: VaultMemory;
@@ -533,6 +344,7 @@ declare global {
     tagsText: string;
     keywordsText: string;
     nextStepsText: string;
+    openLoop: boolean;
     relatedItemIdsText: string;
     relatedFilesText: string;
   }
@@ -616,6 +428,9 @@ declare global {
     backupPath?: string;
   }
 
+  /** An installed guide against the one this app ships. */
+  type SkillState = 'missing' | 'outdated' | 'current';
+
   interface ConnectionStatus {
     claudeDesktop: { configured: boolean; configPath: string };
     claudeCode: { configured: boolean; configPath: string };
@@ -627,15 +442,15 @@ declare global {
       displayPath: string;
     };
     skill: {
-      claudeInstalled: boolean;
+      claudeState: SkillState;
       claudeMdPath: string;
       claudeSkillPath: string;
-      codexInstalled: boolean;
+      codexState: SkillState;
       codexAgentsPath: string;
       collab: {
-        claudeInstalled: boolean;
+        claudeState: SkillState;
         claudeSkillPath: string;
-        codexInstalled: boolean;
+        codexState: SkillState;
         codexAgentsPath: string;
       };
     };
@@ -659,45 +474,27 @@ declare global {
     };
   }
 
+  /** The main process adds who acts: whoever uses this app owns the vault. */
   interface VaultAPI {
     status: () => Promise<VaultStatus>;
     getProjectsMomentum: () => Promise<VaultResponse<VaultProjectMomentum[]>>;
-    getOpenLoops: (project?: string) => Promise<VaultResponse<VaultOpenLoop[]>>;
+    getOpenLoops: (filters?: OpenLoopFilters) => Promise<VaultResponse<VaultOpenLoop[]>>;
+    countOpenLoops: (project?: string) => Promise<VaultResponse<CountOpenLoopsResult>>;
+    listOpenLoops: (input?: ListOpenLoopsInput) => Promise<VaultResponse<ListOpenLoopsResult>>;
     createProject: (input: CreateProjectInput) => Promise<VaultResponse<VaultProject>>;
-    createOpenLoop: (input: CreateOpenLoopInput) => Promise<VaultResponse<CreateOpenLoopResult>>;
-    getDedicatedOpenLoop: (loopUid: string) => Promise<VaultResponse<DedicatedOpenLoop | null>>;
-    listDedicatedOpenLoops: (input?: ListDedicatedOpenLoopsInput) => Promise<VaultResponse<ListDedicatedOpenLoopsResult>>;
-    countDedicatedOpenLoops: (input?: CountDedicatedOpenLoopsInput) => Promise<VaultResponse<CountDedicatedOpenLoopsResult>>;
-    addLoopEvidence: (input: AddLoopEvidenceInput) => Promise<VaultResponse<OpenLoopMutationResult>>;
-    evaluateProjectGate: (input: EvaluateProjectGateInput) => Promise<VaultResponse<ProjectGateResult>>;
-    transitionProjectLifecycle: (input: TransitionProjectLifecycleInput) => Promise<VaultResponse<ProjectLifecycleTransitionResult>>;
-    requestLoopSnooze: (input: RequestLoopSnoozeInput) => Promise<VaultResponse<RequestLoopSnoozeResult>>;
-    decideLoopSnooze: (input: DecideLoopSnoozeInput) => Promise<VaultResponse<SnoozeDecisionResult>>;
-    resolveOpenLoop: (input: ResolveOpenLoopInput) => Promise<VaultResponse<ResolveOpenLoopResult>>;
-    recoverOpenLoop: (input: RecoverOpenLoopInput) => Promise<VaultResponse<OpenLoopMutationResult>>;
-    classifyProject: (input: ClassifyProjectInput) => Promise<VaultResponse<ProjectClassificationResult>>;
-    convertProjectType: (input: ConvertProjectTypeInput) => Promise<VaultResponse<ProjectClassificationResult>>;
-    inventoryLegacyLoopCandidates: (project?: string) => Promise<VaultResponse<LegacyLoopCandidateReport>>;
-    getOpenLoopShadowTelemetry: (project?: string) => Promise<VaultResponse<OpenLoopShadowTelemetry>>;
+    classifyProject: (input: Omit<ClassifyProjectInput, 'actor'>) => Promise<VaultResponse<ProjectClassificationResult>>;
+    convertProjectType: (input: Omit<ConvertProjectTypeInput, 'actor'>) => Promise<VaultResponse<ProjectClassificationResult>>;
     saveMemory: (input: any) => Promise<VaultResponse<VaultSaveResult>>;
     findMemory: (query: any) => Promise<VaultResponse<VaultMemory[]>>;
     recallContext: (query: any) => Promise<VaultResponse<VaultRecallPack>>;
-    buildRecallMemoryContext: (input: {
-      queryText: string;
-      limit?: number;
-      topMatchLimit?: number;
-      detailExpansionLimit?: number;
-      relatedLimit?: number;
-      proactiveLimit?: number;
-    }) => Promise<VaultResponse<VaultRecallMemoryContext>>;
     listProjectWorkspaces: () => Promise<VaultResponse<ProjectWorkspaceConfig[]>>;
     getProjectWorkspace: (project: string) => Promise<VaultResponse<ProjectWorkspaceConfig | null>>;
     setProjectWorkspace: (input: SetProjectWorkspaceInput) => Promise<VaultResponse<ProjectWorkspaceConfig>>;
     removeProjectWorkspace: (project: string) => Promise<VaultResponse<ProjectWorkspaceConfig[]>>;
     validateWorkspacePath: (workspacePath: string) => Promise<VaultResponse<WorkspaceValidationResult>>;
-    buildProjectContextPack: (input: ProjectContextPackInput) => Promise<VaultResponse<ProjectContextPack>>;
     getLatest: (project?: string, limit?: number) => Promise<VaultResponse<VaultMemory[]>>;
-    getMemoryDetail: (uid: string) => Promise<VaultResponse<VaultMemoryDetail | null>>;
+    /** `countUse: false` for loads the user didn't ask for. */
+    getMemoryDetail: (uid: string, options?: { countUse?: boolean }) => Promise<VaultResponse<VaultMemoryDetail | null>>;
     suggestSavePath: (project: string, memoryType: VaultMemoryType, title: string) => Promise<VaultResponse<string>>;
     detectSimilarMemories: (input: {
       project?: string;
@@ -706,10 +503,14 @@ declare global {
       summary?: string;
       limit?: number;
     }) => Promise<VaultResponse<VaultSimilarMemoryMatch[]>>;
-    updateMemory: (uid: string, updates: Partial<VaultMemory>) => Promise<VaultResponse<VaultMemory | null>>;
+    getMemoryHistory: (uid: string) => Promise<VaultResponse<MemoryHistory | null>>;
+    getMemoryVersion: (uid: string, versionId: number) => Promise<VaultResponse<MemoryVersion | null>>;
+    restoreMemoryVersion: (uid: string, versionId: number) => Promise<VaultResponse<RestoredMemory | null>>;
+    updateMemory: (uid: string, updates: MemoryUpdates) => Promise<VaultResponse<VaultMemory | null>>;
     promoteMemory: (uid: string) => Promise<VaultResponse<VaultMemory | null>>;
     archiveMemory: (uid: string) => Promise<VaultResponse<VaultMemory | null>>;
     resolveLoop: (input: VaultResolveLoopInput) => Promise<VaultResponse<VaultMemory | null>>;
+    resolveLoopBatch: (input: ResolveLoopBatchInput) => Promise<VaultResponse<ResolveLoopBatchResult>>;
     listProjectProposals: (query?: {
       project?: string;
       status?: VaultProposalStatus;
@@ -723,56 +524,19 @@ declare global {
     decideProjectProposal: (input: {
       proposalUid: string;
       decision: 'accept' | 'reject';
-      decidedBy?: string;
       decisionNote?: string;
+      /** For a merge: the fingerprint of the preview the user saw. */
+      expected?: string;
     }) => Promise<VaultResponse<VaultDecideProposalResult>>;
-    mergeProject: (
-      sourceName: string,
-      targetName: string,
-      options?: { relocateFiles?: boolean; decidedBy?: string },
-    ) => Promise<VaultResponse<unknown>>;
-    addProjectRelationship: (input: {
-      sourceProject: string;
-      targetProject: string;
-      linkType: string;
-      note?: string;
-      confidence?: number;
-      createdBy?: string;
-    }) => Promise<VaultResponse<unknown>>;
-    confirmMemoryDelete: (uid: string) => Promise<VaultResponse<boolean>>;
-    createTask: (input: {
-      title: string;
-      taskType: VaultTaskType;
-      prompt: string;
-      priority?: VaultTaskPriority;
-      project?: string;
-      context?: Record<string, unknown>;
-      maxRetries?: number;
-      parentTaskUid?: string;
-      sourceMemoryUid?: string;
-      targetMemoryUid?: string;
-      workIntent?: WorkIntent;
-      relatedLoopUid?: string;
-      actor?: ActorContext;
-      authorizationRequestUid?: string;
-      idempotencyKey?: string;
-      createdBy?: string;
-    }) => Promise<VaultResponse<VaultTask>>;
-    findTasks: (query?: {
-      status?: VaultTaskStatus;
-      taskType?: VaultTaskType;
-      priority?: VaultTaskPriority;
-      project?: string;
-      createdBy?: string;
-      limit?: number;
-      offset?: number;
-    }) => Promise<VaultResponse<VaultTask[]>>;
-    getTask: (taskUid: string) => Promise<VaultResponse<VaultTask | null>>;
-    cancelTask: (taskUid: string) => Promise<VaultResponse<VaultTask | null>>;
-    getTaskQueueStats: () => Promise<VaultResponse<VaultTaskQueueStats>>;
-    getTaskExecutorStatus: () => Promise<VaultResponse<VaultTaskExecutorStatus>>;
-    startTaskExecutor: () => Promise<VaultResponse<VaultTaskExecutorStatus>>;
-    stopTaskExecutor: () => Promise<VaultResponse<VaultTaskExecutorStatus>>;
+    listReports: () => Promise<VaultResponse<ReportListing>>;
+    decideReport: (input: Omit<DecideReportInput, 'actor'>) => Promise<VaultResponse<AgentReport>>;
+    previewProjectMerge: (source: string, target: string) => Promise<VaultResponse<ProjectMergePreview>>;
+    mergeProject: (input: { sourceProject: string; targetProject: string; expected: string }) => Promise<VaultResponse<MergeProjectResult>>;
+    /** What keeps a project from being removed, such as "3 memories". */
+    getProjectContents: (name: string) => Promise<VaultResponse<string[]>>;
+    removeEmptyProject: (name: string) => Promise<VaultResponse<void>>;
+    addProjectRelationship: (input: Omit<AddProjectRelationshipInput, 'createdBy'>) => Promise<VaultResponse<ProjectRelationship>>;
+    deleteMemories: (itemUids: string[]) => Promise<VaultResponse<DeleteMemoriesResult>>;
     getRecentLogs: (
       limit?: number,
       filters?: {
@@ -785,15 +549,6 @@ declare global {
     ) => Promise<VaultResponse<VaultLogEntry[]>>;
     getAllSettings: () => Promise<VaultResponse<VaultSettings>>;
     setSetting: (key: string, value: unknown) => Promise<VaultResponse<boolean>>;
-    getSecretSetting: (key: string) => Promise<VaultResponse<string>>;
-    setSecretSetting: (key: string, value: string) => Promise<VaultResponse<boolean>>;
-    getModelRoutingTable: (provider?: AiProviderId) => Promise<VaultResponse<ModelRoutingTable>>;
-    setModelRoutingTable: (overrides: Partial<ModelRoutingTable>, provider?: AiProviderId) => Promise<VaultResponse<ModelRoutingTable>>;
-    getOpenRouterModels: (apiKey: string) => Promise<VaultResponse<OpenRouterModelSummary[]>>;
-    testOpenRouterApiKey: (apiKey: string) => Promise<VaultResponse<OpenRouterKeyTestResult>>;
-    getLlmHubModels: (baseUrl: string, apiKey: string) => Promise<VaultResponse<OpenRouterModelSummary[]>>;
-    testLlmHubConnection: (baseUrl: string, apiKey: string) => Promise<VaultResponse<LlmHubConnectionTestResult>>;
-    executeVaultApiAgent: (input: VaultApiAgentExecutionInput) => Promise<VaultResponse<VaultApiAgentExecutionResult>>;
     getGraphifyRuntimeConfig: () => Promise<VaultResponse<GraphifyRuntimeConfig>>;
     saveGraphifyRuntimeConfig: (input: SaveGraphifyRuntimeConfigInput) => Promise<VaultResponse<GraphifyRuntimeConfig>>;
     detectGraphifyRuntime: () => Promise<VaultResponse<GraphifyRuntimeStatus>>;
@@ -863,13 +618,11 @@ declare global {
     connectCodex: () => Promise<VaultResponse<ConnectResult>>;
     connectVaultCollabClients: () => Promise<VaultResponse<ConnectResult>>;
     installSkillFile: (target: string) => Promise<VaultResponse<ConnectResult>>;
-    refreshEnrichment: () => Promise<VaultResponse<{ enrichmentActive: boolean }>>;
     disconnectClaudeDesktop: () => Promise<VaultResponse<ConnectResult>>;
     disconnectClaudeCode: () => Promise<VaultResponse<ConnectResult>>;
     disconnectCodex: () => Promise<VaultResponse<ConnectResult>>;
     disconnectVaultCollabClients: () => Promise<VaultResponse<ConnectResult>>;
     uninstallSkillFile: (target: string) => Promise<VaultResponse<ConnectResult>>;
-    onTaskEvent: (callback: (event: VaultTaskEvent) => void) => () => void;
   }
 
   interface Window {

@@ -1,14 +1,24 @@
 // ============================================================================
 // Vault — File Service
-// Handles writing, reading, and archiving memory files as Markdown with
-// YAML frontmatter.
+// Turns memories into Markdown with YAML frontmatter, and reads and writes
+// such files. Where a file belongs is decided in memory-path.ts.
 // ============================================================================
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
-import { dirname, join, basename } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
+import { dirname } from 'node:path';
 import matter from 'gray-matter';
-import type { MemoryItem } from '../types/index.js';
+import { z } from 'zod';
+import {
+  OutcomeSchema,
+  MemoryTypeSchema,
+  PrioritySchema,
+  SourceAppSchema,
+  StatusInputSchema,
+} from '../rules/controlled-values.js';
 import { generateVaultPath } from '../rules/naming.js';
+import type { MemoryItem } from '../types/index.js';
+
+const CONTENT_HEADING = '\n## Content\n';
 
 export function normalizeTagLikeValues(values: string[]): string[] {
   return [...new Set(
@@ -52,17 +62,8 @@ export function normalizeRelatedFiles(values: string[]): string[] {
   );
 }
 
-/**
- * Write a memory item as a Markdown file with YAML frontmatter.
- */
-export function writeMemoryFile(vaultPath: string, item: MemoryItem): void {
-  // Ensure directory exists
-  const dir = dirname(vaultPath);
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
-  }
-
-  // Build frontmatter data
+/** A memory as a Markdown file with YAML frontmatter. `supersedes`: the IDs of what it replaces. */
+export function renderMemoryFile(item: MemoryItem, supersedes: string[] = []): string {
   const frontmatterData: Record<string, unknown> = {
     item_uid: item.itemUid,
     title: item.title,
@@ -79,11 +80,20 @@ export function writeMemoryFile(vaultPath: string, item: MemoryItem): void {
     updated_at: item.updatedAt,
   };
 
+  if (item.outcome) {
+    frontmatterData.outcome = item.outcome;
+  }
+  if (item.snoozedUntil) {
+    frontmatterData.snoozed_until = item.snoozedUntil;
+  }
   if (item.routineType) {
     frontmatterData.routine_type = item.routineType;
   }
   if (item.sourceSessionId) {
     frontmatterData.source_session_id = item.sourceSessionId;
+  }
+  if (item.openLoop) {
+    frontmatterData.open_loop = true;
   }
   if (item.nextSteps.length > 0) {
     frontmatterData.next_steps = item.nextSteps;
@@ -94,13 +104,20 @@ export function writeMemoryFile(vaultPath: string, item: MemoryItem): void {
   if (item.relatedFiles.length > 0) {
     frontmatterData.related_files = item.relatedFiles;
   }
+  if (supersedes.length > 0) {
+    frontmatterData.supersedes = supersedes;
+  }
 
-  // Build the Markdown body
+  return matter.stringify(renderMemoryBody(item), frontmatterData);
+}
+
+/** What a memory's file says below its header. */
+export function renderMemoryBody(item: Pick<MemoryItem, 'title' | 'summary' | 'content' | 'nextSteps'>): string {
   let body = `# ${item.title}\n\n`;
   body += `## Summary\n${item.summary}\n`;
 
   if (item.content) {
-    body += `\n## Content\n${item.content}\n`;
+    body += `${CONTENT_HEADING}${item.content}\n`;
   }
 
   if (item.nextSteps.length > 0) {
@@ -110,91 +127,121 @@ export function writeMemoryFile(vaultPath: string, item: MemoryItem): void {
     }
   }
 
-  // Write the file
-  const fileContent = matter.stringify(body, frontmatterData);
-  writeFileSync(vaultPath, fileContent, 'utf-8');
+  return body;
 }
 
-/**
- * Read a memory file and parse its frontmatter and content.
- */
-export function readMemoryFile(
-  vaultPath: string,
-): { frontmatter: Record<string, unknown>; content: string } | null {
-  if (!existsSync(vaultPath)) return null;
+// ---------------------------------------------------------------------------
+// Reading a memory back from its file
+// ---------------------------------------------------------------------------
 
-  const raw = readFileSync(vaultPath, 'utf-8');
-  const parsed = matter(raw);
+const DateSchema = z.string().refine((value) => !Number.isNaN(Date.parse(value)));
+const TextSchema = z.string().trim().min(1);
+const ListSchema = z.array(z.string()).default([]);
 
-  return {
-    frontmatter: parsed.data as Record<string, unknown>,
-    content: parsed.content,
+const FileHeaderSchema = z.object({
+  item_uid: TextSchema,
+  title: TextSchema,
+  project: TextSchema,
+  memory_type: MemoryTypeSchema,
+  subject: TextSchema,
+  keywords: ListSchema,
+  tags: ListSchema,
+  status: StatusInputSchema,
+  priority: PrioritySchema,
+  promoted: z.boolean().default(false),
+  source_app: SourceAppSchema,
+  created_at: DateSchema,
+  updated_at: DateSchema,
+  outcome: OutcomeSchema.optional(),
+  snoozed_until: DateSchema.optional(),
+  routine_type: z.string().optional(),
+  source_session_id: z.string().optional(),
+  open_loop: z.boolean().default(false),
+  next_steps: ListSchema,
+  related_items: ListSchema,
+  related_files: ListSchema,
+  supersedes: ListSchema,
+});
+
+/** What a file holds of its memory. How often it was used is only in the database. */
+export type MemoryInFile = Omit<MemoryItem, 'id' | 'vaultPath' | 'lastAccessedAt' | 'accessCount' | 'useCount'> & {
+  supersedes: string[];
+};
+
+/** The memory that `renderMemoryFile` wrote, or null when the header doesn't hold one. */
+export function parseMemoryFile(text: string): { memory: MemoryInFile; isIntact: boolean } | null {
+  const file = splitMemoryFile(text);
+  const header = FileHeaderSchema.safeParse(file?.header).data;
+  if (!file || !header) return null;
+
+  const memory: MemoryInFile = {
+    itemUid: header.item_uid,
+    title: header.title,
+    project: header.project,
+    sourceApp: header.source_app,
+    sourceSessionId: header.source_session_id ?? null,
+    memoryType: header.memory_type,
+    subject: header.subject,
+    ...readBody(file.body, header.title, header.next_steps),
+    keywords: header.keywords,
+    tags: header.tags,
+    routineType: (header.routine_type ?? null) as MemoryItem['routineType'],
+    // Up to v0.7, promoting replaced the status.
+    status: header.status === 'promoted' ? 'active' : header.status,
+    priority: header.priority,
+    promoted: header.promoted || header.status === 'promoted',
+    nextSteps: header.next_steps,
+    openLoop: header.open_loop,
+    relatedItemIds: header.related_items,
+    relatedFiles: header.related_files,
+    supersedes: header.supersedes,
+    createdAt: header.created_at,
+    updatedAt: header.updated_at,
+    snoozedUntil: header.snoozed_until ?? null,
+    outcome: header.outcome ?? null,
   };
+  return { memory, isIntact: comparableBody(renderMemoryBody(memory)) === comparableBody(file.body) };
 }
 
-/**
- * Archive a memory file by moving it to the project's archive/ directory.
- */
-export function archiveFile(vaultRoot: string, vaultPath: string): string | null {
-  if (!existsSync(vaultPath)) return null;
-
-  const filename = basename(vaultPath);
-
-  // Derive project from the path: .../projects/{project}/{type}/{file}
-  const normalizedPath = vaultPath.replace(/\\/g, '/');
-  const projectsMatch = normalizedPath.match(/\/projects\/([^/]+)\//);
-
-  let archivePath: string;
-  if (projectsMatch) {
-    archivePath = join(vaultRoot, 'projects', projectsMatch[1], 'archive', filename);
-  } else {
-    // Shared memory
-    archivePath = join(vaultRoot, 'shared', 'archive', filename);
-  }
-
-  const archiveDir = dirname(archivePath);
-  if (!existsSync(archiveDir)) {
-    mkdirSync(archiveDir, { recursive: true });
-  }
-
-  renameSync(vaultPath, archivePath);
-  return archivePath;
+/** Summary and full text. Title and next steps are in the header, too. */
+function readBody(body: string, title: string, nextSteps: string[]): Pick<MemoryItem, 'summary' | 'content'> {
+  const frame = comparableBody(renderMemoryBody({ title, summary: '\0', content: null, nextSteps }));
+  const [before, after] = frame.split('\0') as [string, string];
+  const text = comparableBody(body);
+  const middle = text.slice(before.length, text.length - after.length);
+  const contentAt = middle.indexOf(CONTENT_HEADING);
+  return contentAt < 0
+    ? { summary: middle.trim(), content: null }
+    : { summary: middle.slice(0, contentAt).trim(), content: middle.slice(contentAt + CONTENT_HEADING.length).trim() };
 }
 
-function extractShortUidFromPath(vaultPath: string): string {
-  const filename = basename(vaultPath, '.md');
-  const segments = filename.split('-').filter(Boolean);
-  return segments[segments.length - 1] || 'memory';
+/** Header and body of any Markdown file, or null when the header can't be read. */
+export function splitMemoryFile(text: string): { header: Record<string, unknown>; body: string } | null {
+  try {
+    // With options, because without them gray-matter hands out a cached object.
+    const { data, content } = matter(text, {});
+    return { header: data, body: content };
+  } catch {
+    return null;
+  }
 }
 
-export function rehomeMemoryFile(
-  vaultRoot: string,
-  item: Pick<MemoryItem, 'vaultPath' | 'project' | 'memoryType' | 'title' | 'createdAt'>,
-): string | null {
-  if (!item.vaultPath || !existsSync(item.vaultPath)) {
-    return item.vaultPath;
+/** Line ends and the space around a text say nothing about who wrote it. */
+export function comparableBody(body: string): string {
+  return body.replace(/\r\n/g, '\n').trim();
+}
+
+/** Never half a file: write a new one next to it, then swap. Creates the folder if needed. */
+export function replaceFile(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const temporary = `${path}.tmp`;
+  try {
+    writeFileSync(temporary, text, 'utf-8');
+    renameSync(temporary, path);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
   }
-
-  const nextPath = generateVaultPath(
-    vaultRoot,
-    item.project,
-    item.memoryType,
-    item.title,
-    extractShortUidFromPath(item.vaultPath),
-    item.createdAt,
-  );
-
-  if (nextPath.replace(/\\/g, '/') === item.vaultPath.replace(/\\/g, '/')) {
-    return item.vaultPath;
-  }
-
-  const nextDir = dirname(nextPath);
-  if (!existsSync(nextDir)) {
-    mkdirSync(nextDir, { recursive: true });
-  }
-
-  renameSync(item.vaultPath, nextPath);
-  return nextPath;
 }
 
 /**

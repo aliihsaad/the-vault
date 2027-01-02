@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Archive, Clock3, Database, FileText, Filter, Link2, Pencil, RefreshCw, Save, Search, Sparkles, Tags, X } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
+import { matchesStatusFilter } from '../cockpit-metrics.js';
+import { buildDraft, changedFields, parseFlexibleList, parseLineList, parseTagLikeList, type MemoryDraft } from '../memory-form.js';
 import { DayGroupedList } from './DayGroupedList.js';
+import { MemoryHistory } from './MemoryHistory.js';
+import { MemoryReplacement } from './MemoryReplacement.js';
+
+/** From here on a draft is probably an update of a memory. Half reworded ones are around 0.6. */
+const VERY_SIMILAR = 0.9;
 
 const ROUTINE_TYPE_OPTIONS = [
   '',
@@ -24,21 +31,6 @@ const MEMORY_TYPE_OPTIONS: VaultMemoryType[] = [
   'handoff',
   'reference',
 ];
-
-type MemoryDraft = {
-  title: string;
-  subject: string;
-  summary: string;
-  content: string;
-  status: VaultStatusValue;
-  priority: VaultPriorityValue;
-  routineType: string;
-  tagsText: string;
-  keywordsText: string;
-  nextStepsText: string;
-  relatedItemIdsText: string;
-  relatedFilesText: string;
-};
 
 type SaveComposerDraft = VaultMemoryComposerDraft;
 
@@ -69,7 +61,7 @@ export function MemoryView({
   const [draft, setDraft] = useState<MemoryDraft | null>(null);
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [busyAction, setBusyAction] = useState<'save' | 'promote' | 'demote' | 'archive' | null>(null);
+  const [busyAction, setBusyAction] = useState<'save' | 'promote' | 'demote' | 'archive' | 'restore' | null>(null);
   const [composerDraft, setComposerDraft] = useState<SaveComposerDraft>(buildInitialComposerDraft());
   const [creatingMemory, setCreatingMemory] = useState(false);
   const [composerPathPreview, setComposerPathPreview] = useState('');
@@ -82,7 +74,7 @@ export function MemoryView({
   const [message, setMessage] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [projectFilter, setProjectFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | VaultStatusValue>('all');
+  const [statusFilter, setStatusFilter] = useState<VaultStatusFilter>('all');
   const [activeMode, setActiveMode] = useState<MemoryViewMode>('browse');
   const [isEditing, setIsEditing] = useState(false);
 
@@ -322,11 +314,12 @@ export function MemoryView({
     }
   }
 
-  async function fetchMemoryDetail(uid: string) {
+  /** Only a memory the user picked counts as used, not one that is preselected or reloaded. */
+  async function fetchMemoryDetail(uid: string, { countUse = false } = {}) {
     setDetailLoading(true);
 
     try {
-      const response = await window.vaultAPI.getMemoryDetail(uid);
+      const response = await window.vaultAPI.getMemoryDetail(uid, { countUse });
       if (!response.success) {
         throw new Error(response.error || 'Failed to load memory detail');
       }
@@ -372,11 +365,19 @@ export function MemoryView({
     setSelectedUid(uid);
     setMessage(null);
     setError(null);
-    await fetchMemoryDetail(uid);
+    await fetchMemoryDetail(uid, { countUse: true });
   }
 
   async function handleSaveChanges() {
     if (!selectedDetail || !draft) {
+      return;
+    }
+
+    const changes = changedFields(selectedDetail, draft);
+    if (Object.keys(changes).length === 0) {
+      setError(null);
+      setMessage('Nothing was changed.');
+      setIsEditing(false);
       return;
     }
 
@@ -385,20 +386,7 @@ export function MemoryView({
     setMessage(null);
 
     try {
-      const response = await window.vaultAPI.updateMemory(selectedDetail.itemUid, {
-        title: draft.title.trim(),
-        subject: draft.subject.trim(),
-        summary: draft.summary.trim(),
-        content: draft.content.trim() || null,
-        status: draft.status,
-        priority: draft.priority,
-        routineType: draft.routineType.trim() || null,
-        tags: parseTagLikeList(draft.tagsText),
-        keywords: parseTagLikeList(draft.keywordsText),
-        nextSteps: parseLineList(draft.nextStepsText),
-        relatedItemIds: parseFlexibleList(draft.relatedItemIdsText),
-        relatedFiles: parseFlexibleList(draft.relatedFilesText),
-      });
+      const response = await window.vaultAPI.updateMemory(selectedDetail.itemUid, changes);
 
       if (!response.success || !response.data) {
         throw new Error(response.error || 'Failed to update memory');
@@ -439,7 +427,7 @@ export function MemoryView({
   }
 
   async function handleDemote() {
-    if (!selectedDetail || !draft) {
+    if (!selectedDetail) {
       return;
     }
 
@@ -448,10 +436,7 @@ export function MemoryView({
     setMessage(null);
 
     try {
-      const response = await window.vaultAPI.updateMemory(selectedDetail.itemUid, {
-        promoted: false,
-        status: draft.status === 'promoted' ? 'active' : draft.status,
-      });
+      const response = await window.vaultAPI.updateMemory(selectedDetail.itemUid, { promoted: false });
 
       if (!response.success || !response.data) {
         throw new Error(response.error || 'Failed to demote memory');
@@ -490,6 +475,32 @@ export function MemoryView({
     }
   }
 
+  async function handlePutBack(versionId: number) {
+    if (!selectedDetail) {
+      return;
+    }
+
+    setBusyAction('restore');
+    setError(null);
+    setMessage(null);
+
+    try {
+      const response = await window.vaultAPI.restoreMemoryVersion(selectedDetail.itemUid, versionId);
+      if (!response.success || !response.data) {
+        throw new Error(response.error || 'Failed to put this version back');
+      }
+
+      setMessage(response.data.restored.length > 0
+        ? `Put an older version of ${response.data.title} back. The text it replaced is in the history.`
+        : 'The memory says this already.');
+      await refreshSelectedMemory(response.data.itemUid);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to put this version back');
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   async function handleCreateMemory() {
     setCreatingMemory(true);
     setError(null);
@@ -509,6 +520,7 @@ export function MemoryView({
         tags: parseTagLikeList(composerDraft.tagsText),
         keywords: parseTagLikeList(composerDraft.keywordsText),
         nextSteps: parseLineList(composerDraft.nextStepsText),
+        openLoop: composerDraft.openLoop,
         relatedItemIds: parseFlexibleList(composerDraft.relatedItemIdsText),
         relatedFiles: parseFlexibleList(composerDraft.relatedFilesText),
         sourceApp: 'manual',
@@ -576,7 +588,7 @@ export function MemoryView({
 
     const matchesSearch = !search.trim() || haystack.includes(search.trim().toLowerCase());
     const matchesProject = projectFilter === 'all' || memory.project === projectFilter;
-    const matchesStatus = statusFilter === 'all' || memory.status === statusFilter;
+    const matchesStatus = matchesStatusFilter(memory, statusFilter);
 
     return matchesSearch && matchesProject && matchesStatus;
   });
@@ -680,7 +692,6 @@ export function MemoryView({
                   <option value="resolved">resolved</option>
                   <option value="draft">draft</option>
                   <option value="archived">archived</option>
-                  <option value="promoted">promoted</option>
                 </select>
               </label>
 
@@ -790,6 +801,7 @@ export function MemoryView({
               />
               <span className="field-help">One follow-up action per line.</span>
             </label>
+            <OpenLoopChoice checked={composerDraft.openLoop} onChange={(openLoop) => setComposerDraft((current) => ({ ...current, openLoop }))} />
 
             <label className="field-row">
               <span className="field-label">Related memory UIDs</span>
@@ -858,7 +870,7 @@ export function MemoryView({
                 <span>Duplicate and similarity check</span>
               </div>
 
-              {strongestComposerMatch && strongestComposerMatch.similarity >= 0.92 ? (
+              {strongestComposerMatch && strongestComposerMatch.similarity >= VERY_SIMILAR ? (
                 <div className="note-card">
                   <p>This draft looks like an update to an existing memory, not a brand new one.</p>
                   <div className="inline-actions">
@@ -991,7 +1003,7 @@ export function MemoryView({
 
             <label className="mb-pill-select">
               <Database size={14} />
-              <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as 'all' | VaultStatusValue)}>
+              <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as VaultStatusFilter)}>
                 <option value="all">All states</option>
                 <option value="active">active</option>
                 <option value="resolved">resolved</option>
@@ -1162,7 +1174,6 @@ export function MemoryView({
                               <option value="resolved">resolved</option>
                               <option value="draft">draft</option>
                               <option value="archived">archived</option>
-                              <option value="promoted">promoted</option>
                             </select>
                           </label>
                           <label className="field-row">
@@ -1223,6 +1234,7 @@ export function MemoryView({
                           />
                           <span className="field-help">One next step per line.</span>
                         </label>
+                        <OpenLoopChoice checked={draft.openLoop} onChange={(openLoop) => setDraft((current) => current ? { ...current, openLoop } : current)} />
                       </div>
                     </div>
 
@@ -1329,8 +1341,8 @@ export function MemoryView({
                           <span className="mb-meta-value">{formatDistanceToNow(new Date(selectedDetail.createdAt))} ago</span>
                         </div>
                         <div className="mb-meta-cell">
-                          <span className="mb-meta-label">Recalled</span>
-                          <span className="mb-meta-value">{selectedDetail.accessCount}×</span>
+                          <span className="mb-meta-label">Used</span>
+                          <span className="mb-meta-value">{selectedDetail.useCount}×</span>
                         </div>
                         <div className="mb-meta-cell" style={{ gridColumn: '1 / -1' }}>
                           <span className="mb-meta-label">Memory UID</span>
@@ -1355,7 +1367,7 @@ export function MemoryView({
 
                     {selectedDetail.nextSteps && selectedDetail.nextSteps.length > 0 ? (
                       <div className="mb-detail-section">
-                        <span className="mb-detail-section-title"><Clock3 size={12} />Next steps</span>
+                        <span className="mb-detail-section-title"><Clock3 size={12} />{selectedDetail.openLoop && ['active', 'stale'].includes(selectedDetail.status) ? 'Next steps (open loop)' : 'Next steps'}</span>
                         <ul className="mb-next-steps">
                           {selectedDetail.nextSteps.map((step, index) => (
                             <li key={`step-${index}`} className="mb-next-step">{step}</li>
@@ -1428,14 +1440,22 @@ export function MemoryView({
                       </div>
                     ) : null}
 
-                    {(selectedDetail.fileContent || selectedDetail.content) ? (
+                    {selectedDetail.content ? (
                       <div className="mb-detail-section">
                         <span className="mb-detail-section-title"><FileText size={12} />Content</span>
                         <div className="mb-content-box">
-                          {selectedDetail.fileContent || selectedDetail.content}
+                          {selectedDetail.content}
                         </div>
                       </div>
                     ) : null}
+
+                    <MemoryReplacement memory={selectedDetail} onOpen={(uid) => void handleSelectMemory(uid)} />
+
+                    <MemoryHistory
+                      memory={selectedDetail}
+                      disabled={busyAction !== null}
+                      onPutBack={(versionId) => void handlePutBack(versionId)}
+                    />
 
                     {selectedDetail.vaultPath ? (
                       <div className="mb-detail-section">
@@ -1454,42 +1474,13 @@ export function MemoryView({
   );
 }
 
-function buildDraft(detail: VaultMemoryDetail): MemoryDraft {
-  return {
-    title: detail.title,
-    subject: detail.subject,
-    summary: detail.summary,
-    content: detail.content || '',
-    status: detail.status,
-    priority: detail.priority,
-    routineType: detail.routineType || '',
-    tagsText: detail.tags.join(', '),
-    keywordsText: detail.keywords.join(', '),
-    nextStepsText: detail.nextSteps.join('\n'),
-    relatedItemIdsText: detail.relatedItemIds.join('\n'),
-    relatedFilesText: detail.relatedFiles.join('\n'),
-  };
-}
-
-function parseTagLikeList(value: string): string[] {
-  return value
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-}
-
-function parseLineList(value: string): string[] {
-  return value
-    .split(/\r?\n/)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-}
-
-function parseFlexibleList(value: string): string[] {
-  return value
-    .split(/[\r\n,]+/)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+function OpenLoopChoice({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="field-check">
+      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />
+      <span>Open loop: this has to be finished later. It needs a next step, and stays on the list until it is closed.</span>
+    </label>
+  );
 }
 
 function buildInitialComposerDraft(project = ''): SaveComposerDraft {
@@ -1506,6 +1497,7 @@ function buildInitialComposerDraft(project = ''): SaveComposerDraft {
     tagsText: '',
     keywordsText: '',
     nextStepsText: '',
+    openLoop: false,
     relatedItemIdsText: '',
     relatedFilesText: '',
   };
@@ -1621,13 +1613,13 @@ function getComposerQualityHints(
   }
 
   const strongestMatch = similarMemories[0];
-  if (strongestMatch && strongestMatch.similarity >= 0.92) {
+  if (strongestMatch && strongestMatch.similarity >= VERY_SIMILAR) {
     hints.push({
       level: 'warn',
       message: 'A very similar memory already exists.',
       detail: `Open ${strongestMatch.title} first. If this save is still valid, make the title or summary state what changed so recall can distinguish the two items.`,
     });
-  } else if (strongestMatch && strongestMatch.similarity >= 0.75) {
+  } else if (strongestMatch) {
     hints.push({
       level: 'warn',
       message: 'This draft overlaps with an existing memory.',
@@ -1636,7 +1628,7 @@ function getComposerQualityHints(
   } else {
     hints.push({
       level: 'pass',
-      message: 'No high-overlap memory was detected in the current project sample.',
+      message: 'No memory of this project says nearly the same.',
     });
   }
 

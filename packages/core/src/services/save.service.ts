@@ -3,7 +3,7 @@
 // Implements the full save protocol (Section 12 of the master plan).
 // ============================================================================
 
-import { eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { memoryItems, tags as tagsTable } from '../database/schema.js';
 import { generateItemUid, generateShortUid } from '../utils/uid.js';
 import { now } from '../utils/datetime.js';
@@ -13,7 +13,6 @@ import {
   normalizeOrderedValues,
   normalizeRelatedFiles,
   normalizeTagLikeValues,
-  writeMemoryFile,
 } from './file.service.js';
 import {
   ensureProject,
@@ -21,10 +20,16 @@ import {
   inferProjectNameFromRelatedFiles,
   relatedFilesContainProjectSlug,
 } from './project.service.js';
+import { refuseNextStepsInBrain } from './brain-guard.js';
 import { logActivity } from './log.service.js';
-import { isEnrichmentAvailable, enrichAfterSave } from './enrichment.service.js';
-import { schedulePostSaveDuties } from './agent-duties.service.js';
-import { updateMemory } from './retrieve.service.js';
+import { suggestClosed } from './loop-hints.service.js';
+import { refuseClosedLoop, refuseEmptyLoop } from './loop-mark.js';
+import { openLoopUids } from './open-loop-reader.service.js';
+import { executeProjectReview } from './agent-duties.service.js';
+import { mapMemoryRow } from './memory-record.js';
+import { listSupersedes } from './memory-references.js';
+import { setSupersedes, suggestReplaced } from './memory-replacement.service.js';
+import { fileFollows, insertMemory, readMemoryRow, writeMemories } from './memory-write.service.js';
 import type { MemoryItem, SaveMemoryInput, SaveMemoryResult } from '../types/index.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type * as schema from '../database/schema.js';
@@ -32,19 +37,10 @@ import type * as schema from '../database/schema.js';
 type DB = BetterSQLite3Database<typeof schema>;
 
 /**
- * Save a memory item to the registry and filesystem.
+ * Save a memory item to the registry, and then write its Markdown file.
  *
- * Steps:
- * 1. Validate input
- * 2. Generate UID
- * 3. Normalize tags
- * 4. Generate vault path
- * 5. Write Markdown file
- * 6. Insert DB record
- * 7. Ensure project exists
- * 8. Register new tags
- * 9. Log the save
- * 10. Return result
+ * Validates and normalizes the input, makes sure the project exists, and stores
+ * record, tags and log entry in one step. No other memory is changed.
  */
 export function saveMemory(
   db: DB,
@@ -54,14 +50,11 @@ export function saveMemory(
 ): SaveMemoryResult {
   const startTime = Date.now();
 
-  // 1. Validate input
   const validated = SaveMemoryInputSchema.parse(input);
 
-  // 2. Generate UID
   const itemUid = generateItemUid();
   const shortUid = generateShortUid();
 
-  // 3. Normalize tags (lowercase, trim)
   const normalizedRelatedFiles = normalizeRelatedFiles(validated.relatedFiles || []);
 
   // Resolve project to its canonical name first so casing/slug variants
@@ -88,12 +81,8 @@ export function saveMemory(
   const normalizedKeywords = normalizeTagLikeValues(validated.keywords || []);
   const normalizedNextSteps = normalizeOrderedValues(validated.nextSteps || []);
   const normalizedRelatedItemIds = normalizeOrderedValues(validated.relatedItemIds || []);
-  const owningProject = getProject(db, normalizedProject);
-  if (owningProject?.projectType === 'brain_context' && normalizedNextSteps.length > 0) {
-    throw new Error('Brain contexts cannot store non-empty next_steps; keep recommendations in the memory body or route executable work to a Work Project');
-  }
+  refuseNextStepsInBrain(getProject(db, normalizedProject), normalizedNextSteps);
 
-  // 4. Generate vault path
   const timestamp = now();
   const vaultPath = buildVaultPath(
     vaultRoot,
@@ -104,9 +93,8 @@ export function saveMemory(
     timestamp,
   );
 
-  // Build the memory item
   const item: MemoryItem = {
-    id: 0, // Will be set by DB
+    id: 0, // The database gives the real one
     itemUid,
     title: normalizedTitle,
     project: normalizedProject,
@@ -119,10 +107,11 @@ export function saveMemory(
     keywords: normalizedKeywords,
     tags: normalizedTags,
     routineType: validated.routineType || null,
-    status: validated.status || 'active',
+    status: validated.status === 'promoted' ? 'active' : validated.status,
     priority: validated.priority || 'normal',
-    promoted: false,
+    promoted: validated.status === 'promoted',
     nextSteps: normalizedNextSteps,
+    openLoop: validated.openLoop,
     relatedItemIds: normalizedRelatedItemIds,
     relatedFiles: normalizedRelatedFiles,
     vaultPath,
@@ -130,109 +119,129 @@ export function saveMemory(
     updatedAt: timestamp,
     lastAccessedAt: null,
     accessCount: 0,
+    useCount: 0,
     snoozedUntil: null,
     outcome: null,
   };
+  if (item.openLoop) refuseClosedLoop(item);
+  refuseEmptyLoop(item);
 
-  // 5. Write Markdown file
-  writeMemoryFile(vaultPath, item);
-
-  // 6. Insert DB record
-  db.insert(memoryItems)
-    .values({
-      itemUid,
-      title: item.title,
-      project: item.project,
-      sourceApp: item.sourceApp,
-      sourceSessionId: item.sourceSessionId,
-      memoryType: item.memoryType,
-      subject: item.subject,
-      summary: item.summary,
-      content: item.content,
-      keywordsJson: JSON.stringify(item.keywords),
-      tagsJson: JSON.stringify(item.tags),
-      routineType: item.routineType,
-      status: item.status,
-      priority: item.priority,
-      promoted: item.promoted,
-      nextStepsJson: JSON.stringify(item.nextSteps),
-      relatedItemIdsJson: JSON.stringify(item.relatedItemIds),
-      relatedFilesJson: JSON.stringify(item.relatedFiles),
-      vaultPath: item.vaultPath,
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-      lastAccessedAt: item.lastAccessedAt,
-      accessCount: item.accessCount,
-    })
-    .run();
-
-  // Get the inserted ID
-  const inserted = db
-    .select()
-    .from(memoryItems)
-    .where(eq(memoryItems.itemUid, itemUid))
-    .get();
-  if (inserted) {
-    item.id = inserted.id;
-  }
-
-  // 7. Project already ensured above (step 3) so its directory tree exists
-  // and the canonical name is in use throughout this save.
-
-  // 8. Register new tags
-  for (const tag of normalizedTags) {
-    const existing = db
-      .select()
-      .from(tagsTable)
-      .where(eq(tagsTable.normalizedName, tag))
-      .get();
-    if (!existing) {
-      db.insert(tagsTable)
-        .values({
-          name: tag,
-          normalizedName: tag,
-          category: null,
-          createdAt: timestamp,
-        })
-        .onConflictDoNothing()
-        .run();
+  const { result: same, filePending } = writeMemories(db, () => {
+    const same = findSameMemory(db, item);
+    if (same) {
+      // Writes the file if that failed the first time.
+      fileFollows(same.itemUid);
+      return same;
     }
-  }
 
-  // 9. Log the save
-  const latencyMs = Date.now() - startTime;
-  logActivity(db, logsPath, {
-    sourceClient: item.sourceApp,
-    project: item.project,
-    actionType: 'save',
-    targetItemId: itemUid,
-    status: 'success',
-    latencyMs,
-    message: `Saved: ${item.title}`,
-  });
-
-  // 10. Schedule AI enrichment (fire-and-forget)
-  if (isEnrichmentAvailable()) {
-    enrichAfterSave(item, (uid, updates) =>
-      updateMemory(db, vaultRoot, logsPath, uid, updates),
-    ).catch(() => {
-      // Silent — enrichment failure must never surface
+    insertMemory(db, item);
+    if (validated.supersedes.length > 0) setSupersedes(db, itemUid, validated.supersedes);
+    registerTags(db, item.tags, timestamp);
+    logActivity(db, logsPath, {
+      sourceClient: item.sourceApp,
+      project: item.project,
+      actionType: 'save',
+      targetItemId: itemUid,
+      status: 'success',
+      latencyMs: Date.now() - startTime,
+      message: `Saved: ${item.title}`,
     });
-  }
-
-  void schedulePostSaveDuties(db, logsPath, item, { vaultRoot }).catch(() => {
-    // Silent — duty scheduling must never block saves
+    return null;
   });
+  // Read again, because the file may have got another name.
+  const row = readMemoryRow(db, (same ?? item).itemUid);
+  const saved = row ? mapMemoryRow(row) : same ?? item;
+  const outcome = {
+    success: true,
+    item: saved,
+    vaultPath: saved.vaultPath ?? '',
+    filePending,
+    mayReplace: suggestReplaced(db, saved),
+    mayClose: suggestClosed(db, saved, openLoopUids(db, saved.project)),
+  };
+  if (same) {
+    return {
+      ...outcome,
+      projectSuggestion: null,
+      alreadySaved: true,
+      notApplied: [
+        ...listMissing(item, saved, input),
+        ...(includesAll(listSupersedes(db, saved.itemUid), validated.supersedes) ? [] : ['supersedes' as const]),
+      ],
+      message: `This is already saved as "${saved.title}" (${saved.itemUid}), so nothing was saved again.`,
+    };
+  }
+  reviewProjectLater(db, logsPath, saved.project);
 
-  // 11. Return result
   const suggestionNote = projectSuggestion
     ? ` Its related files point to project "${projectSuggestion}"; it was saved under "${normalizedProject}" as requested. Re-save there if that was intended.`
     : '';
   return {
-    success: true,
-    item,
-    vaultPath,
+    ...outcome,
     projectSuggestion,
+    alreadySaved: false,
+    notApplied: [],
     message: `Memory saved: "${item.title}" (${itemUid}).${suggestionNote}`,
   };
+}
+
+/**
+ * An agent that isn't sure its save arrived sends it again. That is the same
+ * memory, unless the first one was changed, closed or archived since.
+ */
+function findSameMemory(db: DB, item: MemoryItem): MemoryItem | null {
+  const row = db
+    .select()
+    .from(memoryItems)
+    .where(and(
+      eq(memoryItems.subject, item.subject),
+      eq(memoryItems.project, item.project),
+      eq(memoryItems.memoryType, item.memoryType),
+      eq(memoryItems.status, item.status),
+      eq(memoryItems.title, item.title),
+      eq(memoryItems.summary, item.summary),
+      item.content === null ? isNull(memoryItems.content) : eq(memoryItems.content, item.content),
+      eq(memoryItems.nextStepsJson, JSON.stringify(item.nextSteps)),
+    ))
+    .orderBy(desc(memoryItems.id))
+    .limit(1)
+    .get();
+  return row ? mapMemoryRow(row) : null;
+}
+
+/** What the input asks for and the memory doesn't have. More than asked for, such as tags added later, is fine. */
+function listMissing(wanted: MemoryItem, existing: MemoryItem, input: SaveMemoryInput): SaveMemoryResult['notApplied'] {
+  const lists = (['tags', 'keywords', 'relatedFiles', 'relatedItemIds'] as const)
+    .filter((field) => !includesAll(existing[field], wanted[field]));
+  const values = (['priority', 'routineType'] as const)
+    .filter((field) => input[field] !== undefined && wanted[field] !== existing[field]);
+  return [
+    ...lists,
+    ...values,
+    ...(wanted.promoted && !existing.promoted ? ['status' as const] : []),
+    ...(wanted.openLoop && !existing.openLoop ? ['openLoop' as const] : []),
+  ];
+}
+
+function includesAll(values: string[], wanted: string[]): boolean {
+  return wanted.every((value) => values.includes(value));
+}
+
+function registerTags(db: DB, names: string[], createdAt: string): void {
+  if (names.length === 0) return;
+  db.insert(tagsTable)
+    .values(names.map((name) => ({ name, normalizedName: name, category: null, createdAt })))
+    .onConflictDoNothing()
+    .run();
+}
+
+/** Only looks for projects to merge, and that is off by default. The memory is saved by now, so it may not fail loudly. */
+function reviewProjectLater(db: DB, logsPath: string, project: string): void {
+  setImmediate(() => {
+    try {
+      executeProjectReview(db, logsPath, project);
+    } catch {
+      // The vault may be closed by now. The next save tries again.
+    }
+  });
 }

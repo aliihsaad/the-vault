@@ -6,12 +6,11 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getDatabase, initializeSchema, resetConnection, type VaultDB } from '../database/connection.js';
 import { memoryItems, projects } from '../database/schema.js';
 import { recallContext, findMemory, getLatest } from './retrieve.service.js';
-import { setEnrichmentClient } from './enrichment.service.js';
-import type { EnrichmentClient } from './openrouter-client.js';
 import { now } from '../utils/datetime.js';
 
 let db: VaultDB;
@@ -101,17 +100,14 @@ describe('recallContext candidate scoping', () => {
     expect(pack.topMatches).toHaveLength(0);
   });
 
-  it('still surfaces archived items within the project when they are promoted', async () => {
+  it('leaves out archived items, promoted or not', async () => {
     seedItem({ project: 'Vault Collab', title: 'Archived promoted', status: 'archived', promoted: true });
     seedItem({ project: 'Vault Collab', title: 'Archived plain', status: 'archived' });
     seedItem({ project: 'Vault Collab', title: 'Active plain' });
 
     const pack = await recallContext(db, logsPath, { project: 'Vault Collab' });
 
-    const titles = pack.topMatches.map((m) => m.item.title);
-    expect(pack.totalCandidates).toBe(2);
-    expect(titles).toContain('Archived promoted');
-    expect(titles).not.toContain('Archived plain');
+    expect(pack.topMatches.map((m) => m.item.title)).toEqual(['Active plain']);
   });
 
   it('still includes an explicitly requested memory UID from outside the project', async () => {
@@ -238,67 +234,14 @@ describe('recallContext cross-project matches', () => {
   });
 });
 
-describe('recallContext context summary grounding', () => {
-  function mockClient(summaryReply: { text: string; finishReason?: string }, prompts: string[] = []): EnrichmentClient {
-    return {
-      isAvailable: () => true,
-      complete: async (params) => {
-        if (params.systemPrompt.includes('Rate the relevance')) {
-          return { text: '[]', model: 'mock', usage: { promptTokens: 0, completionTokens: 0 } };
-        }
-        prompts.push(`${params.systemPrompt}\n${params.userPrompt}`);
-        return { ...summaryReply, model: 'mock', usage: { promptTokens: 0, completionTokens: 0 } };
-      },
-    } as EnrichmentClient;
-  }
+describe('findMemory by tag', () => {
+  const setTags = (itemUid: string, tagsJson: string) =>
+    db.update(memoryItems).set({ tagsJson }).where(eq(memoryItems.itemUid, itemUid)).run();
 
-  afterEach(() => {
-    setEnrichmentClient(null);
-  });
-
-  it('skips the summary when no memory is a strong match', async () => {
-    const prompts: string[] = [];
-    setEnrichmentClient(mockClient({ text: 'Use gh auth login to switch accounts.' }, prompts));
-    seedItem({ title: 'Unrelated deploy note', summary: 'Deploys run from CI.' });
-
-    const pack = await recallContext(db, logsPath, { project: 'Vault Collab', queryText: 'gh auth switch' });
-
-    expect(pack.contextSummary).toBeUndefined();
-    expect(prompts).toHaveLength(0);
-  });
-
-  it('grounds the summary in strong matches only and tells the model not to add knowledge', async () => {
-    const prompts: string[] = [];
-    setEnrichmentClient(mockClient({ text: 'Run gh auth switch before pushing to the work org.' }, prompts));
-    seedItem({
-      title: 'GitHub two-account rule',
-      subject: 'gh auth switch',
-      summary: 'Run gh auth switch before pushing to the work org.',
-      keywords: ['gh auth switch'],
-    });
-
-    const pack = await recallContext(db, logsPath, { project: 'Vault Collab', subject: 'gh auth switch' });
-
-    expect(pack.contextSummary).toBe('Run gh auth switch before pushing to the work org.');
-    expect(prompts[0]).toContain('ONLY');
-    expect(prompts[0]).toContain('GitHub two-account rule');
-  });
-
-  it('drops a summary the model marks as unsupported or that was cut off', async () => {
-    seedItem({
-      title: 'GitHub two-account rule',
-      subject: 'gh auth switch',
-      summary: 'Run gh auth switch before pushing to the work org.',
-      keywords: ['gh auth switch'],
-    });
-
-    setEnrichmentClient(mockClient({ text: 'NONE' }));
-    const none = await recallContext(db, logsPath, { project: 'Vault Collab', subject: 'gh auth switch' });
-    expect(none.contextSummary).toBeUndefined();
-
-    setEnrichmentClient(mockClient({ text: 'Run gh auth switch before', finishReason: 'length' }));
-    const cut = await recallContext(db, logsPath, { project: 'Vault Collab', subject: 'gh auth switch' });
-    expect(cut.contextSummary).toBeUndefined();
+  it.each(['', 'not a list', '["auth"'])('skips a memory whose tags can\'t be read: %j', (broken) => {
+    setTags(seedItem(), broken);
+    const tagged = seedItem({ tags: ['auth'] });
+    expect(findMemory(db, { tags: ['auth'] }).map(({ itemUid }) => itemUid)).toEqual([tagged]);
   });
 });
 

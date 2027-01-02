@@ -89,6 +89,7 @@ describe('Graphify corpus export pipeline', () => {
       status: 'active',
       sourceApp: 'codex',
       nextSteps: ['Wire the export into a later build phase.'],
+      openLoop: true,
       relatedItemIds: [related.item.itemUid],
       relatedFiles: [
         'packages/core/src/vault.ts',

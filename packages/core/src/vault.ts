@@ -3,7 +3,7 @@
 // The primary entry point that ties all services together.
 // ============================================================================
 
-import { getDatabase, initializeSchema, closeDatabase, resetConnection, type VaultDB } from './database/connection.js';
+import { getDatabase, getRawDatabase, initializeSchema, closeDatabase, resetConnection, type VaultDB } from './database/connection.js';
 import {
   getOpenLoopInstallationDefaults,
   seedOpenLoopPolicies,
@@ -19,25 +19,10 @@ import {
   classifyProject,
   convertProjectType,
 } from './services/project-classification.service.js';
-import {
-  addLoopEvidence,
-  countDedicatedOpenLoops,
-  createOpenLoop,
-  expireDueSnoozes,
-  getOpenLoop as getDedicatedOpenLoop,
-  listDedicatedOpenLoops,
-  recoverOpenLoop,
-  resolveOpenLoop,
-  resumeDependencySnooze,
-  transitionOpenLoop,
-} from './services/open-loop.service.js';
-import { decideLoopSnooze, requestLoopSnooze } from './services/loop-snooze.service.js';
-import { evaluateProjectGate } from './services/project-gate.service.js';
-import { transitionProjectLifecycle } from './services/project-lifecycle.service.js';
-import {
-  getOpenLoopShadowTelemetry,
-  inventoryLegacyLoopCandidates,
-} from './services/open-loop-migration.service.js';
+import { countOpenLoops, listOpenLoops, rankOpenLoops } from './services/open-loop-reader.service.js';
+import { findCopies } from './services/memory-replacement.service.js';
+import { closestProjectNames, findProjectRow, requireProjectRow } from './services/project-lookup.service.js';
+import { agentActor, userActor } from './services/actor.service.js';
 import {
   initializeVaultRoot,
   getDatabasePath,
@@ -49,70 +34,54 @@ import {
   getSetting,
   setSetting,
   getAllSettings,
-  isProjectHeldBack,
-  getPrimaryProviderId,
-  getFallbackProviderId,
-  getRoutingTableKey,
 } from './config/settings.js';
 import { saveMemory } from './services/save.service.js';
+import { findMemory, recallContext, getLatest, getMemoryDetail } from './services/retrieve.service.js';
+import { checkRecall } from './services/recall-check.service.js';
 import {
-  findMemory,
-  recallContext,
-  getLatest,
-  getMemoryDetail,
   updateMemory,
-  promoteMemory,
   archiveMemory,
   markMemoryStale,
   markMemoryPendingDelete,
-  confirmMemoryDelete,
-  getOpenLoops,
-  listOpenLoops,
-  countOpenLoops,
-  resolveLoop,
-  resolveLoopBatch,
-} from './services/retrieve.service.js';
-import { getRecentLogs, logActivity } from './services/log.service.js';
+  restoreMemoryVersion,
+} from './services/memory-update.service.js';
+import { getMemoryHistory, getMemoryVersion } from './services/memory-history.service.js';
+import { resolveLoop, resolveLoopBatch } from './services/loop-resolution.service.js';
+import { markOldLoops, moveDedicatedLoops } from './services/loop-upgrade.service.js';
+import { getRecentLogs, isBehindLogFile, logActivity } from './services/log.service.js';
 import { backupDatabaseIfDue } from './services/backup.service.js';
-import { claimMemoryCleanUp, claimTaskRunner, releaseTaskRunner, type TaskRunnerClaim } from './services/task-runner.service.js';
+import { promoteMemory } from './services/promotion.service.js';
+import { suggestPromotions } from './services/promotion-suggestion.service.js';
+import { listFileJobs, runFileQueue } from './services/memory-file-queue.service.js';
 import {
-  createTask as createTaskService,
-  findTasks as findTasksService,
-  getTask as getTaskService,
-  claimNextTask as claimNextTaskService,
-  completeTask as completeTaskService,
-  failTask as failTaskService,
-  cancelTask as cancelTaskService,
-  retryTask as retryTaskService,
-  recoverStaleRunningTasks as recoverStaleRunningTasksService,
-  getTaskQueueStats as getTaskQueueStatsService,
-  type StaleTaskRecoveryResult,
-} from './services/task.service.js';
+  checkMemoryFiles,
+  claimFileCheck,
+  describeFileCheck,
+  finishFileCheck,
+  requestFileCheck,
+} from './services/memory-file-check.service.js';
+import { deleteMemories, planMemoryDeletion } from './services/memory-deletion.service.js';
+import { getProjectContents, removeEmptyProject } from './services/project-removal.service.js';
+import { mergeProject, planProjectMerge } from './services/project-merge.service.js';
+import { removeAi, wipeRemovedKeys } from './services/ai-removal.service.js';
+import { repairPromotions } from './services/promotion-repair.service.js';
+import { claimMemoryCleanUp } from './services/housekeeping.service.js';
 import {
-  applyDutyTaskResult as applyDutyTaskResultService,
-  type DutyApplyResult,
-} from './services/duty-apply.service.js';
-import {
-  schedulePostSaveDuties as schedulePostSaveDutiesService,
-  executeDuplicateDetection as executeDuplicateDetectionService,
   mergeMemoryItems as mergeMemoryItemsService,
   executeStaleArchival as executeStaleArchivalService,
-  executeAutoPromotion as executeAutoPromotionService,
   executeProjectReview as executeProjectReviewService,
-  getMemoryItemSnapshot,
   buildProjectBriefing as buildProjectBriefingService,
-  requestClusterSummary as requestClusterSummaryService,
 } from './services/agent-duties.service.js';
 import {
   listProjects,
   createProject,
   getProject,
+  requireProject,
   getProjectsMomentum,
   updateProjectDescription,
   listProjectRelationships,
   addProjectRelationship,
   removeProjectRelationship,
-  mergeProject,
 } from './services/project.service.js';
 import {
   createProjectProposal,
@@ -121,13 +90,19 @@ import {
   decideProjectProposal,
 } from './services/proposal.service.js';
 import {
+  decideReport,
+  forgetOldFailures,
+  listReports,
+  recordFailedCall,
+  reportProblem,
+} from './services/report.service.js';
+import {
   getProjectWorkspace,
   listProjectWorkspaces,
   removeProjectWorkspace,
   setProjectWorkspace,
   validateWorkspacePath,
 } from './services/workspace-registry.service.js';
-import { buildProjectContextPack } from './services/project-context-pack.service.js';
 import {
   getGraphifyRuntimeConfig,
   resetGraphifyRuntimeConfig,
@@ -185,25 +160,25 @@ import {
 import { buildRecallWithGraphContext } from './services/graphify-recall.service.js';
 import { toGraphifyTelemetryLogMetadata } from './services/graphify-telemetry.service.js';
 import { markGraphifyProjectStaleForMemoryChange } from './services/graphify-build-queue.service.js';
-import {
-  setEnrichmentClient as setGlobalEnrichmentClient,
-  isEnrichmentAvailable as checkEnrichmentAvailable,
-} from './services/enrichment.service.js';
 import { generateVaultPath, slugify } from './rules/naming.js';
-import {
-  DEFAULT_MODEL_ROUTING,
-  resolveModelRoute,
-  mergeRoutingTable,
-} from './rules/model-routing.js';
-import type { AiProviderId, EnrichmentClient } from './services/openrouter-client.js';
-import type { TaskType } from './rules/controlled-values.js';
 import type {
   SaveMemoryInput,
   SaveMemoryResult,
   FindMemoryQuery,
+  RecallCheck,
+  RecallCheckOptions,
   RecallQuery,
+  MemoryDraft,
   MemoryItem,
+  MemoryUpdates,
+  WrittenMemory,
+  FileCheckResult,
+  MemoryHistory,
+  MemoryVersion,
+  RestoredMemory,
+  ListedMemory,
   MemoryItemDetail,
+  SimilarMemory,
   MemoryPack,
   OpenLoop,
   Project,
@@ -213,43 +188,13 @@ import type {
   ConvertProjectTypeInput,
   ProjectClassificationReport,
   ProjectClassificationResult,
-  TransitionProjectLifecycleInput,
-  ProjectLifecycleTransitionResult,
-  CreateOpenLoopInput,
-  CreateOpenLoopResult,
-  DedicatedOpenLoop,
-  ListDedicatedOpenLoopsInput,
-  ListDedicatedOpenLoopsResult,
-  CountDedicatedOpenLoopsInput,
-  CountDedicatedOpenLoopsResult,
-  TransitionOpenLoopInput,
-  AddLoopEvidenceInput,
-  OpenLoopMutationResult,
-  ResolveOpenLoopInput,
-  ResolveOpenLoopResult,
-  RecoverOpenLoopInput,
-  RequestLoopSnoozeInput,
-  RequestLoopSnoozeResult,
-  DecideLoopSnoozeInput,
-  SnoozeDecisionResult,
-  EvaluateProjectGateInput,
-  ProjectGateResult,
-  LegacyLoopCandidateReport,
-  OpenLoopShadowTelemetry,
+  ActorContext,
   ProjectMomentum,
   ProjectWorkspaceConfig,
   ProjectWorkspaceRegistry,
-  ProjectContextPack,
-  ProjectContextPackInput,
   SetProjectWorkspaceInput,
   WorkspaceValidationResult,
   ActivityLogEntry,
-  CreateTaskInput,
-  FindTaskQuery,
-  VaultTask,
-  TaskQueueStats,
-  AgentDutyScheduleResult,
-  DuplicateDetectionResult,
   MergeMemoryItemsResult,
   AgentDutyMaintenanceResult,
   StaleArchivalOptions,
@@ -259,13 +204,21 @@ import type {
   ProjectProposal,
   CreateProjectProposalInput,
   DecideProjectProposalInput,
+  AgentReport,
+  DecideReportInput,
+  FailedCall,
+  FindReportsQuery,
+  ReportProblemInput,
   DecideProjectProposalResult,
   FindProjectProposalsQuery,
+  DeleteMemoriesInput,
+  DeleteMemoriesResult,
+  MemoryDeletionPlan,
+  MergeProjectInput,
   MergeProjectResult,
+  ProjectMergePlan,
   ProjectReviewOptions,
   ProjectReviewResult,
-  ModelRoutingTable,
-  ModelRouteConfig,
   ResolveLoopInput,
   ListOpenLoopsInput,
   ListOpenLoopsResult,
@@ -330,13 +283,17 @@ import type {
 } from './services/graphify-build.service.js';
 import type { GraphifyArtifactReadOptions } from './services/graphify-artifact.service.js';
 
+const FILES_PER_BATCH = 25;
+const FILE_BATCH_PAUSE_MS = 50;
+
 export class Vault {
   private db!: VaultDB;
   private vaultRoot: string;
   private dbPath: string;
   private logsPath: string;
   private initialized = false;
-  private backupTimers: NodeJS.Timeout[] = [];
+  private maintenanceTimers: NodeJS.Timeout[] = [];
+  private readonly fileTimers = new Set<NodeJS.Timeout>();
 
   constructor(rootPath?: string) {
     this.vaultRoot = rootPath || DEFAULT_VAULT_ROOT;
@@ -358,18 +315,96 @@ export class Vault {
     initializeSchema(this.dbPath);
     this.db = getDatabase(this.dbPath);
 
-    // 3. Seed default settings
-    seedDefaultSettings(this.db);
-    seedOpenLoopPolicies(this.db);
+    // 3. Seed default settings, in one commit
+    getRawDatabase()!.transaction(() => {
+      seedDefaultSettings(this.db);
+      seedOpenLoopPolicies(this.db);
+    }).immediate();
+
+    // 4. See whether an older database was put back, before anything is logged
+    if (isBehindLogFile(this.db, this.logsPath)) requestFileCheck(this.db);
+
+    // 5. Bring what older versions wrote up to date, and then write the files that
+    // are behind, such as those of the memories this changed. Loops get their mark
+    // first: after the repair nobody could tell which memories were loops.
+    this.attemptAtStart('Marking open loops and repairing promotions', () => {
+      markOldLoops(this.db, this.logsPath);
+      repairPromotions(this.db, this.dbPath, this.logsPath);
+    });
+    this.attemptAtStart('Moving dedicated loops', () => this.moveDedicatedLoops());
+    this.attemptAtStart('Taking AI out', () => removeAi(this.db, { dbPath: this.dbPath, vaultRoot: this.vaultRoot, logsPath: this.logsPath }));
+    this.attemptAtStart('Wiping removed API keys from the database file', () => wipeRemovedKeys(this.db));
+    this.finishFileJobs();
 
     this.initialized = true;
+  }
+
+  /** Also before a project goes: a Vault process of v0.7 may have added some since the start. */
+  private moveDedicatedLoops(): void {
+    moveDedicatedLoops(this.db, { dbPath: this.dbPath, vaultRoot: this.vaultRoot, logsPath: this.logsPath });
+  }
+
+  /** What fails here must not keep the vault from opening. The next start tries again. */
+  private attemptAtStart(what: string, work: () => void): void {
+    try {
+      work();
+    } catch (error) {
+      this.logError(`${what} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** Files that couldn't be written, moved or removed when their record changed. */
+  private finishFileJobs(): void {
+    this.inBackground('Writing memory files', () => listFileJobs(this.db), (jobs) => {
+      runFileQueue(this.db, jobs);
+    });
+  }
+
+  /**
+   * Work through a saved list after the start, a few files at a time, so that a
+   * large vault stays responsive. What fails stays on the list for the next start.
+   */
+  private inBackground<Job>(what: string, listJobs: () => Job[], run: (batch: Job[]) => void): void {
+    const attempt = (work: () => void) => {
+      try {
+        work();
+      } catch (error) {
+        this.logError(`${what} failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    };
+    const schedule = (jobs: Job[]) => {
+      if (jobs.length === 0) return;
+      const timer = setTimeout(() => {
+        this.fileTimers.delete(timer);
+        attempt(() => {
+          run(jobs.slice(0, FILES_PER_BATCH));
+          schedule(jobs.slice(FILES_PER_BATCH));
+        });
+      }, FILE_BATCH_PAUSE_MS).unref();
+      this.fileTimers.add(timer);
+    };
+    attempt(() => schedule(listJobs()));
+  }
+
+  private stopFileTimers(): void {
+    this.fileTimers.forEach((timer) => clearTimeout(timer));
+    this.fileTimers.clear();
+  }
+
+  private logError(message: string): void {
+    try {
+      logActivity(this.db, this.logsPath, { sourceClient: 'system', actionType: 'error', status: 'error', message });
+    } catch {
+      // The database may be what is broken.
+    }
   }
 
   /**
    * Close the Vault and release resources.
    */
   close(): void {
-    this.stopAutomaticBackups();
+    this.stopMaintenance();
+    this.stopFileTimers();
     closeDatabase();
     this.initialized = false;
   }
@@ -378,47 +413,84 @@ export class Vault {
    * Reset the connection (for testing).
    */
   reset(): void {
-    this.stopAutomaticBackups();
+    this.stopMaintenance();
+    this.stopFileTimers();
     resetConnection();
     this.initialized = false;
   }
 
   /**
-   * Back up the database once a day for as long as this process runs. Checks
-   * shortly after start-up, then hourly, because clients stay open for days.
+   * For as long as this process runs: once a day, back up the database and check
+   * the memory files. Once an hour, clean up memories that nobody uses and
+   * propose promoting those in heavy use. Looks what is due shortly after
+   * start-up, then hourly, because clients stay open for days.
    */
-  startAutomaticBackups(
+  startMaintenance(
     report: (line: string) => void,
     { firstCheckMs = 60_000, intervalMs = 60 * 60_000 } = {},
   ): void {
-    this.stopAutomaticBackups();
-    this.backupTimers = [
-      setTimeout(() => void this.runBackupCheck(report), firstCheckMs),
-      setInterval(() => void this.runBackupCheck(report), intervalMs),
-    ];
+    this.stopMaintenance();
+    const run = () => void this.runMaintenance(report);
+    this.maintenanceTimers = [setTimeout(run, firstCheckMs), setInterval(run, intervalMs)];
     // A pending check must not keep a finished process alive.
-    this.backupTimers.forEach((timer) => timer.unref());
+    this.maintenanceTimers.forEach((timer) => timer.unref());
     report('automatic backups are on');
   }
 
-  private stopAutomaticBackups(): void {
-    this.backupTimers.forEach((timer) => clearTimeout(timer));
-    this.backupTimers = [];
+  private stopMaintenance(): void {
+    this.maintenanceTimers.forEach((timer) => clearTimeout(timer));
+    this.maintenanceTimers = [];
   }
 
-  private async runBackupCheck(report: (line: string) => void): Promise<void> {
-    try {
+  private async runMaintenance(report: (line: string) => void): Promise<void> {
+    await this.maintain('database backup', report, async () => {
       const path = await backupDatabaseIfDue(this.vaultRoot);
       if (path) report(`database backed up to ${path}`);
+    });
+    await this.maintain('memory clean-up', report, async () => {
+      if (!this.initialized || !claimMemoryCleanUp(this.db)) return;
+      this.executeStaleArchival(); // Has its own switch in Settings.
+      this.suggestPromotions();
+      this.forgetOldFailures();
+    });
+    await this.maintain('memory file check', report, async () => {
+      if (!this.initialized || !claimFileCheck(this.db)) return;
+      const result = await checkMemoryFiles(this.db, this.logsPath, () => this.pauseWhileOpen());
+      finishFileCheck(this.db);
+      report(describeFileCheck(result));
+    });
+  }
+
+  private async maintain(what: string, report: (line: string) => void, work: () => Promise<void>): Promise<void> {
+    try {
+      await work();
     } catch (error) {
-      const message = `database backup failed: ${error instanceof Error ? error.message : String(error)}`;
+      const message = `${what} failed: ${error instanceof Error ? error.message : String(error)}`;
       report(message);
-      try {
-        logActivity(this.db, this.logsPath, { sourceClient: 'system', actionType: 'error', status: 'error', message });
-      } catch {
-        // The database may be what is broken; the report above still stands.
-      }
+      this.logError(message);
     }
+  }
+
+  /** Ends after a moment, or never when the vault is closed meanwhile, so that nothing goes on without it. */
+  private pauseWhileOpen(): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.fileTimers.delete(timer);
+        resolve();
+      }, FILE_BATCH_PAUSE_MS).unref();
+      this.fileTimers.add(timer);
+    });
+  }
+
+  /**
+   * Compare every memory with its Markdown file now, and bring the two together.
+   * Happens once a day by itself, see startMaintenance.
+   */
+  async checkMemoryFiles(): Promise<FileCheckResult> {
+    this.ensureInitialized();
+    const result = await checkMemoryFiles(this.db, this.logsPath);
+    finishFileCheck(this.db);
+    return result;
   }
 
   // =========================================================================
@@ -436,43 +508,57 @@ export class Vault {
   }
 
   /**
-   * Search/filter memory items.
+   * Memories that already say nearly the same as a draft, the best first. A
+   * project that doesn't exist yet has none.
    */
-  findMemory(query: FindMemoryQuery): MemoryItem[] {
+  findSimilarMemories({ project, title = '', subject = '', summary = '' }: MemoryDraft, limit?: number): SimilarMemory[] {
     this.ensureInitialized();
-    return findMemory(this.db, query);
+    const known = project ? findProjectRow(this.db, project) : undefined;
+    return known === null ? [] : findCopies(this.db, { title, subject, summary }, { project: known?.name }, limit);
   }
 
   /**
-   * Smart recall with ranking — returns a memory pack.
-   * Now async to support AI re-ranking and context summary.
+   * Search/filter memory items.
+   */
+  findMemory(query: FindMemoryQuery): ListedMemory[] {
+    this.ensureInitialized();
+    return findMemory(this.db, this.inKnownProject(query));
+  }
+
+  /**
+   * The memories that answer a question, or without one, what matters most in
+   * a project.
    */
   async recallContext(query: RecallQuery): Promise<MemoryPack> {
     this.ensureInitialized();
     return recallContext(this.db, this.logsPath, query);
   }
 
-  async buildProjectContextPack(input: ProjectContextPackInput): Promise<ProjectContextPack> {
+  /**
+   * Asks the questions from the activity log again, and counts how well they are answered.
+   */
+  checkRecall(options?: RecallCheckOptions): RecallCheck {
     this.ensureInitialized();
-    return buildProjectContextPack(this, input);
+    return checkRecall(this.db, options);
   }
 
   /**
    * Get the N most recent memory items.
    */
-  getLatest(project?: string, limit?: number, options?: RetrievalActivityOptions): MemoryItem[] {
+  getLatest(project?: string, limit?: number, options?: RetrievalActivityOptions): ListedMemory[] {
     this.ensureInitialized();
     const startTime = Date.now();
-    const results = getLatest(this.db, project, limit);
+    const projectName = this.knownProjectName(project);
+    const results = getLatest(this.db, projectName, limit);
     if (options?.logActivity) {
       logActivity(this.db, this.logsPath, {
         sourceClient: options.sourceClient ?? 'system',
-        project,
+        project: projectName,
         actionType: 'recall',
         status: 'success',
         latencyMs: Date.now() - startTime,
-        message: project
-          ? `Retrieved ${results.length} latest memory item(s) for ${project}`
+        message: projectName
+          ? `Retrieved ${results.length} latest memory item(s) for ${projectName}`
           : `Retrieved ${results.length} latest memory item(s)`,
         metadata: {
           recallKind: 'latest',
@@ -486,12 +572,12 @@ export class Vault {
   }
 
   /**
-   * Get full detail for a memory item (with file content).
+   * Get full detail for a memory item.
    */
-  getMemoryDetail(itemUid: string, options?: RetrievalActivityOptions): MemoryItemDetail | null {
+  getMemoryDetail(itemUid: string, options?: MemoryDetailOptions): MemoryItemDetail | null {
     this.ensureInitialized();
     const startTime = Date.now();
-    const detail = getMemoryDetail(this.db, itemUid);
+    const detail = getMemoryDetail(this.db, itemUid, options);
     if (detail && options?.logActivity) {
       logActivity(this.db, this.logsPath, {
         sourceClient: options.sourceClient ?? 'system',
@@ -512,86 +598,107 @@ export class Vault {
   }
 
   /**
-   * Update metadata of a memory item.
+   * Change a memory item. `by` says who does it, for the log and the history.
    */
-  updateMemory(itemUid: string, updates: Partial<MemoryItem>): MemoryItem | null {
+  updateMemory(itemUid: string, updates: MemoryUpdates, by?: string): WrittenMemory | null {
     this.ensureInitialized();
-    const updated = updateMemory(this.db, this.vaultRoot, this.logsPath, itemUid, updates);
+    const updated = updateMemory(this.db, this.logsPath, itemUid, updates, by);
     if (updated) {
       this.markGraphifyStaleAfterMemoryChange(updated, updates);
     }
     return updated;
   }
 
-  /**
-   * Promote a memory item to long-term memory.
-   */
-  promoteMemory(itemUid: string): MemoryItem | null {
+  /** What a memory said before, or null when there is no such memory. */
+  getMemoryHistory(itemUid: string): MemoryHistory | null {
     this.ensureInitialized();
-    return promoteMemory(this.db, this.logsPath, itemUid);
+    return getMemoryHistory(this.db, itemUid);
+  }
+
+  /** One older version in full, or null when the memory has no such version. */
+  getMemoryVersion(itemUid: string, versionId: number): MemoryVersion | null {
+    this.ensureInitialized();
+    return getMemoryVersion(this.db, itemUid, versionId);
+  }
+
+  /** Give a memory the text of an older version. That can be undone, because it is an edit like any other. */
+  restoreMemoryVersion(itemUid: string, versionId: number, by?: string): RestoredMemory | null {
+    this.ensureInitialized();
+    const restored = restoreMemoryVersion(this.db, this.logsPath, itemUid, versionId, by);
+    if (restored && restored.restored.length > 0) {
+      this.markGraphifyStaleAfterMemoryChange(
+        restored,
+        Object.fromEntries(restored.restored.map((field) => [field, restored[field]])),
+      );
+    }
+    return restored;
+  }
+
+  /**
+   * Mark a memory item as important. Its status stays as it is.
+   */
+  promoteMemory(itemUid: string, by?: string): WrittenMemory | null {
+    this.ensureInitialized();
+    return promoteMemory(this.db, this.logsPath, itemUid, by);
   }
 
   /**
    * Archive a memory item.
    */
-  archiveMemory(itemUid: string): MemoryItem | null {
+  archiveMemory(itemUid: string, by?: string): WrittenMemory | null {
     this.ensureInitialized();
-    return archiveMemory(this.db, this.vaultRoot, this.logsPath, itemUid);
+    return archiveMemory(this.db, this.logsPath, itemUid, by);
   }
 
   /**
    * Mark a memory item as 'stale' (soft warning, still recallable). Returns
    * null if the item is missing or promoted.
    */
-  markMemoryStale(itemUid: string): MemoryItem | null {
+  markMemoryStale(itemUid: string): WrittenMemory | null {
     this.ensureInitialized();
     return markMemoryStale(this.db, this.logsPath, itemUid);
   }
 
   /**
    * Mark a memory item as 'pending_delete'. The agent flags candidates here;
-   * actual deletion requires confirmMemoryDelete (user action).
+   * only the user can delete it, with deleteMemories.
    */
-  markMemoryPendingDelete(itemUid: string): MemoryItem | null {
+  markMemoryPendingDelete(itemUid: string, by?: string): WrittenMemory | null {
     this.ensureInitialized();
-    return markMemoryPendingDelete(this.db, this.logsPath, itemUid);
+    return markMemoryPendingDelete(this.db, this.logsPath, itemUid, by);
+  }
+
+  /** What deleting would remove, for asking the user. Throws when one of them can't be deleted. */
+  previewMemoryDeletion(itemUids: string[]): MemoryDeletionPlan {
+    this.ensureInitialized();
+    return planMemoryDeletion(this.db, itemUids);
+  }
+
+  /** Delete archived or pending_delete memories for good, with their files and every reference to them. */
+  deleteMemories(input: DeleteMemoriesInput): DeleteMemoriesResult {
+    this.ensureInitialized();
+    return deleteMemories(this.db, this.logsPath, input);
+  }
+
+  /** Open loops, the most urgent first. Leaves out snoozed ones, and quiet ones unless asked for. */
+  getOpenLoops(project?: string, { includeQuiet }: Pick<ListOpenLoopsInput, 'includeQuiet'> = {}): OpenLoop[] {
+    this.ensureInitialized();
+    return rankOpenLoops(this.db, { project: this.knownProjectName(project), includeQuiet }).loops;
   }
 
   /**
-   * Permanently delete a memory item. Refuses unless the item is in
-   * 'pending_delete' or 'archived'. Removes the DB row and Markdown file.
-   */
-  confirmMemoryDelete(itemUid: string): boolean {
-    this.ensureInitialized();
-    return confirmMemoryDelete(this.db, this.vaultRoot, this.logsPath, itemUid);
-  }
-
-  /**
-   * Surface unfinished work as an "open loops" list with derived priority
-   * buckets. Pure read; uses the deterministic scoring formula in
-   * retrieve.service.ts (no stored bucket). Excludes snoozed items.
-   */
-  getOpenLoops(project?: string): OpenLoop[] {
-    this.ensureInitialized();
-    return getOpenLoops(this.db, project);
-  }
-
-  /**
-   * Exhaustive, paginated list of active memories with explicit non-empty
-   * next steps. Unlike getOpenLoops(), this is not pressure-ranked and does
-   * not include debugging rows without next steps.
+   * Open loops in pages, oldest change first. Snoozed and quiet ones are
+   * counted, and left out unless asked for.
    */
   listOpenLoops(input?: ListOpenLoopsInput): ListOpenLoopsResult {
     this.ensureInitialized();
-    return listOpenLoops(this.db, input);
+    return listOpenLoops(this.db, this.inKnownProject(input ?? {}));
   }
 
-  /**
-   * Count active explicit open loops using the same predicate as listOpenLoops.
-   */
+  /** Counts exactly what listOpenLoops lists. */
   countOpenLoops(input?: CountOpenLoopsInput): CountOpenLoopsResult {
     this.ensureInitialized();
-    return countOpenLoops(this.db, input);
+    return countOpenLoops(this.db, this.inKnownProject(input ?? {}));
   }
 
   /**
@@ -600,9 +707,9 @@ export class Vault {
    * logs a `resolve_loop` activity row so close-rate is observable.
    * See plan vm_-wkwx67j33XDx2aE Step 3.
    */
-  resolveLoop(input: ResolveLoopInput): MemoryItem | null {
+  resolveLoop(input: ResolveLoopInput, by?: string): WrittenMemory | null {
     this.ensureInitialized();
-    const resolved = resolveLoop(this.db, this.logsPath, input);
+    const resolved = resolveLoop(this.db, this.logsPath, input, by);
     if (resolved) {
       this.markGraphifyStaleAfterMemoryChange(resolved, {
         status: resolved.status,
@@ -616,9 +723,9 @@ export class Vault {
    * Resolve multiple explicit open loops with partial success. Each successful
    * item uses the same resolveLoop service path as the single-item API.
    */
-  resolveLoopBatch(input: ResolveLoopBatchInput): ResolveLoopBatchResult {
+  resolveLoopBatch(input: ResolveLoopBatchInput, by?: string): ResolveLoopBatchResult {
     this.ensureInitialized();
-    const result = resolveLoopBatch(this.db, this.logsPath, input);
+    const result = resolveLoopBatch(this.db, this.logsPath, input, by);
     for (const item of result.resolvedItems) {
       this.markGraphifyStaleAfterMemoryChange(item, {
         status: item.status,
@@ -635,7 +742,7 @@ export class Vault {
    */
   suggestSavePath(project: string, memoryType: string, title: string): string {
     this.ensureInitialized();
-    return generateVaultPath(this.vaultRoot, project, memoryType, title);
+    return generateVaultPath(this.vaultRoot, requireProjectRow(this.db, project).name, memoryType, title);
   }
 
   // =========================================================================
@@ -1075,6 +1182,21 @@ export class Vault {
     return createProject(this.db, this.vaultRoot, input);
   }
 
+  /**
+   * The user, who has just answered in `answeredIn`, such as `codex` or
+   * `desktop`. Only for code that really asked them.
+   */
+  userActor(answeredIn: string): ActorContext {
+    this.ensureInitialized();
+    return userActor(this.db, answeredIn);
+  }
+
+  /** An agent working for the user, named after its client. */
+  agentActor(client: string): ActorContext {
+    this.ensureInitialized();
+    return agentActor(this.db, client);
+  }
+
   getOpenLoopInstallationDefaults(): OpenLoopInstallationDefaults {
     this.ensureInitialized();
     return getOpenLoopInstallationDefaults(this.db);
@@ -1109,96 +1231,21 @@ export class Vault {
     return convertProjectType(this.db, input);
   }
 
-  transitionProjectLifecycle(
-    input: TransitionProjectLifecycleInput,
-  ): ProjectLifecycleTransitionResult {
-    this.ensureInitialized();
-    return transitionProjectLifecycle(this.db, input);
-  }
-
-  inventoryLegacyLoopCandidates(project?: string): LegacyLoopCandidateReport {
-    this.ensureInitialized();
-    return inventoryLegacyLoopCandidates(this.db, project);
-  }
-
-  getOpenLoopShadowTelemetry(project?: string): OpenLoopShadowTelemetry {
-    this.ensureInitialized();
-    return getOpenLoopShadowTelemetry(this.db, project);
-  }
-
-  createOpenLoop(input: CreateOpenLoopInput): CreateOpenLoopResult {
-    this.ensureInitialized();
-    return createOpenLoop(this.db, input);
-  }
-
-  getDedicatedOpenLoop(loopUid: string): DedicatedOpenLoop | null {
-    this.ensureInitialized();
-    return getDedicatedOpenLoop(this.db, loopUid);
-  }
-
-  listDedicatedOpenLoops(input?: ListDedicatedOpenLoopsInput): ListDedicatedOpenLoopsResult {
-    this.ensureInitialized();
-    return listDedicatedOpenLoops(this.db, input);
-  }
-
-  countDedicatedOpenLoops(input?: CountDedicatedOpenLoopsInput): CountDedicatedOpenLoopsResult {
-    this.ensureInitialized();
-    return countDedicatedOpenLoops(this.db, input);
-  }
-
-  transitionOpenLoop(input: TransitionOpenLoopInput): OpenLoopMutationResult {
-    this.ensureInitialized();
-    return transitionOpenLoop(this.db, input);
-  }
-
-  addLoopEvidence(input: AddLoopEvidenceInput): OpenLoopMutationResult {
-    this.ensureInitialized();
-    return addLoopEvidence(this.db, input);
-  }
-
-  evaluateProjectGate(input: EvaluateProjectGateInput): ProjectGateResult {
-    this.ensureInitialized();
-    return evaluateProjectGate(this.db, input);
-  }
-
-  requestLoopSnooze(input: RequestLoopSnoozeInput): RequestLoopSnoozeResult {
-    this.ensureInitialized();
-    return requestLoopSnooze(this.db, input);
-  }
-
-  decideLoopSnooze(input: DecideLoopSnoozeInput): SnoozeDecisionResult {
-    this.ensureInitialized();
-    return decideLoopSnooze(this.db, input);
-  }
-
-  expireDueSnoozes(referenceTime?: string): number {
-    this.ensureInitialized();
-    return expireDueSnoozes(this.db, referenceTime);
-  }
-
-  resumeDependencySnooze(
-    loopUid: string,
-    dependencyTrigger: string,
-    actorUid: string,
-    idempotencyKey: string,
-  ): OpenLoopMutationResult {
-    this.ensureInitialized();
-    return resumeDependencySnooze(this.db, loopUid, dependencyTrigger, actorUid, idempotencyKey);
-  }
-
-  resolveOpenLoop(input: ResolveOpenLoopInput): ResolveOpenLoopResult {
-    this.ensureInitialized();
-    return resolveOpenLoop(this.db, input);
-  }
-
-  recoverOpenLoop(input: RecoverOpenLoopInput): OpenLoopMutationResult {
-    this.ensureInitialized();
-    return recoverOpenLoop(this.db, input);
-  }
-
   getProject(name: string): Project | null {
     this.ensureInitialized();
     return getProject(this.db, name);
+  }
+
+  /** The project a caller asked for. An unknown one is an error with the closest names. */
+  requireProject(name: string): Project {
+    this.ensureInitialized();
+    return requireProject(this.db, name);
+  }
+
+  /** Projects a caller may have meant by a name that doesn't exist. */
+  closestProjectNames(name: string): string[] {
+    this.ensureInitialized();
+    return closestProjectNames(this.db, name);
   }
 
   /**
@@ -1234,26 +1281,32 @@ export class Vault {
     return removeProjectRelationship(this.db, id);
   }
 
-  /**
-   * Merge `sourceName` into `targetName`. Rewrites memory_items.project,
-   * relocates files on disk, rewires project_relationships, rewrites task and
-   * proposal project references, and deletes the source project row. Slug-
-   * matched on both sides so casing variants collapse.
-   */
-  mergeProject(
-    sourceName: string,
-    targetName: string,
-    options?: { relocateFiles?: boolean; decidedBy?: string },
-  ): MergeProjectResult {
+  /** What merging would do, for asking the user. Throws when it isn't possible. */
+  previewProjectMerge(sourceProject: string, targetProject: string): ProjectMergePlan {
     this.ensureInitialized();
-    return mergeProject(
-      this.db,
-      this.vaultRoot,
-      this.logsPath,
-      sourceName,
-      targetName,
-      options,
-    );
+    this.moveDedicatedLoops();
+    return planProjectMerge(this.db, sourceProject, targetProject);
+  }
+
+  /** Move everything from one project into another and remove the first. */
+  mergeProject(input: MergeProjectInput): MergeProjectResult {
+    this.ensureInitialized();
+    this.moveDedicatedLoops();
+    return mergeProject(this.db, this.vaultRoot, this.logsPath, input);
+  }
+
+  /** What keeps a project from being removed, such as "3 memories". Empty for an empty project. */
+  getProjectContents(name: string): string[] {
+    this.ensureInitialized();
+    this.moveDedicatedLoops();
+    return getProjectContents(this.db, name);
+  }
+
+  /** Remove a project without memories. */
+  removeEmptyProject(name: string, actor: ActorContext): void {
+    this.ensureInitialized();
+    this.moveDedicatedLoops();
+    removeEmptyProject(this.db, this.vaultRoot, this.logsPath, name, actor);
   }
 
   // =========================================================================
@@ -1273,7 +1326,7 @@ export class Vault {
    */
   listProjectProposals(query?: FindProjectProposalsQuery): ProjectProposal[] {
     this.ensureInitialized();
-    return listProjectProposals(this.db, query ?? {});
+    return listProjectProposals(this.db, this.inKnownProject(query ?? {}));
   }
 
   /**
@@ -1285,12 +1338,45 @@ export class Vault {
   }
 
   /**
-   * Decide a proposal (accept/reject). On accept, runs the apply path; on
-   * apply failure, the proposal is reverted to pending.
+   * Record what the user decided about a proposal and apply it. One that can't
+   * be applied keeps waiting, and `error` says why.
    */
   decideProjectProposal(input: DecideProjectProposalInput): DecideProjectProposalResult {
     this.ensureInitialized();
     return decideProjectProposal(this.db, this.vaultRoot, this.logsPath, input);
+  }
+
+  // =========================================================================
+  // Reports about Vault itself
+  // =========================================================================
+
+  /** What an agent says went wrong or could be better. The same thing again is counted. */
+  reportProblem(input: ReportProblemInput): AgentReport {
+    this.ensureInitialized();
+    return reportProblem(this.db, this.inKnownProject(input));
+  }
+
+  /** A tool call that ended with an error. */
+  recordFailedCall(call: FailedCall): AgentReport {
+    this.ensureInitialized();
+    return recordFailedCall(this.db, call);
+  }
+
+  listReports(query?: FindReportsQuery): AgentReport[] {
+    this.ensureInitialized();
+    return listReports(this.db, query);
+  }
+
+  /** Record what the user decided. Nothing else changes. */
+  decideReport(input: DecideReportInput): AgentReport {
+    this.ensureInitialized();
+    return decideReport(this.db, input);
+  }
+
+  /** Forget failed calls that stayed away for long and that nobody decided about. Returns how many. */
+  forgetOldFailures(): number {
+    this.ensureInitialized();
+    return forgetOldFailures(this.db);
   }
 
   // =========================================================================
@@ -1303,165 +1389,22 @@ export class Vault {
   }
 
   // =========================================================================
-  // Tasks
-  // =========================================================================
-
-  /**
-   * Create a new task in the queue.
-   */
-  createTask(input: CreateTaskInput): VaultTask {
-    this.ensureInitialized();
-    return createTaskService(this.db, this.logsPath, input);
-  }
-
-  /**
-   * Search/filter tasks.
-   */
-  findTasks(query: FindTaskQuery): VaultTask[] {
-    this.ensureInitialized();
-    return findTasksService(this.db, query);
-  }
-
-  /**
-   * Get a single task by UID.
-   */
-  getTask(taskUid: string): VaultTask | null {
-    this.ensureInitialized();
-    return getTaskService(this.db, taskUid);
-  }
-
-  /**
-   * Atomically claim the next pending task for execution.
-   */
-  claimNextTask(taskType?: TaskType): VaultTask | null {
-    this.ensureInitialized();
-    return claimNextTaskService(this.db, taskType);
-  }
-
-  /**
-   * Mark a task as completed with its result.
-   */
-  completeTask(taskUid: string, resultText: string, resultMetadata?: Record<string, unknown>): VaultTask | null {
-    this.ensureInitialized();
-    return completeTaskService(this.db, this.vaultRoot, this.logsPath, taskUid, resultText, resultMetadata);
-  }
-
-  /**
-   * Mark a task as failed.
-   */
-  failTask(taskUid: string, errorMessage: string): VaultTask | null {
-    this.ensureInitialized();
-    return failTaskService(this.db, this.logsPath, taskUid, errorMessage);
-  }
-
-  /**
-   * Cancel a pending or running task.
-   */
-  cancelTask(taskUid: string): VaultTask | null {
-    this.ensureInitialized();
-    return cancelTaskService(this.db, this.logsPath, taskUid);
-  }
-
-  /**
-   * Reset a failed/running task back to pending for retry.
-   */
-  retryTask(taskUid: string): VaultTask | null {
-    this.ensureInitialized();
-    return retryTaskService(this.db, taskUid);
-  }
-
-  /**
-   * Apply the structured suggestions from a completed enrich/organize duty
-   * task back to its source memory (validated, additive, never destructive).
-   */
-  applyDutyTaskResult(taskUid: string): DutyApplyResult {
-    this.ensureInitialized();
-    return applyDutyTaskResultService(this.db, this.vaultRoot, this.logsPath, taskUid);
-  }
-
-  /**
-   * Recover tasks orphaned in 'running' status by an interrupted executor.
-   * Requeues recently abandoned tasks with retries left; fails the rest.
-   */
-  recoverStaleRunningTasks(options?: { staleAfterMs?: number; retryWindowMs?: number }): StaleTaskRecoveryResult {
-    this.ensureInitialized();
-    return recoverStaleRunningTasksService(this.db, this.logsPath, options);
-  }
-
-  /**
-   * Get task queue statistics.
-   */
-  getTaskQueueStats(): TaskQueueStats {
-    this.ensureInitialized();
-    return getTaskQueueStatsService(this.db);
-  }
-
-  // =========================================================================
   // Agent Duties
   // =========================================================================
 
-  async schedulePostSaveDuties(itemUid: string): Promise<AgentDutyScheduleResult | null> {
-    this.ensureInitialized();
-    const item = getMemoryItemSnapshot(this.db, itemUid);
-    if (!item) {
-      return null;
-    }
-
-    return schedulePostSaveDutiesService(this.db, this.logsPath, item, {
-      vaultRoot: this.vaultRoot,
-    });
-  }
-
   /**
-   * Run the project_review duty for a single project: inspects items and
-   * proposes description / merge candidates via createProjectProposal.
-   * Settings-gated and per-project cooldown — pass `force: true` to bypass.
+   * Look for projects that are probably the same as this one, and suggest
+   * merging them. Off by default, and with a pause between two reviews of a
+   * project. `force: true` skips both.
    */
-  async executeProjectReview(
-    projectName: string,
-    options?: ProjectReviewOptions,
-  ): Promise<ProjectReviewResult> {
+  executeProjectReview(projectName: string, options?: ProjectReviewOptions): ProjectReviewResult {
     this.ensureInitialized();
-    return executeProjectReviewService(
-      this.db,
-      this.vaultRoot,
-      this.logsPath,
-      projectName,
-      options,
-    );
-  }
-
-  async executeDuplicateDetection(itemUid: string): Promise<DuplicateDetectionResult> {
-    this.ensureInitialized();
-    return executeDuplicateDetectionService(this.db, this.logsPath, itemUid);
+    return executeProjectReviewService(this.db, this.logsPath, projectName, options);
   }
 
   mergeMemoryItems(keepUid: string, mergeUid: string): MergeMemoryItemsResult | null {
     this.ensureInitialized();
-    return mergeMemoryItemsService(this.db, this.vaultRoot, this.logsPath, keepUid, mergeUid);
-  }
-
-  /** Take, or keep, the role of the one process that runs background tasks. */
-  claimTaskRunner(holder: string, nowMs?: number): TaskRunnerClaim {
-    this.ensureInitialized();
-    return claimTaskRunner(this.db, holder, nowMs);
-  }
-
-  releaseTaskRunner(holder: string): void {
-    this.ensureInitialized();
-    releaseTaskRunner(holder);
-  }
-
-  /** Whether the caller should run the hourly memory clean-up now. */
-  claimMemoryCleanUp(): boolean {
-    this.ensureInitialized();
-    return claimMemoryCleanUp(this.db);
-  }
-
-  /** Whether background work must not send this project's content to an AI provider. */
-  isProjectHeldBack(project: string): boolean {
-    this.ensureInitialized();
-    return isProjectHeldBack(this.db, project);
+    return mergeMemoryItemsService(this.db, this.logsPath, keepUid, mergeUid);
   }
 
   /** Without options, follows the lifecycle settings, including its on/off switch. */
@@ -1469,12 +1412,13 @@ export class Vault {
     optionsOrDays?: StaleArchivalOptions | number,
   ): AgentDutyMaintenanceResult {
     this.ensureInitialized();
-    return executeStaleArchivalService(this.db, this.vaultRoot, this.logsPath, optionsOrDays);
+    return executeStaleArchivalService(this.db, this.logsPath, optionsOrDays);
   }
 
-  executeAutoPromotion(): AgentDutyMaintenanceResult {
+  /** Propose promoting heavily used memories. Nothing is promoted until someone accepts. */
+  suggestPromotions(): ProjectProposal[] {
     this.ensureInitialized();
-    return executeAutoPromotionService(this.db, this.logsPath);
+    return suggestPromotions(this.db, this.logsPath);
   }
 
   getProjectBriefing(
@@ -1485,9 +1429,11 @@ export class Vault {
   ): ProjectBriefing {
     this.ensureInitialized();
     const startTime = Date.now();
-    const briefing = buildProjectBriefingService(this.db, project, keywords, limit);
+    const { name } = requireProjectRow(this.db, project);
+    const briefing = buildProjectBriefingService(this.db, name, keywords, limit);
     if (options?.logActivity) {
       const itemUids = [
+        ...briefing.keyKnowledge,
         ...briefing.promotedDecisions,
         ...briefing.activePlans,
         ...briefing.recentSummaries,
@@ -1508,6 +1454,7 @@ export class Vault {
           keywords: keywords ?? [],
           requestedLimit: limit ?? 5,
           resultCount: new Set(itemUids).size,
+          keyKnowledgeCount: briefing.keyKnowledge.length,
           promotedDecisionCount: briefing.promotedDecisions.length,
           activePlanCount: briefing.activePlans.length,
           recentSummaryCount: briefing.recentSummaries.length,
@@ -1519,56 +1466,6 @@ export class Vault {
       });
     }
     return briefing;
-  }
-
-  requestClusterSummary(itemUids: string[], queryContext?: string, project?: string): VaultTask | null {
-    this.ensureInitialized();
-    return requestClusterSummaryService(this.db, this.logsPath, itemUids, queryContext, project);
-  }
-
-  // =========================================================================
-  // Model Routing
-  // =========================================================================
-
-  /**
-   * Get the effective model routing table (defaults merged with user overrides).
-   */
-  getModelRoutingTable(provider: AiProviderId = 'openrouter'): ModelRoutingTable {
-    this.ensureInitialized();
-    const userOverrides = this.getSetting(getRoutingTableKey(provider)) as Partial<ModelRoutingTable> | undefined;
-    return mergeRoutingTable(DEFAULT_MODEL_ROUTING, userOverrides || null);
-  }
-
-  /**
-   * Save user overrides for a provider's model routing table.
-   */
-  setModelRoutingTable(overrides: Partial<ModelRoutingTable>, provider: AiProviderId = 'openrouter'): void {
-    this.ensureInitialized();
-    this.setSetting(getRoutingTableKey(provider), overrides);
-  }
-
-  /**
-   * Resolve which model would be used for a given task type on a provider.
-   */
-  resolveModelForTask(taskType: TaskType, provider?: AiProviderId): ModelRouteConfig {
-    this.ensureInitialized();
-    return resolveModelRoute(this.getModelRoutingTable(provider ?? this.getPrimaryProviderId()), taskType);
-  }
-
-  /**
-   * The configured primary AI provider (legacy 'ai_provider' honored).
-   */
-  getPrimaryProviderId(): AiProviderId {
-    this.ensureInitialized();
-    return getPrimaryProviderId(this.db);
-  }
-
-  /**
-   * The configured fallback AI provider, or null when none is set.
-   */
-  getFallbackProviderId(): AiProviderId | null {
-    this.ensureInitialized();
-    return getFallbackProviderId(this.db);
   }
 
   // =========================================================================
@@ -1584,26 +1481,6 @@ export class Vault {
   }
 
   // =========================================================================
-  // Enrichment
-  // =========================================================================
-
-  /**
-   * Inject an enrichment client for AI-powered enrichment.
-   * Call after initialize(). Pass null to disable. It is not used while
-   * `enrichment_enabled` is off, whichever process turned it off.
-   */
-  setEnrichmentClient(client: EnrichmentClient | null): void {
-    setGlobalEnrichmentClient(client, () => this.initialized && this.getSetting('enrichment_enabled') !== false);
-  }
-
-  /**
-   * Check if AI enrichment is currently available.
-   */
-  isEnrichmentAvailable(): boolean {
-    return checkEnrichmentAvailable();
-  }
-
-  // =========================================================================
   // Internal
   // =========================================================================
 
@@ -1615,9 +1492,18 @@ export class Vault {
     }
   }
 
+  /** The stored name of a project a caller asked for. An unknown one is an error. */
+  private knownProjectName(project: string | undefined): string | undefined {
+    return project ? requireProjectRow(this.db, project).name : undefined;
+  }
+
+  private inKnownProject<Query extends { project?: string }>(query: Query): Query {
+    return query.project ? { ...query, project: this.knownProjectName(query.project) } : query;
+  }
+
   private markGraphifyStaleAfterMemoryChange(
     item: MemoryItem,
-    updates?: Partial<MemoryItem>,
+    updates?: MemoryUpdates,
   ): void {
     try {
       markGraphifyProjectStaleForMemoryChange({
@@ -1639,6 +1525,11 @@ interface RetrievalActivityOptions {
   logActivity?: boolean;
   sourceClient?: string;
   toolName?: string;
+}
+
+interface MemoryDetailOptions extends RetrievalActivityOptions {
+  /** False for loads that nobody asked for, such as a preselected memory. */
+  countUse?: boolean;
 }
 
 interface GraphifyToolActivityInput {

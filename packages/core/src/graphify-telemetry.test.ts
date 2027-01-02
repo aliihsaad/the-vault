@@ -456,12 +456,17 @@ function memoryPack(): MemoryPack {
     topMatches: [{
       item,
       score: 100,
-      reasons: ['query words matched subject'],
-      signals: {},
+      reasons: ['has the word'],
+      matchedWords: [],
+      isClear: false,
+      replaces: [],
     }],
     totalCandidates: 12,
     topScore: 100,
     openLoops: [],
+    openLoopTotal: 0,
+    snoozedLoops: 0,
+    quietLoops: 0,
   };
 }
 
@@ -484,6 +489,7 @@ function memoryItem(overrides: Partial<MemoryItem> = {}): MemoryItem {
     priority: 'normal',
     promoted: false,
     nextSteps: [],
+    openLoop: false,
     relatedItemIds: [],
     relatedFiles: [
       'packages/core/src/vault.ts',
@@ -495,6 +501,7 @@ function memoryItem(overrides: Partial<MemoryItem> = {}): MemoryItem {
     updatedAt: '2026-05-24T00:00:00.000Z',
     lastAccessedAt: null,
     accessCount: 0,
+    useCount: 0,
     snoozedUntil: null,
     outcome: null,
     ...overrides,

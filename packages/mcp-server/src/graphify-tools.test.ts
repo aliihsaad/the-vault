@@ -124,7 +124,7 @@ describe('Vault MCP Graphify tools', () => {
       max_tokens: 900,
     })).resolves.toEqual(expect.objectContaining({
       recall: expect.objectContaining({
-        top_matches: [expect.objectContaining({ uid: 'vm_phase9' })],
+        top_matches: [expect.objectContaining({ item_uid: 'vm_phase9' })],
       }),
       graph: expect.objectContaining({
         used: true,
@@ -222,21 +222,20 @@ describe('Vault MCP Graphify tools', () => {
     // Central nodes are compacted (no raw data blob).
     expect((graph.central_nodes as Array<Record<string, unknown>>)[0]).not.toHaveProperty('data');
 
-    // Buckets are capped and low-signal buckets become counts.
-    expect(topMatches.length).toBe(5);
+    // The same short recall that vault_recall_context sends.
+    expect(topMatches.length).toBe(12);
     expect(pack).not.toHaveProperty('related');
-    expect(pack.bucket_counts).toEqual(expect.objectContaining({ related: 6, other: 4 }));
 
     // Items are trimmed and summaries truncated.
     const first = topMatches[0];
     expect(first).not.toHaveProperty('keywords');
     expect(first).not.toHaveProperty('related_files');
-    expect(first.uid).toBe('vm_0');
-    expect((first.summary as string).length).toBeLessThanOrEqual(220);
-    expect((first.summary as string).endsWith('…')).toBe(true);
+    expect(first.item_uid).toBe('vm_0');
+    expect((first.summary as string).length).toBeLessThan(300);
+    expect(first.summary).toMatch(/ … \[\d+ more characters\]$/);
 
     // The whole serialized response is dramatically smaller than the raw pack.
-    expect(JSON.stringify(recall).length).toBeLessThan(6000);
+    expect(JSON.stringify(recall).length).toBeLessThan(8000);
   });
 });
 
@@ -288,6 +287,7 @@ function makeFakeVault(): FakeGraphifyMcpVault {
     recordGraphifyToolActivity(input: GraphifyMcpActivityInput): void {
       this.activity.push(input);
     },
+    requireProject: (name: string) => ({ name }),
     getGraphifyRuntimeConfig: () => ({
       runtimeMode: 'managed',
       managedRuntimePath: 'C:/Vault/extensions/graphify/runtime',
@@ -454,11 +454,12 @@ function makeFakeVault(): FakeGraphifyMcpVault {
               createdAt: '2026-05-24T20:00:00.000Z',
             },
             score: 42,
-            reasons: ['query matched summary'],
+            reasons: ['has the word'],
+            matchedWords: ['recall'],
+            replaces: [],
           }],
           totalCandidates: 1,
           topScore: 42,
-          contextSummary: null,
           related: [],
           proactive: [],
           summaries: [],
@@ -547,10 +548,9 @@ function makeVerboseFakeVault(): FakeGraphifyMcpVault {
     base.lastRecallOptions = options ?? null;
     return Promise.resolve({
       recall: {
-        topMatches: Array.from({ length: 12 }, (_, i) => ({ item: makeItem(i), score: 100 - i, reasons: ['matched summary'] })),
+        topMatches: Array.from({ length: 12 }, (_, i) => ({ item: makeItem(i), score: 100 - i, reasons: ['has the word'], matchedWords: ['recall'], replaces: [] })),
         totalCandidates: 60,
         topScore: 100,
-        contextSummary: longSummary,
         related: Array.from({ length: 6 }, (_, i) => makeItem(100 + i)),
         proactive: Array.from({ length: 2 }, (_, i) => makeItem(200 + i)),
         summaries: Array.from({ length: 2 }, (_, i) => makeItem(300 + i)),

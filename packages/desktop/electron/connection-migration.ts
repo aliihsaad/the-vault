@@ -1,3 +1,5 @@
+import { compareSkill } from './skill-guides.js';
+
 export type McpLaunchConfig = {
   command: string;
   args: string[];
@@ -53,7 +55,7 @@ export function shouldAutoInstallClaudeSkill({
   }
 
   if (installedSkillContent !== null) {
-    return installedSkillContent.trim() !== bundledSkillContent.trim();
+    return compareSkill(installedSkillContent, bundledSkillContent) === 'outdated';
   }
 
   return hasLegacyClaudeSkillReference(claudeInstructionsContent);

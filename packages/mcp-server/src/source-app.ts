@@ -2,8 +2,13 @@ import type { SourceApp } from '@the-vault/core';
 
 // Client names used by the Claude desktop app: Code-tab/agent-mode sessions send
 // "local-agent-mode-<server>" (verified live), and its custom-server host uses
-// "custom3p-main". Neither contains "claude".
-const CLAUDE_DESKTOP_CLIENT_PREFIXES = ['local-agent-mode', 'custom3p'];
+// "custom3p-main". Neither contains "claude". Its chat is "claude-ai".
+const CLAUDE_DESKTOP_CLIENT_PREFIXES = ['claude-ai', 'local-agent-mode', 'custom3p'];
+
+/** Whether a client's own name, in lower case, is one of the Claude desktop app's. */
+export function isClaudeDesktop(name: string): boolean {
+  return CLAUDE_DESKTOP_CLIENT_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
 
 /**
  * Map the MCP client name from the initialize handshake (e.g. "claude-code",
@@ -13,7 +18,7 @@ const CLAUDE_DESKTOP_CLIENT_PREFIXES = ['local-agent-mode', 'custom3p'];
  */
 export function detectSourceApp(clientName: string | undefined): SourceApp {
   const name = (clientName ?? '').toLowerCase();
-  if (name.includes('claude') || CLAUDE_DESKTOP_CLIENT_PREFIXES.some((prefix) => name.startsWith(prefix))) {
+  if (name.includes('claude') || isClaudeDesktop(name)) {
     return 'claude';
   }
   if (name.includes('codex')) return 'codex';

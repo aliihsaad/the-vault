@@ -5,7 +5,9 @@
 
 import Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import { createSearchIndex } from './search-index.js';
 import * as schema from './schema.js';
+import { CLOSED_STATUS_VALUES } from '../rules/controlled-values.js';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -20,6 +22,27 @@ let sqliteInstance: Database.Database | null = null;
 export function openSqlite(path: string): Database.Database {
   const nativeBinding = process.env.VAULT_BETTER_SQLITE3_NATIVE_BINDING?.trim();
   return nativeBinding ? new Database(path, { nativeBinding }) : new Database(path);
+}
+
+const BUSY_TIMEOUT_MS = 5000;
+const BUSY_RETRY_MS = 20;
+
+/**
+ * A new database is switched to WAL once. SQLite doesn't wait for another
+ * process that is writing then, not even with a busy timeout, so this does.
+ */
+function useWal(raw: Database.Database): void {
+  const giveUpAt = Date.now() + BUSY_TIMEOUT_MS;
+  for (;;) {
+    try {
+      raw.pragma('journal_mode = WAL');
+      return;
+    } catch (error) {
+      const isBusy = String((error as { code?: unknown }).code).startsWith('SQLITE_BUSY');
+      if (!isBusy || Date.now() >= giveUpAt) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, BUSY_RETRY_MS);
+    }
+  }
 }
 
 /**
@@ -37,10 +60,11 @@ export function getDatabase(dbPath: string): VaultDB {
 
   // Create SQLite connection with performance pragmas
   sqliteInstance = openSqlite(dbPath);
-  sqliteInstance.pragma('journal_mode = WAL');
-  sqliteInstance.pragma('synchronous = normal');
+  useWal(sqliteInstance);
+  // Wait for the disk: what Vault reports as saved must survive a power cut.
+  sqliteInstance.pragma('synchronous = full');
   sqliteInstance.pragma('foreign_keys = ON');
-  sqliteInstance.pragma('busy_timeout = 5000');
+  sqliteInstance.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
 
   // Initialize Drizzle
   dbInstance = drizzle(sqliteInstance, { schema });
@@ -53,6 +77,13 @@ export function getDatabase(dbPath: string): VaultDB {
  */
 export function getRawDatabase(): Database.Database | null {
   return sqliteInstance;
+}
+
+/** The folder of the vault that is open, as an absolute path with forward slashes. */
+export function getOpenVaultRoot(): string {
+  if (!sqliteInstance) throw new Error('Database not initialized');
+  // <vault>/registry/vault.db
+  return dirname(dirname(resolve(sqliteInstance.name))).replace(/\\/g, '/');
 }
 
 /**
@@ -71,7 +102,26 @@ export function initializeSchema(dbPath: string): void {
     : captureOpenLoopsPreMigrationState(raw, dbPath);
   createOpenLoopsPreMigrationBackup(raw, dbPath);
 
-  // Create tables using raw SQL for reliability
+  // All of it in one commit: every commit waits for the disk, and an upgrade
+  // that fails halfway must leave the vault as it was.
+  raw.transaction(() => {
+    createTables(raw);
+    // Idempotent additive migrations for columns introduced after the initial
+    // bootstrap. SQLite has no IF NOT EXISTS for ADD COLUMN, so we probe via
+    // PRAGMA and only run when missing. Existing databases pick up the column
+    // on next start; new databases match the CREATE TABLE definition.
+    applyAdditiveMigrations(raw);
+    createHistorySchema(raw);
+    createSearchIndex(raw);
+    createOpenLoopsSchema(raw);
+    if (preMigrationState) {
+      recordOpenLoopsMigration(raw, preMigrationState);
+    }
+  }).immediate();
+}
+
+/** Create tables using raw SQL for reliability. */
+function createTables(raw: Database.Database): void {
   raw.exec(`
     CREATE TABLE IF NOT EXISTS memory_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -97,7 +147,8 @@ export function initializeSchema(dbPath: string): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       last_accessed_at TEXT,
-      access_count INTEGER NOT NULL DEFAULT 0
+      access_count INTEGER NOT NULL DEFAULT 0,
+      use_count INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE INDEX IF NOT EXISTS idx_memory_items_project ON memory_items(project);
@@ -108,6 +159,7 @@ export function initializeSchema(dbPath: string): void {
     CREATE INDEX IF NOT EXISTS idx_memory_items_promoted ON memory_items(promoted);
     CREATE INDEX IF NOT EXISTS idx_memory_items_created_at ON memory_items(created_at);
     CREATE INDEX IF NOT EXISTS idx_memory_items_updated_at ON memory_items(updated_at);
+    CREATE INDEX IF NOT EXISTS idx_memory_items_file ON memory_items(vault_path, item_uid);
 
     CREATE TABLE IF NOT EXISTS projects (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -172,6 +224,27 @@ export function initializeSchema(dbPath: string): void {
     CREATE INDEX IF NOT EXISTS idx_project_proposals_proposal_type ON project_proposals(proposal_type);
     CREATE INDEX IF NOT EXISTS idx_project_proposals_created_at ON project_proposals(created_at);
 
+    CREATE TABLE IF NOT EXISTS agent_reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      report_uid TEXT UNIQUE NOT NULL,
+      fingerprint TEXT UNIQUE NOT NULL,
+      is_automatic INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      tool TEXT,
+      what_happened TEXT NOT NULL,
+      expected TEXT,
+      question TEXT,
+      right_item_uid TEXT,
+      project TEXT,
+      client TEXT NOT NULL,
+      vault_version TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'new',
+      times INTEGER NOT NULL DEFAULT 1,
+      first_at TEXT NOT NULL,
+      last_at TEXT NOT NULL,
+      decided_at TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS tags (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT UNIQUE NOT NULL,
@@ -213,6 +286,8 @@ export function initializeSchema(dbPath: string): void {
       updated_at TEXT NOT NULL
     );
 
+    -- Vault has no task list any more. Processes from before that are still open
+    -- write here, and the next start takes their tasks out (ai-removal.service.ts).
     CREATE TABLE IF NOT EXISTS tasks (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       task_uid TEXT UNIQUE NOT NULL,
@@ -297,16 +372,6 @@ export function initializeSchema(dbPath: string): void {
     CREATE INDEX IF NOT EXISTS idx_graphify_builds_status ON graphify_builds(status);
     CREATE INDEX IF NOT EXISTS idx_graphify_builds_started_at ON graphify_builds(started_at);
   `);
-
-  // Idempotent additive migrations for columns introduced after the initial
-  // bootstrap. SQLite has no IF NOT EXISTS for ADD COLUMN, so we probe via
-  // PRAGMA and only run when missing. Existing databases pick up the column
-  // on next start; new databases match the CREATE TABLE definition.
-  applyAdditiveMigrations(raw);
-  createOpenLoopsSchema(raw);
-  if (preMigrationState) {
-    recordOpenLoopsMigration(raw, preMigrationState);
-  }
 }
 
 function applyAdditiveMigrations(raw: Database.Database): void {
@@ -316,11 +381,13 @@ function applyAdditiveMigrations(raw: Database.Database): void {
     columnDef: string,
     indexSql?: string,
   ): void => {
-    const existing = raw
-      .prepare(`PRAGMA table_info(${table})`)
-      .all() as Array<{ name: string }>;
-    if (!existing.some((row) => row.name === column)) {
-      raw.exec(`ALTER TABLE ${table} ADD COLUMN ${columnDef};`);
+    if (!hasSqliteColumn(raw, table, column)) {
+      // Several Vault processes can start at once after an upgrade. Only the
+      // first one to get the write lock still finds the column missing.
+      raw.transaction(() => {
+        if (hasSqliteColumn(raw, table, column)) return;
+        raw.exec(`ALTER TABLE ${table} ADD COLUMN ${columnDef};`);
+      }).immediate();
     }
     if (indexSql) {
       raw.exec(indexSql);
@@ -339,6 +406,15 @@ function applyAdditiveMigrations(raw: Database.Database): void {
     'outcome',
     'outcome TEXT',
     'CREATE INDEX IF NOT EXISTS idx_memory_items_outcome ON memory_items(outcome);',
+  );
+
+  ensureColumn('memory_items', 'use_count', 'use_count INTEGER NOT NULL DEFAULT 0');
+
+  ensureColumn(
+    'memory_items',
+    'open_loop',
+    'open_loop INTEGER NOT NULL DEFAULT 0',
+    'CREATE INDEX IF NOT EXISTS idx_memory_items_open_loop ON memory_items(open_loop);',
   );
 
   ensureColumn('projects', 'project_uid', 'project_uid TEXT');
@@ -369,6 +445,48 @@ function applyAdditiveMigrations(raw: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_projects_project_type ON projects(project_type);
     CREATE INDEX IF NOT EXISTS idx_projects_lifecycle_state ON projects(lifecycle_state);
     CREATE INDEX IF NOT EXISTS idx_projects_authorization_policy ON projects(authorization_policy_id);
+  `);
+}
+
+/** The columns that hold a memory's text. Overwriting one keeps the old value. */
+const TEXT_COLUMNS = [
+  'title', 'subject', 'summary', 'content', 'next_steps_json', 'keywords_json', 'tags_json', 'related_files_json',
+];
+
+/**
+ * Triggers keep the old text, so that no code can overwrite it without a trace.
+ * They also fire for Vault processes from before the history, and so may only
+ * use what every version's SQLite has.
+ */
+function createHistorySchema(raw: Database.Database): void {
+  const columns = TEXT_COLUMNS.join(', ');
+  const hasChanged = (column: string) => `OLD.${column} IS NOT NEW.${column}`;
+  const oldIfChanged = (column: string) => `CASE WHEN ${hasChanged(column)} THEN COALESCE(OLD.${column}, '') END`;
+
+  raw.exec(`
+    CREATE TABLE IF NOT EXISTS memory_versions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_uid TEXT NOT NULL,
+      replaced_at TEXT NOT NULL,
+      replaced_by TEXT,
+      ${TEXT_COLUMNS.map((column) => `${column} TEXT`).join(', ')}
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_memory_versions_item ON memory_versions(item_uid, id);
+
+    CREATE TRIGGER IF NOT EXISTS memory_items_keep_version
+    BEFORE UPDATE OF ${columns} ON memory_items
+    WHEN ${TEXT_COLUMNS.map(hasChanged).join(' OR ')}
+    BEGIN
+      INSERT INTO memory_versions (item_uid, replaced_at, ${columns})
+      VALUES (OLD.item_uid, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ${TEXT_COLUMNS.map(oldIfChanged).join(', ')});
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS memory_items_forget_versions
+    AFTER DELETE ON memory_items
+    BEGIN
+      DELETE FROM memory_versions WHERE item_uid = OLD.item_uid;
+    END;
   `);
 }
 
@@ -403,76 +521,6 @@ function createOpenLoopsSchema(raw: Database.Database): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
-
-    CREATE TABLE IF NOT EXISTS open_loops (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      loop_uid TEXT UNIQUE NOT NULL,
-      project_uid TEXT NOT NULL REFERENCES projects(project_uid),
-      title TEXT NOT NULL,
-      commitment TEXT NOT NULL,
-      deferred_reason TEXT NOT NULL,
-      owner_kind TEXT NOT NULL,
-      owner_reference TEXT NOT NULL,
-      immediate_next_action TEXT NOT NULL,
-      trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('deadline', 'review_date', 'dependency', 'checkpoint')),
-      trigger_value TEXT NOT NULL,
-      current_evidence_summary TEXT NOT NULL,
-      closure_criteria TEXT NOT NULL,
-      evidence_json TEXT NOT NULL DEFAULT '[]',
-      state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'verification_needed', 'awaiting_approval', 'awaiting_user', 'externally_blocked', 'snoozed', 'resolved')),
-      terminal_outcome TEXT CHECK (terminal_outcome IS NULL OR terminal_outcome IN ('fixed', 'obsolete', 'duplicate', 'wont_fix')),
-      priority TEXT NOT NULL CHECK (priority IN ('low', 'normal', 'high', 'critical')),
-      blocking_scope TEXT NOT NULL DEFAULT 'project' CHECK (blocking_scope = 'project'),
-      dedupe_key TEXT NOT NULL,
-      source_memory_uid TEXT,
-      source_task_uid TEXT,
-      source_session_uid TEXT,
-      source_handoff_uid TEXT,
-      external_reference TEXT,
-      source_context_json TEXT NOT NULL,
-      creating_actor_uid TEXT NOT NULL,
-      creating_actor_kind TEXT NOT NULL,
-      resume_state TEXT,
-      snoozed_until TEXT,
-      dependency_trigger TEXT,
-      resolution_note TEXT,
-      resolved_at TEXT,
-      version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      CHECK ((state = 'resolved' AND terminal_outcome IS NOT NULL) OR (state <> 'resolved' AND terminal_outcome IS NULL)),
-      CHECK (state = 'snoozed' OR (snoozed_until IS NULL AND dependency_trigger IS NULL))
-    );
-
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_open_loops_active_dedupe
-      ON open_loops(project_uid, dedupe_key) WHERE state <> 'resolved';
-    CREATE INDEX IF NOT EXISTS idx_open_loops_project_state ON open_loops(project_uid, state);
-    CREATE INDEX IF NOT EXISTS idx_open_loops_snooze_expiry ON open_loops(snoozed_until);
-    CREATE INDEX IF NOT EXISTS idx_open_loops_owner ON open_loops(owner_kind, owner_reference);
-    CREATE INDEX IF NOT EXISTS idx_open_loops_priority ON open_loops(priority);
-    CREATE INDEX IF NOT EXISTS idx_open_loops_trigger ON open_loops(trigger_kind, trigger_value);
-
-    CREATE TABLE IF NOT EXISTS loop_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      event_uid TEXT UNIQUE NOT NULL,
-      loop_uid TEXT NOT NULL REFERENCES open_loops(loop_uid),
-      idempotency_key TEXT UNIQUE NOT NULL,
-      event_type TEXT NOT NULL,
-      actor_uid TEXT NOT NULL,
-      actor_kind TEXT NOT NULL,
-      authorization_policy_uid TEXT,
-      authorization_policy_version INTEGER,
-      previous_state TEXT,
-      next_state TEXT,
-      payload_json TEXT NOT NULL DEFAULT '{}',
-      evidence_references_json TEXT NOT NULL DEFAULT '[]',
-      result_json TEXT NOT NULL,
-      correlation_uid TEXT,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_loop_events_loop ON loop_events(loop_uid, created_at);
-    CREATE INDEX IF NOT EXISTS idx_loop_events_type ON loop_events(event_type);
   `);
 
   createOpenLoopsGovernanceSchema(raw);
@@ -545,25 +593,6 @@ function createOpenLoopsGovernanceSchema(raw: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_project_events_project ON project_events(project_uid, created_at);
     CREATE INDEX IF NOT EXISTS idx_project_events_type ON project_events(event_type);
 
-    CREATE TABLE IF NOT EXISTS gate_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      event_uid TEXT UNIQUE NOT NULL,
-      project_uid TEXT NOT NULL REFERENCES projects(project_uid),
-      related_loop_uid TEXT,
-      idempotency_key TEXT UNIQUE NOT NULL,
-      work_intent TEXT NOT NULL,
-      actor_uid TEXT NOT NULL,
-      actor_kind TEXT NOT NULL,
-      decision TEXT NOT NULL CHECK (decision IN ('allow', 'deny')),
-      reason_code TEXT NOT NULL,
-      blocker_uids_json TEXT NOT NULL DEFAULT '[]',
-      result_json TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_gate_events_project ON gate_events(project_uid, created_at);
-    CREATE INDEX IF NOT EXISTS idx_gate_events_decision ON gate_events(decision);
-
     CREATE TABLE IF NOT EXISTS migration_ledger (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       migration_uid TEXT UNIQUE NOT NULL,
@@ -633,39 +662,14 @@ function migrateDuplicateActiveDuties(raw: Database.Database): void {
 function createOpenLoopsTriggers(raw: Database.Database): void {
   // Deduplicate legacy active duties before the unique index below is created.
   migrateDuplicateActiveDuties(raw);
+  const closedStatuses = CLOSED_STATUS_VALUES.map((status) => `'${status}'`).join(', ');
   raw.exec(`
-    CREATE TRIGGER IF NOT EXISTS trg_open_loops_work_project_insert
-    BEFORE INSERT ON open_loops
-    WHEN COALESCE((SELECT project_type FROM projects WHERE project_uid = NEW.project_uid), 'invalid') <> 'work_project'
-    BEGIN
-      SELECT RAISE(ABORT, 'OPEN_LOOPS_BRAIN_OR_UNCLASSIFIED_PROJECT');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS trg_open_loops_work_project_update
-    BEFORE UPDATE OF project_uid ON open_loops
-    WHEN COALESCE((SELECT project_type FROM projects WHERE project_uid = NEW.project_uid), 'invalid') <> 'work_project'
-    BEGIN
-      SELECT RAISE(ABORT, 'OPEN_LOOPS_BRAIN_OR_UNCLASSIFIED_PROJECT');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS trg_projects_brain_zero_loops
-    BEFORE UPDATE OF project_type ON projects
-    WHEN NEW.project_type = 'brain_context'
-      AND EXISTS (
-        SELECT 1 FROM open_loops
-        WHERE project_uid = NEW.project_uid AND state <> 'resolved'
-      )
-    BEGIN
-      SELECT RAISE(ABORT, 'BRAIN_CONTEXT_HAS_OPEN_LOOPS');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS trg_projects_brain_zero_loop_rows
-    BEFORE UPDATE OF project_type ON projects
-    WHEN NEW.project_type = 'brain_context'
-      AND EXISTS (SELECT 1 FROM open_loops WHERE project_uid = NEW.project_uid)
-    BEGIN
-      SELECT RAISE(ABORT, 'BRAIN_CONTEXT_HAS_LOOP_HISTORY');
-    END;
+    -- Up to v0.7 these also refused next steps that were already closed.
+    DROP TRIGGER IF EXISTS trg_memory_items_brain_next_steps_update;
+    DROP TRIGGER IF EXISTS trg_projects_brain_zero_next_steps;
+    -- And these kept a project with any history from being merged or removed.
+    DROP TRIGGER IF EXISTS trg_project_events_append_only_update;
+    DROP TRIGGER IF EXISTS trg_project_events_append_only_delete;
 
     CREATE TRIGGER IF NOT EXISTS trg_memory_items_brain_next_steps_insert
     BEFORE INSERT ON memory_items
@@ -676,9 +680,9 @@ function createOpenLoopsTriggers(raw: Database.Database): void {
       SELECT RAISE(ABORT, 'BRAIN_CONTEXT_NEXT_STEPS_FORBIDDEN');
     END;
 
-    CREATE TRIGGER IF NOT EXISTS trg_memory_items_brain_next_steps_update
-    BEFORE UPDATE OF project, next_steps_json ON memory_items
-    WHEN EXISTS (
+    CREATE TRIGGER IF NOT EXISTS trg_memory_items_brain_open_next_steps_update
+    BEFORE UPDATE OF project, next_steps_json, status ON memory_items
+    WHEN NEW.status NOT IN (${closedStatuses}) AND EXISTS (
       SELECT 1 FROM projects WHERE name = NEW.project AND project_type = 'brain_context'
     ) AND trim(COALESCE(NEW.next_steps_json, '[]')) NOT IN ('', '[]', 'null')
     BEGIN
@@ -705,12 +709,13 @@ function createOpenLoopsTriggers(raw: Database.Database): void {
       SELECT RAISE(ABORT, 'BRAIN_CONTEXT_EXECUTABLE_TASK_FORBIDDEN');
     END;
 
-    CREATE TRIGGER IF NOT EXISTS trg_projects_brain_zero_next_steps
+    CREATE TRIGGER IF NOT EXISTS trg_projects_brain_zero_open_next_steps
     BEFORE UPDATE OF project_type ON projects
     WHEN NEW.project_type = 'brain_context'
       AND EXISTS (
         SELECT 1 FROM memory_items
         WHERE project = NEW.name
+          AND status NOT IN (${closedStatuses})
           AND trim(COALESCE(next_steps_json, '[]')) NOT IN ('', '[]', 'null')
       )
     BEGIN
@@ -737,18 +742,6 @@ function createOpenLoopsTriggers(raw: Database.Database): void {
         AND created_by = 'system'
         AND json_extract(context_json, '$.dutyType') IS NOT NULL;
 
-    CREATE TRIGGER IF NOT EXISTS trg_loop_events_append_only_update
-    BEFORE UPDATE ON loop_events
-    BEGIN
-      SELECT RAISE(ABORT, 'LOOP_EVENTS_APPEND_ONLY');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS trg_loop_events_append_only_delete
-    BEFORE DELETE ON loop_events
-    BEGIN
-      SELECT RAISE(ABORT, 'LOOP_EVENTS_APPEND_ONLY');
-    END;
-
     CREATE TRIGGER IF NOT EXISTS trg_approval_records_append_only_update
     BEFORE UPDATE ON approval_records
     BEGIN
@@ -761,28 +754,21 @@ function createOpenLoopsTriggers(raw: Database.Database): void {
       SELECT RAISE(ABORT, 'APPROVAL_RECORDS_APPEND_ONLY');
     END;
 
-    CREATE TRIGGER IF NOT EXISTS trg_project_events_append_only_update
-    BEFORE UPDATE ON project_events
+    -- History can't be rewritten. Only its project may change, when that one is merged,
+    -- and it can go only when its project is gone.
+    CREATE TRIGGER IF NOT EXISTS trg_project_events_append_only
+    BEFORE UPDATE OF id, event_uid, idempotency_key, event_type, actor_uid, actor_kind,
+      authorization_policy_uid, authorization_policy_version, payload_json, result_json, created_at
+    ON project_events
     BEGIN
       SELECT RAISE(ABORT, 'PROJECT_EVENTS_APPEND_ONLY');
     END;
 
-    CREATE TRIGGER IF NOT EXISTS trg_project_events_append_only_delete
+    CREATE TRIGGER IF NOT EXISTS trg_project_events_kept_with_project
     BEFORE DELETE ON project_events
+    WHEN EXISTS (SELECT 1 FROM projects WHERE project_uid = OLD.project_uid)
     BEGIN
       SELECT RAISE(ABORT, 'PROJECT_EVENTS_APPEND_ONLY');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS trg_gate_events_append_only_update
-    BEFORE UPDATE ON gate_events
-    BEGIN
-      SELECT RAISE(ABORT, 'GATE_EVENTS_APPEND_ONLY');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS trg_gate_events_append_only_delete
-    BEFORE DELETE ON gate_events
-    BEGIN
-      SELECT RAISE(ABORT, 'GATE_EVENTS_APPEND_ONLY');
     END;
 
     CREATE TRIGGER IF NOT EXISTS trg_migration_ledger_append_only_update

@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { slugify } from '../rules/naming.js';
-import type { MemoryItem } from '../types/index.js';
+import type { MemoryItem, MemoryUpdates } from '../types/index.js';
 import type {
   GraphifyBuildMode,
   GraphifyProjectState,
@@ -9,6 +9,7 @@ import type {
   UpsertGraphifyProjectStateInput,
 } from '../types/graphify.js';
 import type { GraphifyProjectBuildResult } from './graphify-build.service.js';
+import { isOpenLoop } from './open-loop-reader.service.js';
 
 export interface GraphifyBuildQueueTimers {
   setTimeout(callback: () => void, delayMs: number): unknown;
@@ -545,7 +546,7 @@ export function shouldTriggerGraphifyBuildForWatchEvent(input: {
 
 export function shouldMarkGraphifyStaleForMemoryChange(
   item: MemoryItem,
-  updates?: Partial<MemoryItem>,
+  updates?: MemoryUpdates,
 ): boolean {
   if (STALE_MEMORY_TYPES.has(item.memoryType)) {
     return true;
@@ -553,6 +554,7 @@ export function shouldMarkGraphifyStaleForMemoryChange(
 
   if (updates && (
     updates.nextSteps !== undefined ||
+    updates.openLoop !== undefined ||
     updates.snoozedUntil !== undefined ||
     updates.outcome !== undefined ||
     updates.status !== undefined
@@ -560,13 +562,13 @@ export function shouldMarkGraphifyStaleForMemoryChange(
     return true;
   }
 
-  return item.status === 'active' && item.nextSteps.length > 0;
+  return isOpenLoop(item);
 }
 
 export function markGraphifyProjectStaleForMemoryChange(
   projectStore: GraphifyBuildQueueProjectStore,
   item: MemoryItem,
-  updates?: Partial<MemoryItem>,
+  updates?: MemoryUpdates,
 ): GraphifyBuildQueueStaleResult {
   if (!shouldMarkGraphifyStaleForMemoryChange(item, updates)) {
     return {

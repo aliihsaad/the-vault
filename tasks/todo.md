@@ -1,3 +1,51 @@
+# Agent reports (2027-01-02)
+
+Design: `docs/superpowers/specs/2027-01-02-agent-reports-design.md`
+
+## Plan
+
+- [x] Core: one row per problem, counted, with what the user decided. Forget old failures nobody decided about
+- [x] MCP: `vault_report`, and every failed call recorded after its reply, wrong fields and unknown tools too
+- [x] CLI: `vault reports`, and reported wrong answers in `vault recall-check`
+- [x] App: Reports under Reviews, and in the overview
+- [x] Skills, README, changelog, CLAUDE.md, protocol spec
+- [x] Look at it in the real app, on a small made-up vault, and measure on a copy of a real one
+- [ ] Try real Claude and Codex sessions with the new skills
+
+## Review
+
+- In the real app: 5 reports in the overview and under Reviews, decided, copied as text, opened again, and the right memory opened from a report.
+- On a private copy of a real vault with nearly 5,000 memories: recording a failed call takes about 2.4 ms, after the agent has its reply.
+  200 failures of 20 tools became 20 reports.
+
+# Simple open loops (2027-01-01)
+
+Design: `docs/superpowers/specs/2027-01-01-simple-open-loops-design.md`
+
+## Plan
+
+- [x] One kind of loop: a memory someone marked with `open_loop`, with a next step
+- [x] Quiet after 30 days without a touch: off the list, still counted
+- [x] Hints for closing: `may_close` after a save, `maybe_finished_by` in lists, a review list in the app
+- [x] Remove dedicated loops, evidence, snooze requests and gates (13 MCP tools)
+- [x] Upgrade: keep what v0.7 listed, turn dedicated loops into memories, back up first
+- [x] Skills, README, changelog, CLAUDE.md, protocol spec
+- [x] Look at the Loops page in the real app, with the upgrade on a copy of a real vault
+- [ ] Try the installer, and real Claude and Codex sessions with the new skills
+
+## Review
+
+Tried on a private copy of a real vault with 4,876 memories:
+
+- 249 loops afterwards, 112 on the list and 137 quiet. 133 look finished because a later memory links to them or replaces them.
+- No memory is gone, and the 3 dedicated loops are memories with their full text.
+- The first clean-up after the upgrade moved nothing. 85 old, little used memories stay because they are promoted or protected in another way.
+- `may_close` first guessed by similar words too. That gave a hint at 340 of 380 real saves, mostly for the wrong loop, so now only links and replacements count.
+- `may_replace` guessed by words in the same way: a hint at 234 of 400 real saves. It counted how many words of the new memory
+  an older one has anywhere, and a long one has them all. Now it names what the text says it replaces, what says nearly the same
+  when both are compared, and older versions of a decision or plan. That is a hint at 3 of the 400, and it finds 33 instead of 25
+  of the 34 replacements that memories declare in their text. The same thing told in other words mostly stays unseen now.
+
 # Codex plugin setup (2026-07-23)
 
 ## Plan
@@ -332,3 +380,20 @@ To move to a newer vault-collab, change the commit in `vault-collab-runtime.serv
 
 ## Verified
 502 tests and all type checks.
+
+# Short and exact answers for agents (2027-01-01)
+
+Goal: an agent gets exactly what it asked for, without opening other files, and is never told
+something more surely than Vault knows it.
+
+- [x] Measured first: a typical recall was 36 KB, and facts that only the full text has were missing
+- [x] Compared with open source: Lucene scores short passages (taken over, as an idea), qmd wants a
+      clear lead over the second result (not taken over: a real vault often has several memories on
+      one subject, and then nearly half of the good answers would be lost). No other order of the
+      results was better than the present one in all test vaults
+- [x] "strong" needs the words in one place (`passage.service.ts`). Copies and same decisions keep
+      their own limit of 40%
+- [x] The passage that answers comes along, never from a memory that was replaced
+- [x] One answer in full, two excerpts, the rest one line each (`memory-rows.ts`, `recall-replies.ts`)
+- [x] Briefing, loops, find, latest and projects in short, without cutting anything silently
+- [x] Both skills, README and changelog

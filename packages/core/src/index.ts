@@ -7,13 +7,31 @@ export { Vault } from './vault.js';
 // Types
 export type {
   MemoryItem,
+  MemoryUpdates,
   SaveMemoryInput,
   SaveMemoryResult,
   FindMemoryQuery,
   RecallQuery,
   MemoryPack,
+  OpenLoopIdentity,
   MemoryItemDetail,
-  RankedCandidate,
+  MemoryReference,
+  SimilarMemory,
+  MemoryDraft,
+  ListedMemory,
+  MemoryText,
+  MemoryHistory,
+  MemoryVersion,
+  MemoryVersionSummary,
+  RestoredMemory,
+  WrittenMemory,
+  FileCheckResult,
+  MatchStrength,
+  RecallCheck,
+  RecallCheckOptions,
+  RecallMatch,
+  StillWrongQuestion,
+  UnclearQuestion,
   Project,
   CreateProjectInput,
   ActorContext,
@@ -26,22 +44,10 @@ export type {
   ConvertProjectTypeInput,
   ProjectClassificationReport,
   ProjectClassificationResult,
-  TransitionProjectLifecycleInput,
-  ProjectLifecycleTransitionResult,
   Tag,
   MemoryLink,
   ActivityLogEntry,
   VaultSettings,
-  VaultTask,
-  TaskProviderAttemptError,
-  TaskResultMetadata,
-  CreateTaskInput,
-  FindTaskQuery,
-  TaskQueueStats,
-  DuplicateMatch,
-  DuplicateDetectionResult,
-  AgentDutyScheduleTask,
-  AgentDutyScheduleResult,
   MergeMemoryItemsResult,
   AgentDutyMaintenanceResult,
   StaleArchivalOptions,
@@ -54,12 +60,20 @@ export type {
   DecideProjectProposalInput,
   DecideProjectProposalResult,
   FindProjectProposalsQuery,
+  AgentReport,
+  DecideReportInput,
+  FailedCall,
+  FindReportsQuery,
+  ReportProblemInput,
+  MergeProjectInput,
   MergeProjectResult,
+  ProjectMergePlan,
+  MemoryDeletionPlan,
+  DeleteMemoriesInput,
+  DeleteMemoriesResult,
   ProjectReviewOptions,
   ProjectReviewResult,
   ProjectReviewSkipReason,
-  ModelRouteConfig,
-  ModelRoutingTable,
   OpenLoop,
   OpenLoopBucket,
   ResolveLoopInput,
@@ -73,33 +87,8 @@ export type {
   ResolveLoopBatchFailure,
   ResolveLoopBatchFailureReason,
   ResolveLoopBatchResult,
-  DedicatedOpenLoop,
-  LoopEvidenceReference,
-  AddLoopEvidenceReferenceInput,
-  CreateOpenLoopInput,
-  CreateOpenLoopResult,
-  OpenLoopMutationResult,
-  ListDedicatedOpenLoopsInput,
-  ListDedicatedOpenLoopsResult,
-  CountDedicatedOpenLoopsInput,
-  CountDedicatedOpenLoopsResult,
-  TransitionOpenLoopInput,
-  AddLoopEvidenceInput,
-  ResolveOpenLoopInput,
-  ResolveOpenLoopResult,
-  RecoverOpenLoopInput,
-  RequestLoopSnoozeInput,
-  DecideLoopSnoozeInput,
-  RequestLoopSnoozeResult,
   ApprovalRequest,
   ApprovalRecord,
-  SnoozeDecisionResult,
-  ProjectGateReasonCode,
-  EvaluateProjectGateInput,
-  ProjectGateResult,
-  LegacyLoopCandidate,
-  LegacyLoopCandidateReport,
-  OpenLoopShadowTelemetry,
 } from './types/index.js';
 
 export {
@@ -108,6 +97,16 @@ export {
   isOpenLoopServiceError,
 } from './services/open-loop-errors.js';
 export type { OpenLoopReasonCode } from './services/open-loop-errors.js';
+
+export { isDiscarded } from './services/discarded.js';
+export { isOpenLoop } from './services/open-loop-reader.service.js';
+export { describeFileCheck } from './services/memory-file-check.service.js';
+export { describeProjectMerge } from './services/project-merge-summary.js';
+export { describeReports } from './services/report-summary.js';
+export { quote } from './utils/quote.js';
+export { closestProjectNames } from './services/project-lookup.service.js';
+export { closestMatches } from './utils/closest-match.js';
+export { InvalidDateError } from './utils/date-input.js';
 
 export {
   assertAuthorized,
@@ -129,68 +128,29 @@ export {
   convertProjectType,
 } from './services/project-classification.service.js';
 
-export {
-  addLoopEvidence,
-  countDedicatedOpenLoops,
-  createOpenLoop,
-  expireDueSnoozes,
-  getOpenLoop,
-  listDedicatedOpenLoops,
-  recoverOpenLoop,
-  resolveOpenLoop,
-  resumeDependencySnooze,
-  transitionOpenLoop,
-} from './services/open-loop.service.js';
-export type { OpenLoopMutationHooks } from './services/open-loop.service.js';
-
-export {
-  decideLoopSnooze,
-  requestLoopSnooze,
-} from './services/loop-snooze.service.js';
-
-export {
-  evaluateProjectGate,
-  evaluateProjectGateSnapshot,
-} from './services/project-gate.service.js';
-
-export { transitionProjectLifecycle } from './services/project-lifecycle.service.js';
-
-export {
-  getOpenLoopShadowTelemetry,
-  inventoryLegacyLoopCandidates,
-} from './services/open-loop-migration.service.js';
-
 // Controlled values
 export {
   MEMORY_TYPES,
   ROUTINE_TYPES,
   STATUS_VALUES,
+  STATUS_INPUT_VALUES,
   PRIORITY_VALUES,
   SOURCE_APPS,
   LINK_TYPES,
   PROJECT_LINK_TYPES,
   PROPOSAL_TYPES,
   PROPOSAL_STATUSES,
+  REPORT_KINDS,
+  REPORT_STATUSES,
   ACTION_TYPES,
+  LOOP_QUIET_DAYS,
   MEMORY_TYPE_PRIORITY,
   PRIORITY_BOOST,
-  TASK_TYPES,
-  TASK_STATUSES,
-  TASK_PRIORITIES,
   OUTCOME_VALUES,
   PROJECT_TYPES,
-  PROJECT_LIFECYCLE_STATES,
   AUTHORIZATION_POLICY_MODES,
   AUTHORIZATION_ACTIONS,
   ACTOR_KINDS,
-  LOOP_STATES,
-  NONTERMINAL_LOOP_STATES,
-  LOOP_OUTCOMES,
-  LOOP_PRIORITIES,
-  LOOP_BLOCKING_SCOPES,
-  LOOP_TRIGGER_KINDS,
-  LOOP_EVENT_TYPES,
-  WORK_INTENTS,
   EVIDENCE_KINDS,
   APPROVAL_DECISIONS,
 } from './rules/controlled-values.js';
@@ -217,6 +177,7 @@ export type {
   MemoryType,
   RoutineType,
   StatusValue,
+  StatusInput,
   PriorityValue,
   SourceApp,
   LinkType,
@@ -224,22 +185,11 @@ export type {
   ProposalType,
   ProposalStatus,
   ActionType,
-  TaskType,
-  TaskStatus,
-  TaskPriority,
   OutcomeValue,
   ProjectType,
-  ProjectLifecycleState,
   AuthorizationPolicyMode,
   AuthorizationAction,
   ActorKind,
-  LoopState,
-  LoopOutcome,
-  LoopPriority,
-  LoopBlockingScope,
-  LoopTriggerKind,
-  LoopEventType,
-  WorkIntent,
   EvidenceKind,
   ApprovalDecision,
 } from './rules/controlled-values.js';
@@ -581,25 +531,12 @@ export {
   FindMemoryQuerySchema,
   RecallQuerySchema,
   UpdateMemoryInputSchema,
-  CreateTaskInputSchema,
-  FindTaskQuerySchema,
   ResolveLoopInputSchema,
   ActorContextSchema,
   CreateProjectInputSchema,
   ProjectClassificationConfigSchema,
   ClassifyProjectInputSchema,
   ConvertProjectTypeInputSchema,
-  CreateOpenLoopInputSchema,
-  ListDedicatedOpenLoopsInputSchema,
-  CountDedicatedOpenLoopsInputSchema,
-  TransitionOpenLoopInputSchema,
-  AddLoopEvidenceReferenceInputSchema,
-  AddLoopEvidenceInputSchema,
-  ResolveOpenLoopInputSchema,
-  RecoverOpenLoopInputSchema,
-  RequestLoopSnoozeInputSchema,
-  DecideLoopSnoozeInputSchema,
-  EvaluateProjectGateInputSchema,
 } from './rules/validation.js';
 
 export {
@@ -611,70 +548,8 @@ export {
   seedOpenLoopPolicies,
 } from './services/open-loop-policy.service.js';
 
-// Model routing
-export {
-  DEFAULT_MODEL_ROUTING,
-  resolveModelRoute,
-  mergeRoutingTable,
-} from './rules/model-routing.js';
-
 // Naming helpers
 export { slugify } from './rules/naming.js';
 
 // Config
 export { DEFAULT_VAULT_ROOT } from './config/vault-root.js';
-
-// Enrichment
-export { detectDuplicates } from './services/enrichment.service.js';
-export {
-  OpenRouterClient,
-  OpenAICompatibleClient,
-  FailoverEnrichmentClient,
-  EnrichmentError,
-  createProviderClient,
-  normalizeProviderBaseUrl,
-  isProviderConfigUsable,
-  AI_PROVIDER_IDS,
-} from './services/openrouter-client.js';
-export type {
-  AiProviderId,
-  AiProviderConfig,
-  AiProviderChain,
-  OpenAICompatibleClientOptions,
-  ProviderModelSummary,
-} from './services/openrouter-client.js';
-export {
-  getAiProviderDisplayName,
-  getPrimaryProviderId,
-  getFallbackProviderId,
-  getEnrichmentModelKey,
-  getRoutingTableKey,
-  resolveAiProviderSettings,
-} from './config/settings.js';
-export type {
-  EnrichmentModelSettingKey,
-  ResolvedAiProviderSettings,
-} from './config/settings.js';
-export { TaskExecutor } from './services/task-executor.js';
-export type { TaskRunnerClaim } from './services/task-runner.service.js';
-export type {
-  TaskExecutorEvent,
-  TaskExecutorEventType,
-  TaskExecutorOptions,
-  TaskExecutorStatus,
-} from './services/task-executor.js';
-export type { StaleTaskRecoveryResult } from './services/task.service.js';
-export { applyDutyTaskResult, parseDutySuggestion } from './services/duty-apply.service.js';
-export type { DutyApplyResult } from './services/duty-apply.service.js';
-export type {
-  EnrichmentClient,
-  CompletionParams,
-  CompletionResult,
-  ImageGenerationParams,
-  GeneratedImage,
-  ImageGenerationResult,
-} from './services/openrouter-client.js';
-
-// Portable crypto (shared secret access between desktop + MCP server)
-export { portableEncrypt, portableDecrypt } from './utils/portable-crypto.js';
-export type { PortableEncryptedValue } from './utils/portable-crypto.js';

@@ -10,6 +10,7 @@ const ACTION_FILTERS: Array<'all' | VaultActionType> = [
   'update',
   'archive',
   'promote',
+  'demote',
   'error',
 ];
 

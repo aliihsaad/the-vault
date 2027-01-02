@@ -6,6 +6,8 @@ import type {
   GraphifyProjectBuildResult,
   GraphifyRecallContextResult,
 } from '@the-vault/core';
+import { describeRecall, OTHER_WORDS } from './recall-replies.js';
+import { describeError } from './tool-errors.js';
 
 export const GRAPHIFY_MCP_TOOL_NAMES = [
   'vault_graphify_status',
@@ -29,6 +31,7 @@ type ToolRegistrar = (
 export type GraphifyMcpServerLike = object;
 
 export interface GraphifyMcpVaultLike {
+  requireProject(name: string): { name: string };
   recordGraphifyToolActivity?(input: GraphifyMcpActivityInput): void;
   getGraphifyRuntimeConfig(): unknown;
   getGraphifyUpdateCheck?(): unknown;
@@ -111,6 +114,8 @@ export function registerGraphifyMcpTools(
 ): void {
   const registerTool = getToolRegistrar(server);
   const buildRunner = options.buildRunner ?? runGraphifyBuildProcess;
+  // The graph code takes any name, so a typo would read as "no source folder".
+  const knownProject = (value: unknown) => vault.requireProject(readRequiredString(value, 'project')).name;
 
   registerTool(
     'vault_graphify_status',
@@ -120,8 +125,10 @@ export function registerGraphifyMcpTools(
       history_limit: z.number().optional().describe('Max build history rows when project is provided (default: 5)'),
     },
     async (args) => {
-      const project = readOptionalString(args.project);
-      return jsonResult(() => ({
+      const requested = readOptionalString(args.project);
+      return jsonResult(() => {
+        const project = requested ? knownProject(requested) : undefined;
+        return {
           runtime: vault.getGraphifyRuntimeConfig(),
           // Last persisted installed-vs-PyPI check (written by the desktop Settings
           // panel); lets agents see runtime drift without any network call here.
@@ -129,12 +136,13 @@ export function registerGraphifyMcpTools(
           project: project ? vault.getGraphifyProjectStatus(project) : null,
           artifacts: project ? vault.getGraphifyArtifacts(project) : null,
           build_history: project ? vault.getGraphifyBuildHistory(project, readOptionalNumber(args.history_limit) ?? 5) : [],
-        }), {
+        };
+      }, {
           vault,
           toolName: 'vault_graphify_status',
-          project,
+          project: requested,
           actionType: 'recall',
-          message: () => project ? `Checked Graphify status for ${project}` : 'Checked Graphify runtime status',
+          message: () => requested ? `Checked Graphify status for ${requested}` : 'Checked Graphify runtime status',
           metadata: (value) => {
             const result = value as {
               runtime?: { runtimeMode?: unknown };
@@ -161,17 +169,15 @@ export function registerGraphifyMcpTools(
       project: z.string().describe('Project name'),
       build_id: z.string().optional().describe('Optional deterministic build id for tests or manual correlation'),
       build_mode: z.enum(['fast', 'full', 'semantic']).optional().describe('Graphify build mode (default: project setting)'),
-      graphify_command: z.string().optional().describe('Optional graphify executable path or command'),
     },
     async (args) => {
       const projectForActivity = readOptionalString(args.project);
       return jsonResult(async () => {
-      const project = readRequiredString(args.project, 'project');
+      const project = knownProject(args.project);
       const build = await vault.buildGraphifyProjectGraph(project, {
         commandRunner: buildRunner,
         buildId: readOptionalString(args.build_id),
         buildMode: readOptionalBuildMode(args.build_mode),
-        graphifyCommand: readOptionalString(args.graphify_command),
       });
       return {
         success: build.status === 'fresh',
@@ -209,7 +215,7 @@ export function registerGraphifyMcpTools(
       max_bytes: z.number().optional().describe('Maximum graph.json bytes to read (default 64 MB; a tooLarge result states the size needed)'),
     },
     async (args) => graphJsonResult(() => vault.queryGraphifyProjectGraph(
-        readRequiredString(args.project, 'project'),
+        knownProject(args.project),
         {
           query: readRequiredString(args.query, 'query'),
           maxNodes: readOptionalNumber(args.max_nodes),
@@ -238,7 +244,7 @@ export function registerGraphifyMcpTools(
       max_bytes: z.number().optional().describe('Maximum graph.json bytes to read (default 64 MB; a tooLarge result states the size needed)'),
     },
     async (args) => graphJsonResult(() => vault.getGraphifyNode(
-        readRequiredString(args.project, 'project'),
+        knownProject(args.project),
         {
           node: readRequiredString(args.node, 'node'),
           maxNeighbors: readOptionalNumber(args.max_neighbors),
@@ -268,7 +274,7 @@ export function registerGraphifyMcpTools(
       max_bytes: z.number().optional().describe('Maximum graph.json bytes to read (default 64 MB; a tooLarge result states the size needed)'),
     },
     async (args) => graphJsonResult(() => vault.getGraphifyNeighbors(
-        readRequiredString(args.project, 'project'),
+        knownProject(args.project),
         {
           nodeId: readRequiredString(args.node_id, 'node_id'),
           depth: readOptionalNumber(args.depth),
@@ -300,7 +306,7 @@ export function registerGraphifyMcpTools(
       max_bytes: z.number().optional().describe('Maximum graph.json bytes to read (default 64 MB; a tooLarge result states the size needed)'),
     },
     async (args) => graphJsonResult(() => vault.getGraphifyShortestPath(
-        readRequiredString(args.project, 'project'),
+        knownProject(args.project),
         {
           from: readRequiredString(args.from, 'from'),
           to: readRequiredString(args.to, 'to'),
@@ -331,7 +337,7 @@ export function registerGraphifyMcpTools(
       max_bytes: z.number().optional().describe('Maximum graph.json bytes to read (default 64 MB; a tooLarge result states the size needed)'),
     },
     async (args) => graphJsonResult(() => vault.explainGraphifyImpact(
-        readRequiredString(args.project, 'project'),
+        knownProject(args.project),
         {
           query: readRequiredString(args.query, 'query'),
           maxFiles: readOptionalNumber(args.max_files),
@@ -352,13 +358,13 @@ export function registerGraphifyMcpTools(
 
   registerTool(
     'vault_recall_with_graph_context',
-    'Combine Vault memory recall with optional Graphify graph context, returning budgeted likely files, central nodes, paths, report snippets, freshness warnings, and next file reads.',
+    'Combine Vault memory recall with optional Graphify graph context, returning budgeted likely files, central nodes, paths, report snippets, freshness warnings, and next file reads. recall is the same as the reply of vault_recall_context.',
     {
       project: z.string().describe('Project name'),
-      subject: z.string().optional().describe('Memory subject to match'),
-      keywords: z.array(z.string()).optional().describe('Memory keywords to match'),
-      tags: z.array(z.string()).optional().describe('Memory tags to match'),
-      query_text: z.string().optional().describe('Natural language query text'),
+      subject: z.string().optional().describe('What the question is about'),
+      keywords: z.array(z.string()).optional().describe(OTHER_WORDS),
+      tags: z.array(z.string()).optional().describe('More words to look for. They do not filter'),
+      query_text: z.string().optional().describe('The question, in natural language'),
       limit: z.number().optional().describe('Max Vault recall results'),
       max_tokens: z.number().optional().describe('Approximate maximum context budget'),
       max_files: z.number().optional().describe('Maximum suggested files/tests'),
@@ -384,7 +390,7 @@ export function registerGraphifyMcpTools(
       logActivity: true,
       sourceClient: 'mcp',
       toolName: 'vault_recall_with_graph_context',
-    }))),
+    }), readRequiredString(args.project, 'project'))),
   );
 }
 
@@ -454,7 +460,7 @@ async function jsonResult(
     return {
       content: [{
         type: 'text' as const,
-        text: JSON.stringify(value, null, 2),
+        text: JSON.stringify(value),
       }],
     };
   } catch (error) {
@@ -468,8 +474,8 @@ async function jsonResult(
         type: 'text' as const,
         text: JSON.stringify({
           success: false,
-          error: error instanceof Error ? error.message : String(error),
-        }, null, 2),
+          error: describeError(error),
+        }),
       }],
       isError: true,
     };
@@ -581,11 +587,6 @@ function readOptionalBuildMode(value: unknown): 'fast' | 'full' | 'semantic' | u
 // without changing any core type or behavior (compaction happens only at the MCP
 // serialization boundary).
 
-const RECALL_TOP_MATCH_CAP = 5;
-const RECALL_BUCKET_CAP = 3;
-const RECALL_OPEN_LOOP_CAP = 5;
-const RECALL_SUMMARY_CHARS = 220;
-
 // Result-array keys whose elements are graph nodes / edges / impact files. Used to
 // compact the five graph tools uniformly while preserving all other fields and the
 // camelCase shape the activity-metadata reader and existing tests rely on.
@@ -668,22 +669,11 @@ function graphJsonResult(
   return jsonResult(async () => compactGraphResult(await build()), activity);
 }
 
-function truncateSummary(value: string | null | undefined, maxChars: number): string | null {
-  if (!value) {
-    return null;
-  }
-  const normalized = value.replace(/\s+/g, ' ').trim();
-  if (normalized.length <= maxChars) {
-    return normalized;
-  }
-  return `${normalized.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-}
-
-function formatRecallWithGraphContext(value: unknown): Record<string, unknown> {
+function formatRecallWithGraphContext(value: unknown, askedProject?: string): Record<string, unknown> {
   const context = value as GraphifyRecallContextResult;
   const graph = context.graph;
   return {
-    recall: formatRecallPack(context.recall),
+    recall: describeRecall(context.recall, askedProject),
     graph: {
       used: graph.used,
       status: graph.status,
@@ -713,43 +703,5 @@ function formatRecallWithGraphContext(value: unknown): Record<string, unknown> {
     suggested_next_file_reads: context.suggestedNextFileReads,
     warnings: context.warnings,
     budget: context.budget,
-  };
-}
-
-function formatRecallPack(pack: GraphifyRecallContextResult['recall']): Record<string, unknown> {
-  return {
-    total_candidates: pack.totalCandidates,
-    top_score: pack.topScore,
-    context_summary: truncateSummary(pack.contextSummary, RECALL_SUMMARY_CHARS),
-    top_matches: pack.topMatches.slice(0, RECALL_TOP_MATCH_CAP).map((match) => ({
-      ...briefMemoryItem(match.item),
-      score: match.score,
-    })),
-    decisions: pack.decisions.slice(0, RECALL_BUCKET_CAP).map(briefMemoryItem),
-    plans: pack.plans.slice(0, RECALL_BUCKET_CAP).map(briefMemoryItem),
-    open_loops: pack.openLoops.slice(0, RECALL_OPEN_LOOP_CAP).map((loop) => ({
-      uid: loop.itemUid,
-      title: loop.title,
-      next_steps: loop.nextSteps,
-      days_open: loop.daysOpen,
-    })),
-    // Lower-signal buckets are summarized as counts instead of dumped in full.
-    bucket_counts: {
-      related: pack.related.length,
-      proactive: pack.proactive.length,
-      summaries: pack.summaries.length,
-      other: pack.other.length,
-    },
-  };
-}
-
-function briefMemoryItem(item: GraphifyRecallContextResult['recall']['topMatches'][number]['item']): Record<string, unknown> {
-  return {
-    uid: item.itemUid,
-    title: item.title,
-    memory_type: item.memoryType,
-    subject: item.subject,
-    summary: truncateSummary(item.summary, RECALL_SUMMARY_CHARS),
-    tags: item.tags,
   };
 }

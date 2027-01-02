@@ -38,13 +38,18 @@ export const memoryItems = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date().toISOString()),
     lastAccessedAt: text('last_accessed_at'),
+    // Up to v0.7 this counted nearly every recall. It no longer grows, but still
+    // protects memories from being archived.
     accessCount: integer('access_count').notNull().default(0),
-    // Open-loops snooze: if set and in the future, the item is hidden from
-    // the open-loops panel. Filter-only — no schema impact on recall.
+    // Times the memory was opened or really matched a question.
+    useCount: integer('use_count').notNull().default(0),
+    // Until then an open loop is left out of the lists.
     snoozedUntil: text('snoozed_until'),
     // Resolution outcome: set by vault_resolve_loop. One of fixed, won't_fix,
     // obsolete, duplicate. Null until the loop is closed.
     outcome: text('outcome'),
+    // Someone said that this must be finished later.
+    openLoop: integer('open_loop', { mode: 'boolean' }).notNull().default(false),
   },
   (table) => [
     index('idx_memory_items_project').on(table.project),
@@ -57,7 +62,33 @@ export const memoryItems = sqliteTable(
     index('idx_memory_items_updated_at').on(table.updatedAt),
     index('idx_memory_items_snoozed_until').on(table.snoozedUntil),
     index('idx_memory_items_outcome').on(table.outcome),
+    index('idx_memory_items_open_loop').on(table.openLoop),
   ],
+);
+
+// ---------------------------------------------------------------------------
+// memory_versions — The text a change replaced. Written by a trigger only, see
+// createHistorySchema in connection.ts. Null: this field didn't change then.
+// ---------------------------------------------------------------------------
+export const memoryVersions = sqliteTable(
+  'memory_versions',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    itemUid: text('item_uid').notNull(),
+    replacedAt: text('replaced_at').notNull(),
+    // Null when a Vault process from before the history made the change.
+    replacedBy: text('replaced_by'),
+    title: text('title'),
+    subject: text('subject'),
+    summary: text('summary'),
+    // Empty: there was no full text.
+    content: text('content'),
+    nextStepsJson: text('next_steps_json'),
+    keywordsJson: text('keywords_json'),
+    tagsJson: text('tags_json'),
+    relatedFilesJson: text('related_files_json'),
+  },
+  (table) => [index('idx_memory_versions_item').on(table.itemUid, table.id)],
 );
 
 // ---------------------------------------------------------------------------
@@ -184,6 +215,31 @@ export const memoryLinks = sqliteTable('memory_links', {
 });
 
 // ---------------------------------------------------------------------------
+// agent_reports — one row per problem, see report.service.ts
+// ---------------------------------------------------------------------------
+export const agentReports = sqliteTable('agent_reports', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  reportUid: text('report_uid').unique().notNull(),
+  /** The same for the same problem. */
+  fingerprint: text('fingerprint').unique().notNull(),
+  isAutomatic: integer('is_automatic', { mode: 'boolean' }).notNull(),
+  kind: text('kind').notNull(),
+  tool: text('tool'),
+  whatHappened: text('what_happened').notNull(),
+  expected: text('expected'),
+  question: text('question'),
+  rightItemUid: text('right_item_uid'),
+  project: text('project'),
+  client: text('client').notNull(),
+  vaultVersion: text('vault_version').notNull(),
+  status: text('status').notNull().default('new'),
+  times: integer('times').notNull().default(1),
+  firstAt: text('first_at').notNull(),
+  lastAt: text('last_at').notNull(),
+  decidedAt: text('decided_at'),
+});
+
+// ---------------------------------------------------------------------------
 // activity_logs
 // ---------------------------------------------------------------------------
 export const activityLogs = sqliteTable(
@@ -221,51 +277,6 @@ export const settings = sqliteTable('settings', {
     .notNull()
     .$defaultFn(() => new Date().toISOString()),
 });
-
-// ---------------------------------------------------------------------------
-// tasks — First-class task queue for delegated work
-// ---------------------------------------------------------------------------
-export const tasks = sqliteTable(
-  'tasks',
-  {
-    id: integer('id').primaryKey({ autoIncrement: true }),
-    taskUid: text('task_uid').unique().notNull(),
-    title: text('title').notNull(),
-    taskType: text('task_type').notNull(),
-    status: text('status').notNull().default('pending'),
-    priority: text('priority').notNull().default('normal'),
-    project: text('project'),
-    prompt: text('prompt').notNull(),
-    contextJson: text('context_json').notNull().default('{}'),
-    routedModel: text('routed_model'),
-    resultText: text('result_text'),
-    resultMetadataJson: text('result_metadata_json'),
-    errorMessage: text('error_message'),
-    retryCount: integer('retry_count').notNull().default(0),
-    maxRetries: integer('max_retries').notNull().default(2),
-    parentTaskUid: text('parent_task_uid'),
-    sourceMemoryUid: text('source_memory_uid'),
-    targetMemoryUid: text('target_memory_uid'),
-    idempotencyKey: text('idempotency_key').unique(),
-    createdBy: text('created_by').notNull().default('system'),
-    createdAt: text('created_at')
-      .notNull()
-      .$defaultFn(() => new Date().toISOString()),
-    startedAt: text('started_at'),
-    completedAt: text('completed_at'),
-    updatedAt: text('updated_at')
-      .notNull()
-      .$defaultFn(() => new Date().toISOString()),
-  },
-  (table) => [
-    index('idx_tasks_status').on(table.status),
-    index('idx_tasks_task_type').on(table.taskType),
-    index('idx_tasks_priority').on(table.priority),
-    index('idx_tasks_project').on(table.project),
-    index('idx_tasks_created_at').on(table.createdAt),
-    index('idx_tasks_parent_task_uid').on(table.parentTaskUid),
-  ],
-);
 
 // ---------------------------------------------------------------------------
 // graphify_project_state — Queryable product state for the optional Graphify
@@ -377,80 +388,6 @@ export const evidencePolicies = sqliteTable('evidence_policies', {
   updatedAt: text('updated_at').notNull(),
 });
 
-export const openLoops = sqliteTable(
-  'open_loops',
-  {
-    id: integer('id').primaryKey({ autoIncrement: true }),
-    loopUid: text('loop_uid').unique().notNull(),
-    projectUid: text('project_uid').notNull(),
-    title: text('title').notNull(),
-    commitment: text('commitment').notNull(),
-    deferredReason: text('deferred_reason').notNull(),
-    ownerKind: text('owner_kind').notNull(),
-    ownerReference: text('owner_reference').notNull(),
-    immediateNextAction: text('immediate_next_action').notNull(),
-    triggerKind: text('trigger_kind').notNull(),
-    triggerValue: text('trigger_value').notNull(),
-    currentEvidenceSummary: text('current_evidence_summary').notNull(),
-    closureCriteria: text('closure_criteria').notNull(),
-    evidenceJson: text('evidence_json').notNull().default('[]'),
-    state: text('state').notNull().default('open'),
-    terminalOutcome: text('terminal_outcome'),
-    priority: text('priority').notNull(),
-    blockingScope: text('blocking_scope').notNull().default('project'),
-    dedupeKey: text('dedupe_key').notNull(),
-    sourceMemoryUid: text('source_memory_uid'),
-    sourceTaskUid: text('source_task_uid'),
-    sourceSessionUid: text('source_session_uid'),
-    sourceHandoffUid: text('source_handoff_uid'),
-    externalReference: text('external_reference'),
-    sourceContextJson: text('source_context_json').notNull(),
-    creatingActorUid: text('creating_actor_uid').notNull(),
-    creatingActorKind: text('creating_actor_kind').notNull(),
-    resumeState: text('resume_state'),
-    snoozedUntil: text('snoozed_until'),
-    dependencyTrigger: text('dependency_trigger'),
-    resolutionNote: text('resolution_note'),
-    resolvedAt: text('resolved_at'),
-    version: integer('version').notNull().default(1),
-    createdAt: text('created_at').notNull(),
-    updatedAt: text('updated_at').notNull(),
-  },
-  (table) => [
-    index('idx_open_loops_project_state').on(table.projectUid, table.state),
-    index('idx_open_loops_snooze_expiry').on(table.snoozedUntil),
-    index('idx_open_loops_owner').on(table.ownerKind, table.ownerReference),
-    index('idx_open_loops_priority').on(table.priority),
-    index('idx_open_loops_trigger').on(table.triggerKind, table.triggerValue),
-  ],
-);
-
-export const loopEvents = sqliteTable(
-  'loop_events',
-  {
-    id: integer('id').primaryKey({ autoIncrement: true }),
-    eventUid: text('event_uid').unique().notNull(),
-    loopUid: text('loop_uid').notNull(),
-    idempotencyKey: text('idempotency_key').unique().notNull(),
-    eventType: text('event_type').notNull(),
-    actorUid: text('actor_uid').notNull(),
-    actorKind: text('actor_kind').notNull(),
-    authorizationPolicyUid: text('authorization_policy_uid'),
-    authorizationPolicyVersion: integer('authorization_policy_version'),
-    previousState: text('previous_state'),
-    nextState: text('next_state'),
-    payloadJson: text('payload_json').notNull().default('{}'),
-    evidenceReferencesJson: text('evidence_references_json').notNull().default('[]'),
-    resultJson: text('result_json').notNull(),
-    correlationUid: text('correlation_uid'),
-    createdAt: text('created_at').notNull(),
-  },
-  (table) => [
-    index('idx_loop_events_loop').on(table.loopUid, table.createdAt),
-    index('idx_loop_events_type').on(table.eventType),
-  ],
-);
-
 export const approvalRequests = sqliteTable(
   'approval_requests',
   {
@@ -526,29 +463,6 @@ export const projectEvents = sqliteTable(
   (table) => [
     index('idx_project_events_project').on(table.projectUid, table.createdAt),
     index('idx_project_events_type').on(table.eventType),
-  ],
-);
-
-export const gateEvents = sqliteTable(
-  'gate_events',
-  {
-    id: integer('id').primaryKey({ autoIncrement: true }),
-    eventUid: text('event_uid').unique().notNull(),
-    projectUid: text('project_uid').notNull(),
-    relatedLoopUid: text('related_loop_uid'),
-    idempotencyKey: text('idempotency_key').unique().notNull(),
-    workIntent: text('work_intent').notNull(),
-    actorUid: text('actor_uid').notNull(),
-    actorKind: text('actor_kind').notNull(),
-    decision: text('decision').notNull(),
-    reasonCode: text('reason_code').notNull(),
-    blockerUidsJson: text('blocker_uids_json').notNull().default('[]'),
-    resultJson: text('result_json').notNull(),
-    createdAt: text('created_at').notNull(),
-  },
-  (table) => [
-    index('idx_gate_events_project').on(table.projectUid, table.createdAt),
-    index('idx_gate_events_decision').on(table.decision),
   ],
 );
 

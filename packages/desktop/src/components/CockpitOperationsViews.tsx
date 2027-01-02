@@ -25,7 +25,6 @@ import {
   Target,
   Trash2,
   Waypoints,
-  X,
 } from 'lucide-react';
 import {
   Area,
@@ -41,7 +40,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { describeProjectType } from '../project-classification.js';
+import { ProjectClassifyModal } from './ProjectClassifyModal.js';
+import { ProjectDeleteModal } from './ProjectDeleteModal.js';
 import {
+  NO_PROJECT_DESCRIPTION,
   buildActivitySeries,
   buildMemoryTypeMetrics,
   buildMemoryWorkspaceSummary,
@@ -57,7 +60,7 @@ import {
   formatCompactNumber,
   getOperationalAnalyticsDateFrom,
   getRecallAnalyticsDateFrom,
-  getRecallPackingSettings,
+  matchesStatusFilter,
   OPERATIONAL_ANALYTICS_DAYS,
   OPERATIONAL_ANALYTICS_LOG_LIMIT,
   partitionProjectCockpitRows,
@@ -66,11 +69,13 @@ import {
 } from '../cockpit-metrics.js';
 import {
   buildLoopControlModel,
+  describeFinisher,
   type LoopControlRow,
   type LoopControlRoutineFilter,
 } from '../open-loop-ui.js';
 import { requestGraphifyArtifactUrl } from '../graphify-artifact-url.js';
 import { buildGraphifyProjectGraphViewModel } from '../graphify-view-model.js';
+import { FinishedLoopsReview } from './FinishedLoopsReview.js';
 import { MemoryGraphCanvas } from './MemoryGraphCanvas.js';
 import type {
   GraphifyArtifactDiscoveryResult,
@@ -98,8 +103,7 @@ export function ProjectsOperationsView({
   const [loading, setLoading] = useState(true);
   const [projectSearch, setProjectSearch] = useState('');
   const [deleteCandidate, setDeleteCandidate] = useState<ProjectCockpitRow | null>(null);
-  const [deletingProjectSlug, setDeletingProjectSlug] = useState<string | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [classifyCandidate, setClassifyCandidate] = useState<ProjectCockpitRow | null>(null);
 
   useEffect(() => {
     void hydrate();
@@ -133,32 +137,6 @@ export function ProjectsOperationsView({
     ]);
   }
 
-  async function confirmDeleteProject() {
-    if (!deleteCandidate) {
-      return;
-    }
-
-    setDeletingProjectSlug(deleteCandidate.slug);
-    setDeleteError(null);
-    try {
-      const response = await window.vaultAPI.mergeProject(deleteCandidate.slug, DELETE_PROJECT_TARGET_SLUG, {
-        decidedBy: 'desktop',
-        relocateFiles: true,
-      });
-      if (!response.success) {
-        setDeleteError(response.error ?? `Failed to delete ${deleteCandidate.name}`);
-        return;
-      }
-
-      setDeleteCandidate(null);
-      await refreshAll();
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : `Failed to delete ${deleteCandidate.name}`);
-    } finally {
-      setDeletingProjectSlug(null);
-    }
-  }
-
   const rows = useMemo(
     () => buildProjectCockpitRows({
       projects: vaultStatus?.projects || [],
@@ -181,7 +159,7 @@ export function ProjectsOperationsView({
         label="Projects"
         title="Project radar"
         text="Work projects and brain contexts are intentionally separated so delivery activity never looks like durable agent memory."
-        chips={[`${visibleRows.length}/${rows.length} visible`, `${groupedRows.workProjects.length} work projects`, `${groupedRows.brains.length} brains`, `${activeWorkspaces} linked workspaces`]}
+        chips={[`${visibleRows.length}/${rows.length} visible`, `${groupedRows.workProjects.length} work projects`, `${groupedRows.brains.length} brains`, ...(groupedRows.unclassified.length > 0 ? [`${groupedRows.unclassified.length} unclassified`] : []), `${activeWorkspaces} linked workspaces`]}
         onRefresh={() => void refreshAll()}
         loading={loading}
       />
@@ -210,17 +188,24 @@ export function ProjectsOperationsView({
             <div className="empty-state">No projects match the current search.</div>
           ) : (
             <div className="ops-project-groups">
+              {visibleGroups.unclassified.length > 0 ? (
+                <ProjectDirectoryGroup
+                  kind="unclassified"
+                  icon={<Tags size={17} />}
+                  title="Unclassified"
+                  description="From an older Vault. Agents can only save here once you choose a type."
+                  rows={visibleGroups.unclassified}
+                  onClassify={setClassifyCandidate}
+                  onDelete={setDeleteCandidate}
+                />
+              ) : null}
               <ProjectDirectoryGroup
                 kind="work"
                 icon={<FolderOpen size={17} />}
                 title="Work projects"
-                description="Execution spaces for repositories, tasks, loops, and delivery."
+                description="Execution spaces for repositories, loops, and delivery."
                 rows={visibleGroups.workProjects}
-                deletingProjectSlug={deletingProjectSlug}
-                onDelete={(row) => {
-                  setDeleteError(null);
-                  setDeleteCandidate(row);
-                }}
+                onDelete={setDeleteCandidate}
               />
               <ProjectDirectoryGroup
                 kind="brain"
@@ -228,11 +213,7 @@ export function ProjectsOperationsView({
                 title="Brains"
                 description="Durable agent memory contexts; ordinary project work stays separate."
                 rows={visibleGroups.brains}
-                deletingProjectSlug={deletingProjectSlug}
-                onDelete={(row) => {
-                  setDeleteError(null);
-                  setDeleteCandidate(row);
-                }}
+                onDelete={setDeleteCandidate}
               />
             </div>
           )}
@@ -242,15 +223,23 @@ export function ProjectsOperationsView({
       {deleteCandidate ? (
         <ProjectDeleteModal
           project={deleteCandidate}
-          deleting={deletingProjectSlug === deleteCandidate.slug}
-          error={deleteError}
-          onCancel={() => {
-            if (!deletingProjectSlug) {
-              setDeleteCandidate(null);
-              setDeleteError(null);
-            }
+          projects={vaultStatus?.projects || []}
+          onClose={() => setDeleteCandidate(null)}
+          onDeleted={async () => {
+            setDeleteCandidate(null);
+            await refreshAll();
           }}
-          onConfirm={() => void confirmDeleteProject()}
+        />
+      ) : null}
+
+      {classifyCandidate ? (
+        <ProjectClassifyModal
+          project={classifyCandidate}
+          onClose={() => setClassifyCandidate(null)}
+          onClassified={async () => {
+            setClassifyCandidate(null);
+            await refreshAll();
+          }}
         />
       ) : null}
     </div>
@@ -273,7 +262,7 @@ export function FilteredMemoryWorkspaceView({
   const [memories, setMemories] = useState<VaultMemory[]>([]);
   const [search, setSearch] = useState('');
   const [projectFilter, setProjectFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | VaultStatusValue>('all');
+  const [statusFilter, setStatusFilter] = useState<VaultStatusFilter>('all');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -297,7 +286,7 @@ export function FilteredMemoryWorkspaceView({
     const haystack = [memory.title, memory.project, memory.subject, memory.summary, ...memory.tags, ...memory.keywords].join(' ').toLowerCase();
     return (!search.trim() || haystack.includes(search.trim().toLowerCase()))
       && (projectFilter === 'all' || memory.project === projectFilter)
-      && (statusFilter === 'all' || memory.status === statusFilter);
+      && matchesStatusFilter(memory, statusFilter);
   });
   const summary = useMemo(() => buildMemoryWorkspaceSummary(memories), [memories]);
   const visibleSummary = useMemo(() => buildMemoryWorkspaceSummary(visible), [visible]);
@@ -422,7 +411,7 @@ export function FilteredMemoryWorkspaceView({
               </label>
               <label className="select-field">
                 <ShieldCheck size={16} />
-                <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as 'all' | VaultStatusValue)}>
+                <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as VaultStatusFilter)}>
                   <option value="all">All statuses</option>
                   <option value="active">active</option>
                   <option value="resolved">resolved</option>
@@ -463,9 +452,15 @@ export function FilteredMemoryWorkspaceView({
   );
 }
 
-export function LoopsOperationsView({ onOpenMemory }: { onOpenMemory?: (itemUid: string) => void }) {
+export function LoopsOperationsView({
+  onOpenMemory,
+}: {
+  onOpenMemory?: (itemUid: string) => void;
+}) {
   const [loops, setLoops] = useState<VaultOpenLoop[]>([]);
-  const [shadowTelemetry, setShadowTelemetry] = useState<VaultOpenLoopShadowTelemetry | null>(null);
+  const [hidden, setHidden] = useState({ snoozed: 0, quiet: 0 });
+  const [showQuiet, setShowQuiet] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [projectFilter, setProjectFilter] = useState('all');
   const [bucketFilter, setBucketFilter] = useState<'all' | VaultOpenLoopBucket>('all');
   const [routineFilter, setRoutineFilter] = useState<LoopControlRoutineFilter>('all');
@@ -475,17 +470,18 @@ export function LoopsOperationsView({ onOpenMemory }: { onOpenMemory?: (itemUid:
 
   useEffect(() => {
     void hydrate();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showQuiet]);
 
   async function hydrate() {
     setLoading(true);
     try {
-      const [response, telemetryResponse] = await Promise.all([
-        window.vaultAPI.getOpenLoops(),
-        window.vaultAPI.getOpenLoopShadowTelemetry(),
+      const [response, countResponse] = await Promise.all([
+        window.vaultAPI.getOpenLoops({ includeQuiet: showQuiet }),
+        window.vaultAPI.countOpenLoops(),
       ]);
       if (response.success) setLoops(response.data || []);
-      if (telemetryResponse.success) setShadowTelemetry(telemetryResponse.data || null);
+      if (countResponse.success && countResponse.data) setHidden(countResponse.data);
     } finally {
       setLoading(false);
     }
@@ -495,14 +491,19 @@ export function LoopsOperationsView({ onOpenMemory }: { onOpenMemory?: (itemUid:
     const response = await window.vaultAPI.resolveLoop({
       itemUid: loop.itemUid,
       outcome: 'fixed',
-      resolutionNote: 'Resolved from the legacy memory-derived Loops control surface.',
+      resolutionNote: 'Resolved from the Loops screen.',
     });
-    if (response.success) void hydrate();
+    finishAction(response, 'Failed to resolve the loop');
   }
 
   async function snooze(loop: VaultOpenLoop) {
     const snoozedUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const response = await window.vaultAPI.updateMemory(loop.itemUid, { snoozedUntil });
+    finishAction(response, 'Failed to snooze the loop');
+  }
+
+  function finishAction(response: { success: boolean; error?: string }, fallback: string) {
+    setActionError(response.success ? null : response.error || fallback);
     if (response.success) void hydrate();
   }
 
@@ -529,19 +530,13 @@ export function LoopsOperationsView({ onOpenMemory }: { onOpenMemory?: (itemUid:
       <OpsIntro
         label="Loops"
         title="Open-loop control"
-        text="Loop pressure comes from active memories with next steps and stagnant debugging threads. Actions update the underlying memory item."
-        chips={[`${model.metrics.total} open`, `${model.metrics.high} high-priority`, `${model.metrics.stale} stale`]}
+        text="Work that you or an agent marked as unfinished. A loop that nobody touches for 30 days goes quiet: it leaves this list, and nothing is lost."
+        chips={[`${model.metrics.total} open`, `${hidden.snoozed} snoozed`, `${hidden.quiet} quiet`, `${model.metrics.high} high-priority`, `${model.metrics.stale} stale`]}
         onRefresh={() => void hydrate()}
         loading={loading}
       />
 
-      {shadowTelemetry ? (
-        <div className="note-card" role="status">
-          <p>
-            Shadow mode: legacy memory-derived loops {shadowTelemetry.legacyCount}, dedicated v2 loops {shadowTelemetry.dedicatedCount}, divergence {shadowTelemetry.divergence}. Gate enforcement is off.
-          </p>
-        </div>
-      ) : null}
+      <FinishedLoopsReview onClosed={() => void hydrate()} onOpenMemory={onOpenMemory} />
 
       <section className="ops-loop-kpi-grid" aria-label="Loop pressure metrics">
         <LoopKpiCard icon={<Gauge size={18} />} label="Visible queue" value={model.metrics.visible} detail={`${model.metrics.total} active loops loaded`} tone="cyan" />
@@ -566,6 +561,16 @@ export function LoopsOperationsView({ onOpenMemory }: { onOpenMemory?: (itemUid:
                   {bucket === 'all' ? 'All' : bucket}
                 </button>
               ))}
+              {hidden.quiet > 0 ? (
+                <button
+                  type="button"
+                  className={`ops-loop-filter-chip ${showQuiet ? 'active' : ''}`}
+                  aria-pressed={showQuiet}
+                  onClick={() => setShowQuiet((shown) => !shown)}
+                >
+                  {hidden.quiet} quiet
+                </button>
+              ) : null}
             </div>
 
             <div className="ops-loop-filter-row">
@@ -611,6 +616,7 @@ export function LoopsOperationsView({ onOpenMemory }: { onOpenMemory?: (itemUid:
 
         <LoopInspector
           row={model.selected}
+          error={actionError}
           onOpenMemory={onOpenMemory}
           onSnooze={snooze}
           onResolve={resolve}
@@ -681,6 +687,7 @@ function LoopTicket({
           <span>{loop.memoryType}</span>
           <span>score {Math.round(loop.score)}</span>
           {loop.recentlyReferenced ? <span>recent</span> : null}
+          {loop.maybeFinishedBy ? <span>maybe finished</span> : null}
           {loop.tags.slice(0, 2).map((tag) => <span key={tag}>#{tag}</span>)}
         </span>
       </span>
@@ -690,11 +697,13 @@ function LoopTicket({
 
 function LoopInspector({
   row,
+  error,
   onOpenMemory,
   onSnooze,
   onResolve,
 }: {
   row: LoopControlRow | null;
+  error: string | null;
   onOpenMemory?: (itemUid: string) => void;
   onSnooze: (loop: VaultOpenLoop) => Promise<void>;
   onResolve: (loop: VaultOpenLoop) => Promise<void>;
@@ -709,6 +718,7 @@ function LoopInspector({
   }
 
   const { loop, staleness, nextAction, signals, pressure } = row;
+  const finisher = describeFinisher(loop);
 
   return (
     <aside className={`panel ops-loop-inspector ops-loop-inspector-${loop.bucket}`}>
@@ -745,6 +755,8 @@ function LoopInspector({
           <span>Resolve fixed</span>
         </button>
       </div>
+      {finisher ? <div className="note-card"><p>{finisher}</p></div> : null}
+      {error ? <p className="error-text" role="alert">{error}</p> : null}
 
       <div className="ops-loop-inspector-grid">
         <LoopInspectorMetric label="Project" value={loop.project} />
@@ -1200,7 +1212,6 @@ export function GraphOperationsView({
 
 export function RecallOperationsView() {
   const [logs, setLogs] = useState<VaultLogEntry[]>([]);
-  const [settings, setSettings] = useState<VaultSettings | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -1210,23 +1221,17 @@ export function RecallOperationsView() {
   async function hydrate() {
     setLoading(true);
     try {
-      const [logsResponse, settingsResponse] = await Promise.all([
-        window.vaultAPI.getRecentLogs(RECALL_ANALYTICS_LOG_LIMIT, { actionType: 'recall', dateFrom: getRecallAnalyticsDateFrom() }),
-        window.vaultAPI.getAllSettings(),
-      ]);
+      const logsResponse = await window.vaultAPI.getRecentLogs(RECALL_ANALYTICS_LOG_LIMIT, { actionType: 'recall', dateFrom: getRecallAnalyticsDateFrom() });
       if (logsResponse.success) setLogs(logsResponse.data || []);
-      if (settingsResponse.success) setSettings(settingsResponse.data || null);
     } finally {
       setLoading(false);
     }
   }
 
-  const recallPacking = useMemo(() => getRecallPackingSettings(settings), [settings]);
-  const trend = useMemo(() => buildRecallTrend(logs, 14, recallPacking), [logs, recallPacking]);
-  const summary = useMemo(() => buildRecallSummary(logs, recallPacking), [logs, recallPacking]);
+  const trend = useMemo(() => buildRecallTrend(logs, 14), [logs]);
+  const summary = useMemo(() => buildRecallSummary(logs), [logs]);
   const candidateReduction = formatPercent(summary.candidateReductionRatio);
   const latestLabel = formatRelativeTime(summary.latestTimestamp);
-  const packedLimitLabel = `${recallPacking.topMatchLimit} compact / ${recallPacking.detailExpansionLimit} expanded`;
 
   return (
     <div className="ops-layout">
@@ -1238,7 +1243,6 @@ export function RecallOperationsView() {
           `${summary.recallCount} recalls`,
           `${formatCompactNumber(summary.tokensSaved14d)} tokens saved / 14d`,
           `${candidateReduction} candidates pruned`,
-          `packing ${packedLimitLabel}`,
         ]}
         onRefresh={() => void hydrate()}
         loading={loading}
@@ -1257,7 +1261,7 @@ export function RecallOperationsView() {
           icon={<Search size={18} />}
           label="Candidate reduction"
           value={candidateReduction}
-          detail={`${formatCompactNumber(Math.max(summary.totalCandidates - summary.totalReturned, 0))} candidates skipped before prompt packing.`}
+          detail={`${formatCompactNumber(Math.max(summary.totalCandidates - summary.totalReturned, 0))} candidates left out of the answers.`}
         />
         <RecallCtaCard
           tone="green"
@@ -1271,7 +1275,7 @@ export function RecallOperationsView() {
           icon={<Gauge size={18} />}
           label="Signal strength"
           value={summary.averageTopScore.toFixed(1)}
-          detail={`Average top score with ${packedLimitLabel} packing limits.`}
+          detail="Average score of the best match."
         />
       </section>
 
@@ -1281,7 +1285,6 @@ export function RecallOperationsView() {
           <div className="recall-chart-strip" aria-label="Recall chart totals">
             <span><strong>{formatCompactNumber(summary.totalCandidates)}</strong> candidates scanned</span>
             <span><strong>{formatCompactNumber(summary.totalReturned)}</strong> matches surfaced</span>
-            <span><strong>{packedLimitLabel}</strong> current packing</span>
           </div>
           <div className="ops-chart-tall">
             <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1} initialDimension={{ width: 1, height: 1 }}>
@@ -1330,7 +1333,6 @@ export function RecallOperationsView() {
 export function AnalyticsOperationsView() {
   const [logs, setLogs] = useState<VaultLogEntry[]>([]);
   const [latest, setLatest] = useState<VaultMemory[]>([]);
-  const [queueStats, setQueueStats] = useState<VaultTaskQueueStats | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -1340,14 +1342,12 @@ export function AnalyticsOperationsView() {
   async function hydrate() {
     setLoading(true);
     try {
-      const [logsResponse, latestResponse, queueResponse] = await Promise.all([
+      const [logsResponse, latestResponse] = await Promise.all([
         window.vaultAPI.getRecentLogs(OPERATIONAL_ANALYTICS_LOG_LIMIT, { dateFrom: getOperationalAnalyticsDateFrom() }),
         window.vaultAPI.getLatest(undefined, 220),
-        window.vaultAPI.getTaskQueueStats(),
       ]);
       if (logsResponse.success) setLogs(logsResponse.data || []);
       if (latestResponse.success) setLatest(latestResponse.data || []);
-      if (queueResponse.success) setQueueStats(queueResponse.data || null);
     } finally {
       setLoading(false);
     }
@@ -1356,17 +1356,14 @@ export function AnalyticsOperationsView() {
   const activitySeries = useMemo(() => buildActivitySeries(logs, OPERATIONAL_ANALYTICS_DAYS), [logs]);
   const typeMetrics = useMemo(() => buildMemoryTypeMetrics(latest), [latest]);
   const statusMetrics = useMemo(() => buildStatusMetrics(latest), [latest]);
-  const queueTotal = queueStats
-    ? queueStats.pending + queueStats.running + queueStats.completed + queueStats.failed + queueStats.cancelled
-    : 0;
 
   return (
     <div className="ops-layout">
       <OpsIntro
         label="Analytics"
         title="Operational analytics"
-        text="Analytics are assembled from Vault activity logs, loaded memory records, and task queue counters."
-        chips={[`${logs.length} events`, `${latest.length} memories sampled`, `${queueTotal} queue records`]}
+        text="Analytics are assembled from Vault activity logs and loaded memory records."
+        chips={[`${logs.length} events`, `${latest.length} memories sampled`]}
         onRefresh={() => void hydrate()}
         loading={loading}
       />
@@ -1404,24 +1401,6 @@ export function AnalyticsOperationsView() {
                 <strong>{entry.count}</strong>
               </div>
             ))}
-          </div>
-        </div>
-
-        <div className="panel">
-          <PanelHeader icon={<ListChecks size={18} />} title="Task queue" subtitle="Current delegated queue counters." />
-          <div className="ops-side-list">
-            {queueStats ? Object.entries({
-              pending: queueStats.pending,
-              running: queueStats.running,
-              completed: queueStats.completed,
-              failed: queueStats.failed,
-              cancelled: queueStats.cancelled,
-            }).map(([label, value]) => (
-              <div key={label} className="ops-meter-row">
-                <span>{label}</span>
-                <strong>{value}</strong>
-              </div>
-            )) : <div className="empty-state">Task queue metrics are unavailable.</div>}
           </div>
         </div>
       </section>
@@ -1476,23 +1455,21 @@ function PanelHeader({ icon, title, subtitle }: { icon: ReactNode; title: string
   );
 }
 
-const DELETE_PROJECT_TARGET_SLUG = 'the-vault';
-
 function ProjectDirectoryGroup({
   kind,
   icon,
   title,
   description,
   rows,
-  deletingProjectSlug,
+  onClassify,
   onDelete,
 }: {
-  kind: 'work' | 'brain';
+  kind: 'work' | 'brain' | 'unclassified';
   icon: ReactNode;
   title: string;
   description: string;
   rows: ProjectCockpitRow[];
-  deletingProjectSlug: string | null;
+  onClassify?: (row: ProjectCockpitRow) => void;
   onDelete: (row: ProjectCockpitRow) => void;
 }) {
   return (
@@ -1522,7 +1499,8 @@ function ProjectDirectoryGroup({
             <ProjectOpsRow
               key={row.name}
               row={row}
-              deleting={deletingProjectSlug === row.slug}
+              kind={kind}
+              onClassify={onClassify ? () => onClassify(row) : undefined}
               onDelete={() => onDelete(row)}
             />
           ))}
@@ -1534,110 +1512,43 @@ function ProjectDirectoryGroup({
 
 function ProjectOpsRow({
   row,
-  deleting,
+  kind,
+  onClassify,
   onDelete,
 }: {
   row: ProjectCockpitRow;
-  deleting: boolean;
+  kind: 'work' | 'brain' | 'unclassified';
+  onClassify?: () => void;
   onDelete: () => void;
 }) {
-  const isFallbackTarget = row.slug === DELETE_PROJECT_TARGET_SLUG;
-  const isBrain = row.projectType === 'brain_context';
-
   return (
-    <div className={`ops-project-table-row ops-project-table-row-${isBrain ? 'brain' : 'work'}`} role="row">
+    <div className={`ops-project-table-row ops-project-table-row-${kind}`} role="row">
       <div className="ops-project-name-cell" role="cell">
         <strong title={row.name}>{row.name}</strong>
         <div className="ops-project-name-meta">
           <span>{row.slug}</span>
-          <span className={`ops-project-kind-badge ops-project-kind-badge-${isBrain ? 'brain' : 'work'}`}>
-            {isBrain ? 'Brain' : 'Work'}
+          <span className={`ops-project-kind-badge ops-project-kind-badge-${kind}`}>
+            {describeProjectType(row.projectType)}
           </span>
+          {onClassify ? (
+            <button type="button" className="ops-project-classify-button" onClick={onClassify}>Choose a type</button>
+          ) : null}
         </div>
       </div>
       <span className="ops-project-memory-cell" role="cell">{formatCompactNumber(row.memoryCount)}</span>
-      <span className="ops-project-description-cell" role="cell" title={row.description}>{row.description}</span>
+      <span className="ops-project-description-cell" role="cell" title={row.description ?? undefined}>{row.description ?? NO_PROJECT_DESCRIPTION}</span>
       <span className="ops-project-created-cell" role="cell" title={row.createdAt || 'not recorded'}>{formatShortDate(row.createdAt)}</span>
       <span className="ops-project-action-cell" role="cell">
         <button
           type="button"
           className="header-button icon-only-button danger-button ops-project-delete-button"
           onClick={onDelete}
-          disabled={deleting || isFallbackTarget}
-          title={isFallbackTarget ? 'Cannot delete the fallback project' : `Delete ${row.name}`}
-          aria-label={isFallbackTarget ? 'Cannot delete the fallback project' : `Delete ${row.name}`}
+          title={`Delete ${row.name}`}
+          aria-label={`Delete ${row.name}`}
         >
           <Trash2 size={15} />
         </button>
       </span>
-    </div>
-  );
-}
-
-function ProjectDeleteModal({
-  project,
-  deleting,
-  error,
-  onCancel,
-  onConfirm,
-}: {
-  project: ProjectCockpitRow;
-  deleting: boolean;
-  error: string | null;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const titleId = `ops-project-delete-title-${project.slug}`;
-  const hasMemories = project.memoryCount > 0;
-
-  return (
-    <div className="ops-project-delete-modal-backdrop" onClick={onCancel}>
-      <section
-        className="ops-project-delete-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <header className="ops-project-delete-modal-header">
-          <div>
-            <span>Delete project</span>
-            <strong id={titleId}>{project.name}</strong>
-          </div>
-          <button
-            type="button"
-            className="header-button icon-only-button ops-project-delete-modal-close"
-            onClick={onCancel}
-            disabled={deleting}
-            aria-label="Close delete project dialog"
-          >
-            <X size={15} />
-          </button>
-        </header>
-
-        <div className="ops-project-delete-modal-body">
-          <div className="ops-project-delete-warning">
-            <AlertTriangle size={18} />
-            <p>Are you sure you want to delete {project.name}? This cannot be undone.</p>
-          </div>
-          {hasMemories ? (
-            <p>This project has {project.memoryCount} memories. Confirming will merge them into {DELETE_PROJECT_TARGET_SLUG} before removing the project.</p>
-          ) : (
-            <p>This empty project will be merged into {DELETE_PROJECT_TARGET_SLUG} and removed from the project list.</p>
-          )}
-          {error ? <div className="ops-project-delete-error">{error}</div> : null}
-        </div>
-
-        <footer className="ops-project-delete-modal-actions">
-          <button type="button" className="pill-button" onClick={onCancel} disabled={deleting}>
-            Cancel
-          </button>
-          <button type="button" className="danger-button" onClick={onConfirm} disabled={deleting}>
-            <Trash2 size={16} />
-            <span>{deleting ? 'Deleting...' : 'Delete project'}</span>
-          </button>
-        </footer>
-      </section>
     </div>
   );
 }

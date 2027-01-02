@@ -4,10 +4,11 @@ import { VAULT_COLLAB_PACKAGE_SPEC } from '../packages/core/src/services/vault-c
 
 describe('desktop shell navigation', () => {
   const appSource = readFileSync(join(process.cwd(), 'packages/desktop/src/App.tsx'), 'utf8');
-  const agentSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/VaultAgentView.tsx'), 'utf8');
   const overviewSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/OverviewCockpitView.tsx'), 'utf8');
   const operationsSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/CockpitOperationsViews.tsx'), 'utf8');
-  const settingsSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/SettingsView.tsx'), 'utf8');
+  const settingsSource = ['components/SettingsView.tsx', 'setup-prompts.ts']
+    .map((file) => readFileSync(join(process.cwd(), 'packages/desktop/src', file), 'utf8'))
+    .join('\n');
   const collabSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/VaultCollabView.tsx'), 'utf8');
   const collabConversationSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/vault-collab/ConversationStream.tsx'), 'utf8');
   const collabHandoffDetailSource = readFileSync(join(process.cwd(), 'packages/desktop/src/components/vault-collab/HandoffDetail.tsx'), 'utf8');
@@ -34,23 +35,11 @@ describe('desktop shell navigation', () => {
   const desktopTypesSource = readFileSync(join(process.cwd(), 'packages/desktop/src/types.d.ts'), 'utf8');
   const codexSkillSource = readFileSync(join(process.cwd(), 'skills/codex-vault-skill.md'), 'utf8');
   const claudeSkillSource = readFileSync(join(process.cwd(), 'skills/claude-vault-skill.md'), 'utf8');
+  const codexCollabSkillSource = readFileSync(join(process.cwd(), 'skills/codex-vault-collab-skill.md'), 'utf8');
+  const claudeCollabSkillSource = readFileSync(join(process.cwd(), 'skills/claude-vault-collab-skill.md'), 'utf8');
 
   it('backs up the vault database while the app runs', () => {
-    expect(electronMainSource).toContain('vault.startAutomaticBackups(');
-    expect(electronMainSource).toContain('taskExecutor.startAfter(');
-  });
-
-  it('turns background tasks on and off for every Vault process', () => {
-    expect(electronMainSource).toContain('...taskExecutor.turnOn(),');
-    expect(electronMainSource).toContain('...taskExecutor.turnOff(),');
-  });
-
-  it('tells agents to leave the background task switch to the user', () => {
-    for (const guide of [codexSkillSource, claudeSkillSource]) {
-      expect(guide).toContain('call `vault_start_task_executor` only when the user asks for it');
-      expect(guide).not.toContain('should run queued work and the executor is stopped');
-      expect(guide).not.toContain('If the executor is stopped and this process should run the queue');
-    }
+    expect(electronMainSource).toContain('vault.startMaintenance(');
   });
 
   it('never switches AI enrichment back on by itself', () => {
@@ -65,14 +54,15 @@ describe('desktop shell navigation', () => {
     expect(connectPanelSource).toContain(`'--package', '${VAULT_COLLAB_PACKAGE_SPEC}', '--'`);
   });
 
-  it('keeps the executor status current without a task event', () => {
-    expect(agentSource).toContain('setInterval(() => void refreshExecutorStatus(), EXECUTOR_STATUS_REFRESH_MS)');
-    expect(agentSource).toContain('clearInterval(timer)');
-  });
-
   it('does not save settings that were never loaded', () => {
     expect(settingsSource).toContain('disabled={loading || saving || !settingsLoaded}');
-    expect(agentSource).toContain('disabled={saving || !settings}');
+  });
+
+  it('has no agent page, no AI settings and no settings that do nothing', () => {
+    expect(appSource).not.toMatch(/'agent'|VaultAgentView|task queue|model routing|packing/i);
+    expect(settingsSource).not.toMatch(/AI & Models|API key|OpenRouter|LLM-Hub|enrichment|model routing|task queue|queued work|executor|background tasks|hold back/i);
+    expect(settingsSource).not.toMatch(/recall_\w+_limit|recall_max_results|auto_log/);
+    expect(`${overviewSource}${operationsSource}`).not.toMatch(/queueStats|task queue|agent queue|packing/i);
   });
 
   it('removes Recall Console from the primary desktop shell', () => {
@@ -81,9 +71,6 @@ describe('desktop shell navigation', () => {
   });
 
   it('removes Vault-owned local CLI agent orchestration from the desktop shell', () => {
-    expect(agentSource).not.toContain('Local Agents');
-    expect(agentSource).not.toContain('local workbench');
-    expect(agentSource).not.toContain('Local CLI');
     expect(settingsSource).not.toContain('Local chat');
     expect(settingsSource).not.toContain('Local backend');
     expect(overviewSource).not.toContain('local agent');
@@ -134,21 +121,6 @@ describe('desktop shell navigation', () => {
     expect(operationsSource).toContain('Handoff readiness');
     expect(operationsSource).toContain('Promoted constraints');
     expect(operationsSource).toContain('Decision quality');
-  });
-
-  it('keeps Agent focused on runtime and delegated task execution', () => {
-    expect(agentSource).toContain('agent-runtime-dashboard');
-    expect(agentSource).toContain('Agent Runtime');
-    expect(agentSource).toContain("type AgentRuntimeTab = 'queue' | 'tasks' | 'runtime' | 'events'");
-    expect(agentSource).toContain('agent-runtime-tabs');
-    expect(agentSource).toContain('setActiveAgentTab');
-    expect(agentSource).toContain('Runtime controls');
-    expect(agentSource).toContain('Queue composer');
-    expect(agentSource).toContain('Task detail');
-    expect(agentSource).toContain('Executor events');
-    expect(agentSource).not.toContain('agent-runtime-grid');
-    expect(agentSource).not.toContain('page-mode-label">Vault activity');
-    expect(agentSource).not.toContain("activeSection === 'activity'");
   });
 
   it('presents Settings as a cockpit-aligned tab workspace', () => {
@@ -254,8 +226,6 @@ describe('desktop shell navigation', () => {
     expect(collabSource).not.toContain('vault-collab-live-map');
     expect(collabSource).not.toContain('vault-collab-hero');
     expect(collabSource).not.toContain("from '@the-vault/core'");
-    expect(agentSource).not.toContain('Vault Collab');
-    expect(agentSource).not.toContain('getVaultCollabDashboardSnapshot');
   });
 
   it('renders Vault Collab v2 agent, queue, dependency, and discussion fields', () => {
@@ -430,23 +400,24 @@ describe('desktop shell navigation', () => {
     expect(claudeSkillSource).toContain('Do not save ordinary project implementation details to a brain project');
   });
 
-  it('documents Vault Collab MCP as the live session handoff layer in skills and setup UI', () => {
-    for (const source of [codexSkillSource, claudeSkillSource, connectPanelSource, settingsSource]) {
-      expect(source).toContain('Vault Collab MCP');
+  it('documents Vault Collab MCP as the live session handoff layer in its own skills and setup UI', () => {
+    for (const source of [codexCollabSkillSource, claudeCollabSkillSource, connectPanelSource, settingsSource]) {
       expect(source).toContain('vault_collab_register_session');
       expect(source).toContain('vault_collab_list_inbox');
       expect(source).toContain('vault_collab_claim_handoff');
     }
+    for (const source of [codexSkillSource, claudeSkillSource, connectPanelSource, settingsSource]) {
+      expect(source).toContain('Vault Collab MCP');
+    }
 
-    expect(codexSkillSource).toContain('Never auto-claim while actively working');
-    expect(claudeSkillSource).toContain('Never auto-claim while actively working');
-    expect(codexSkillSource).toContain('ask one short opt-in question');
-    expect(claudeSkillSource).toContain('ask one short opt-in question');
-    expect(codexSkillSource).toContain('Use Vault Collab for this session?');
-    expect(claudeSkillSource).toContain('Use Vault Collab for this session?');
-    expect(codexSkillSource).toContain('use vault collab');
-    expect(codexSkillSource).toContain('current Codex builds reject unknown unprefixed slash commands');
-    expect(claudeSkillSource).toContain('/vault-collab');
+    for (const source of [codexCollabSkillSource, claudeCollabSkillSource]) {
+      expect(source).toContain('Never auto-claim while actively working');
+      expect(source).toContain('ask one short opt-in question');
+      expect(source).toContain('Use Vault Collab for this session?');
+    }
+    expect(codexCollabSkillSource).toContain('use vault collab');
+    expect(codexCollabSkillSource).toContain('current Codex builds reject unknown unprefixed slash commands');
+    expect(claudeCollabSkillSource).toContain('/vault-collab');
     expect(settingsSource).toContain('/vault-collab');
     expect(connectPanelSource).toContain('Connect Vault Collab MCP');
     expect(connectPanelSource).toContain('Codex uses prompt shortcut');

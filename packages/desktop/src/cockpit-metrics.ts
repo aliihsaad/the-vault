@@ -8,11 +8,6 @@ export const MEMORY_TYPE_ORDER: VaultMemoryType[] = [
   'reference',
 ];
 
-export const DEFAULT_RECALL_PACKING = {
-  topMatchLimit: 4,
-  detailExpansionLimit: 2,
-};
-
 export const RECALL_ANALYTICS_DAYS = 14;
 export const RECALL_ANALYTICS_LOG_LIMIT = 5000;
 export const OVERVIEW_TELEMETRY_DAYS = 7;
@@ -20,14 +15,7 @@ export const OVERVIEW_TELEMETRY_LOG_LIMIT = RECALL_ANALYTICS_LOG_LIMIT;
 export const OPERATIONAL_ANALYTICS_DAYS = 14;
 export const OPERATIONAL_ANALYTICS_LOG_LIMIT = RECALL_ANALYTICS_LOG_LIMIT;
 
-const ESTIMATED_FULL_CANDIDATE_TOKENS = 120;
-const ESTIMATED_COMPACT_MATCH_TOKENS = 28;
-const ESTIMATED_DETAIL_EXPANSION_TOKENS = 90;
-
-export type RecallPackingSettings = {
-  topMatchLimit: number;
-  detailExpansionLimit: number;
-};
+const ESTIMATED_MEMORY_TOKENS = 120;
 
 export type RecallDayMetric = {
   key: string;
@@ -88,8 +76,7 @@ export type ProjectCockpitRow = {
   name: string;
   slug: string;
   projectType: 'work_project' | 'brain_context' | 'unclassified';
-  lifecycleState: 'unclassified' | 'legacy_cleanup' | 'shadow' | 'gate_ready' | 'gate_active' | 'suspended' | null;
-  description: string;
+  description: string | null;
   createdAt: string;
   memoryCount: number;
   last7dCount: number;
@@ -101,6 +88,8 @@ export type ProjectCockpitRow = {
   workspacePath: string | null;
   workspaceTrusted: boolean;
   logCount: number;
+  version: number;
+  canonicalRoot: string | null;
 };
 
 export type RelationshipGraphNode = {
@@ -169,28 +158,9 @@ export function parseRecallMessageCounts(message: string | undefined): {
   };
 }
 
-export function estimateTokensSaved(
-  totalCandidates: number,
-  returned: number,
-  recallPacking: RecallPackingSettings = DEFAULT_RECALL_PACKING,
-): number {
-  const baseline = Math.max(totalCandidates, 0) * ESTIMATED_FULL_CANDIDATE_TOKENS;
-  const compactMatches = Math.min(Math.max(returned, 0), recallPacking.topMatchLimit);
-  const compactCost = compactMatches * ESTIMATED_COMPACT_MATCH_TOKENS;
-  const detailCost = Math.min(compactMatches, recallPacking.detailExpansionLimit) * ESTIMATED_DETAIL_EXPANSION_TOKENS;
-  return Math.max(Math.round(baseline - compactCost - detailCost), 0);
-}
-
-export function getRecallPackingSettings(settings: VaultSettings | null): RecallPackingSettings {
-  return {
-    topMatchLimit: clampNumber(settings?.recall_top_match_limit, DEFAULT_RECALL_PACKING.topMatchLimit, 1, 8),
-    detailExpansionLimit: clampNumber(
-      settings?.recall_detail_expansion_limit,
-      DEFAULT_RECALL_PACKING.detailExpansionLimit,
-      0,
-      4,
-    ),
-  };
+/** About what it would cost to read the memories a recall looked at and left out. */
+export function estimateTokensSaved(totalCandidates: number, returned: number): number {
+  return Math.max(totalCandidates - returned, 0) * ESTIMATED_MEMORY_TOKENS;
 }
 
 export function getRecallAnalyticsDateFrom(
@@ -220,7 +190,6 @@ export function getOperationalAnalyticsDateFrom(
 export function buildRecallTrend(
   logs: VaultLogEntry[],
   days: number,
-  recallPacking: RecallPackingSettings = DEFAULT_RECALL_PACKING,
   referenceDate: Date = new Date(),
 ): RecallDayMetric[] {
   const recallLogs = logs.filter((log) => log.actionType === 'recall');
@@ -245,7 +214,7 @@ export function buildRecallTrend(
       recallCount: dayLogs.length,
       candidates,
       returned,
-      tokensSaved: estimateTokensSaved(candidates, returned, recallPacking),
+      tokensSaved: estimateTokensSaved(candidates, returned),
       reductionRatio: clampRatio(reductionRatio),
     });
   }
@@ -255,13 +224,12 @@ export function buildRecallTrend(
 
 export function buildRecallSummary(
   logs: VaultLogEntry[],
-  recallPacking: RecallPackingSettings = DEFAULT_RECALL_PACKING,
   referenceDate: Date = new Date(),
 ): RecallSummaryMetric {
   const recallLogs = logs.filter((log) => log.actionType === 'recall');
   const totalCandidates = recallLogs.reduce((sum, log) => sum + extractTotalCandidates(log), 0);
   const totalReturned = recallLogs.reduce((sum, log) => sum + extractResultCount(log), 0);
-  const tokensSaved14d = buildRecallTrend(recallLogs, 14, recallPacking, referenceDate)
+  const tokensSaved14d = buildRecallTrend(recallLogs, 14, referenceDate)
     .reduce((sum, day) => sum + day.tokensSaved, 0);
   const latestTimestamp = recallLogs.reduce<string | null>((latest, log) => {
     if (!log.timestamp) {
@@ -334,6 +302,15 @@ export function buildStatusMetrics(memories: VaultMemory[]): StatusMetric[] {
   return Array.from(map.entries())
     .map(([status, count]) => ({ status, count }))
     .sort((left, right) => right.count - left.count || left.status.localeCompare(right.status));
+}
+
+/** Whether a memory belongs under a state filter, where "promoted" means the flag. */
+export function matchesStatusFilter(
+  memory: Pick<VaultMemory, 'status' | 'promoted'>,
+  filter: VaultStatusFilter,
+): boolean {
+  if (filter === 'all') return true;
+  return filter === 'promoted' ? memory.promoted : memory.status === filter;
 }
 
 export function buildMemoryWorkspaceSummary(
@@ -432,8 +409,7 @@ export function buildProjectCockpitRows({
       name: project.name,
       slug: project.slug,
       projectType: project.projectType || 'unclassified',
-      lifecycleState: project.lifecycleState || null,
-      description: project.description || 'No description stored for this project.',
+      description: project.description || null,
       createdAt: project.createdAt,
       memoryCount,
       last7dCount,
@@ -445,6 +421,8 @@ export function buildProjectCockpitRows({
       workspacePath: workspace?.workspacePath || null,
       workspaceTrusted: Boolean(workspace?.trusted),
       logCount,
+      version: project.version ?? 0,
+      canonicalRoot: project.canonicalRoot ?? null,
     };
   }).sort((left, right) => {
     const activityDelta = right.last7dCount - left.last7dCount;
@@ -456,6 +434,9 @@ export function buildProjectCockpitRows({
   });
 }
 
+/** Shown in place of a description. It is never the description itself. */
+export const NO_PROJECT_DESCRIPTION = 'No description stored for this project.';
+
 export function filterProjectCockpitRows(rows: ProjectCockpitRow[], search: string): ProjectCockpitRow[] {
   const query = search.trim().toLowerCase();
   if (!query) {
@@ -466,27 +447,22 @@ export function filterProjectCockpitRows(rows: ProjectCockpitRow[], search: stri
     row.name,
     row.slug,
     row.projectType,
-    row.lifecycleState || '',
-    row.description,
+    row.description || '',
   ].join(' ').toLowerCase().includes(query));
 }
 
 export function partitionProjectCockpitRows(rows: ProjectCockpitRow[]): {
   workProjects: ProjectCockpitRow[];
   brains: ProjectCockpitRow[];
+  unclassified: ProjectCockpitRow[];
 } {
-  return rows.reduce<{
-    workProjects: ProjectCockpitRow[];
-    brains: ProjectCockpitRow[];
-  }>((groups, row) => {
-    if (row.projectType === 'brain_context') {
-      groups.brains.push(row);
-    } else {
-      groups.workProjects.push(row);
-    }
+  const ofType = (type: ProjectCockpitRow['projectType']) => rows.filter((row) => row.projectType === type);
 
-    return groups;
-  }, { workProjects: [], brains: [] });
+  return {
+    workProjects: ofType('work_project'),
+    brains: ofType('brain_context'),
+    unclassified: ofType('unclassified'),
+  };
 }
 
 export function buildRelationshipGraphPreview(
@@ -589,14 +565,6 @@ function toLocalDateKey(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
-}
-
-function clampNumber(value: number | undefined, fallback: number, min: number, max: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return fallback;
-  }
-
-  return Math.max(min, Math.min(max, Math.floor(value)));
 }
 
 function clampRatio(value: number): number {
