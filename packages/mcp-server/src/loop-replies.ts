@@ -12,6 +12,7 @@ import {
   type Project,
   type SaveMemoryResult,
 } from '@the-vault/core';
+import { briefSteps, otherProject } from './memory-rows.js';
 
 /** What every loop entry says about itself, whichever tool lists it. */
 export function loopIdentity(loop: OpenLoopIdentity) {
@@ -20,23 +21,45 @@ export function loopIdentity(loop: OpenLoopIdentity) {
     reason: loop.reason,
     state: loop.state,
     ...(loop.version === null ? {} : { version: loop.version }),
-    snoozed_until: loop.snoozedUntil,
+    ...(loop.snoozedUntil === null ? {} : { snoozed_until: loop.snoozedUntil }),
     close_with: loop.kind === 'dedicated' ? 'vault_resolve_open_loop' : 'vault_resolve_loop',
   };
 }
 
-/** What a recall covered: whether the project exists, and how many loops it left out. */
-export function recallScope(pack: MemoryPack, loopsShown = pack.openLoops.length) {
+/** For a project that doesn't exist. Nothing for one that does. */
+export function unknownProject({ unknownProject: unknown }: MemoryPack) {
+  return unknown ? {
+    unknown_project: {
+      ...unknown,
+      note: 'This project does not exist, so nothing in it was searched. If it is new, ask the user before calling vault_create_project.',
+    },
+  } : {};
+}
+
+/** The most urgent loops, for the start of a session. */
+export function rankedLoops(pack: MemoryPack, askedProject?: string) {
+  const { openLoops, openLoopTotal, snoozedLoops } = pack;
   return {
-    ...(pack.unknownProject ? {
-      unknown_project: {
-        ...pack.unknownProject,
-        note: 'This project does not exist, so nothing in it was searched. If it is new, ask the user before calling vault_create_project.',
-      },
-    } : {}),
-    open_loops_total: pack.openLoopTotal,
-    snoozed_loops: pack.snoozedLoops,
-    open_loops_note: describeRankedLoops(loopsShown, pack.openLoopTotal, pack.snoozedLoops),
+    open_loops_total: openLoopTotal,
+    snoozed_loops: snoozedLoops,
+    open_loops_note: describeRankedLoops(openLoops.length, openLoopTotal, snoozedLoops),
+    open_loops: openLoops.map((loop) => ({
+      item_uid: loop.itemUid,
+      title: loop.title,
+      ...otherProject(loop.project, askedProject),
+      ...loopIdentity(loop),
+      next_steps: briefSteps(loop.nextSteps),
+      days_open: loop.daysOpen,
+      bucket: loop.bucket,
+    })),
+  };
+}
+
+/** Next to an answer, loops are only counted. */
+export function countedLoops({ openLoopTotal }: MemoryPack) {
+  return {
+    open_loops_total: openLoopTotal,
+    ...(openLoopTotal > 0 ? { open_loops_note: 'vault_list_open_loops names them, and so does a recall with only the project.' } : {}),
   };
 }
 

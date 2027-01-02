@@ -6,8 +6,7 @@ import type {
   GraphifyProjectBuildResult,
   GraphifyRecallContextResult,
 } from '@the-vault/core';
-import { loopIdentity, recallScope } from './loop-replies.js';
-import { describeMatch, gateNote, groupByKind, matchStrength, OTHER_WORDS } from './recall-replies.js';
+import { describeRecall, gateNote, OTHER_WORDS } from './recall-replies.js';
 import { describeError } from './tool-errors.js';
 
 export const GRAPHIFY_MCP_TOOL_NAMES = [
@@ -359,7 +358,7 @@ export function registerGraphifyMcpTools(
 
   registerTool(
     'vault_recall_with_graph_context',
-    'Combine Vault memory recall with optional Graphify graph context, returning budgeted likely files, central nodes, paths, report snippets, freshness warnings, and next file reads. gate_note and match mean the same as in vault_recall_context.',
+    'Combine Vault memory recall with optional Graphify graph context, returning budgeted likely files, central nodes, paths, report snippets, freshness warnings, and next file reads. gate_note and recall are the same as the reply of vault_recall_context.',
     {
       project: z.string().describe('Project name'),
       subject: z.string().optional().describe('What the question is about'),
@@ -391,7 +390,7 @@ export function registerGraphifyMcpTools(
       logActivity: true,
       sourceClient: 'mcp',
       toolName: 'vault_recall_with_graph_context',
-    }))),
+    }), readRequiredString(args.project, 'project'))),
   );
 }
 
@@ -461,7 +460,7 @@ async function jsonResult(
     return {
       content: [{
         type: 'text' as const,
-        text: JSON.stringify(value, null, 2),
+        text: JSON.stringify(value),
       }],
     };
   } catch (error) {
@@ -476,7 +475,7 @@ async function jsonResult(
         text: JSON.stringify({
           success: false,
           error: describeError(error),
-        }, null, 2),
+        }),
       }],
       isError: true,
     };
@@ -588,10 +587,6 @@ function readOptionalBuildMode(value: unknown): 'fast' | 'full' | 'semantic' | u
 // without changing any core type or behavior (compaction happens only at the MCP
 // serialization boundary).
 
-const RECALL_TOP_MATCH_CAP = 5;
-const RECALL_OPEN_LOOP_CAP = 5;
-const RECALL_SUMMARY_CHARS = 220;
-
 // Result-array keys whose elements are graph nodes / edges / impact files. Used to
 // compact the five graph tools uniformly while preserving all other fields and the
 // camelCase shape the activity-metadata reader and existing tests rely on.
@@ -674,23 +669,12 @@ function graphJsonResult(
   return jsonResult(async () => compactGraphResult(await build()), activity);
 }
 
-function truncateSummary(value: string | null | undefined, maxChars: number): string | null {
-  if (!value) {
-    return null;
-  }
-  const normalized = value.replace(/\s+/g, ' ').trim();
-  if (normalized.length <= maxChars) {
-    return normalized;
-  }
-  return `${normalized.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-}
-
-function formatRecallWithGraphContext(value: unknown): Record<string, unknown> {
+function formatRecallWithGraphContext(value: unknown, askedProject?: string): Record<string, unknown> {
   const context = value as GraphifyRecallContextResult;
   const graph = context.graph;
   return {
     ...gateNote(context.recall),
-    recall: formatRecallPack(context.recall),
+    recall: describeRecall(context.recall, askedProject),
     graph: {
       used: graph.used,
       status: graph.status,
@@ -720,47 +704,5 @@ function formatRecallWithGraphContext(value: unknown): Record<string, unknown> {
     suggested_next_file_reads: context.suggestedNextFileReads,
     warnings: context.warnings,
     budget: context.budget,
-  };
-}
-
-function formatRecallPack(pack: GraphifyRecallContextResult['recall']): Record<string, unknown> {
-  const openLoops = pack.openLoops.slice(0, RECALL_OPEN_LOOP_CAP);
-  const { decisions, plans } = groupByKind(pack);
-  return {
-    ...matchStrength(pack),
-    total_candidates: pack.totalCandidates,
-    top_score: pack.topScore,
-    top_matches: pack.topMatches.slice(0, RECALL_TOP_MATCH_CAP).map((match) => ({
-      ...briefMemoryItem(match.item),
-      ...describeMatch(match),
-    })),
-    decisions,
-    plans,
-    ...recallScope(pack, openLoops.length),
-    open_loops: openLoops.map((loop) => ({
-      uid: loop.itemUid,
-      ...loopIdentity(loop),
-      title: loop.title,
-      next_steps: loop.nextSteps,
-      days_open: loop.daysOpen,
-    })),
-    // Lower-signal buckets are summarized as counts instead of dumped in full.
-    bucket_counts: {
-      related: pack.related.length,
-      proactive: pack.proactive.length,
-      summaries: pack.summaries.length,
-      other: pack.other.length,
-    },
-  };
-}
-
-function briefMemoryItem(item: GraphifyRecallContextResult['recall']['topMatches'][number]['item']): Record<string, unknown> {
-  return {
-    uid: item.itemUid,
-    title: item.title,
-    memory_type: item.memoryType,
-    subject: item.subject,
-    summary: truncateSummary(item.summary, RECALL_SUMMARY_CHARS),
-    tags: item.tags,
   };
 }

@@ -7,15 +7,16 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { Vault, slugify, MEMORY_TYPES, ROUTINE_TYPES, STATUS_INPUT_VALUES, PRIORITY_VALUES, SOURCE_APPS, PROPOSAL_STATUSES, PROPOSAL_TYPES, PROJECT_LINK_TYPES, OUTCOME_VALUES, MEMORY_CONTENT_MAX_CHARS } from '@the-vault/core';
+import { Vault, slugify, MEMORY_TYPES, ROUTINE_TYPES, STATUS_INPUT_VALUES, PRIORITY_VALUES, SOURCE_APPS, PROPOSAL_STATUSES, PROPOSAL_TYPES, PROJECT_LINK_TYPES, OUTCOME_VALUES, MEMORY_CONTENT_MAX_CHARS, type MemoryItem } from '@the-vault/core';
 import { clientName } from './actor.js';
 import { registerConfirmedTools } from './confirmed-tools.js';
 import { registerHistoryTools } from './history-tools.js';
 import { fileState, memoryNotFound, repeatedSave } from './memory-replies.js';
 import { registerGraphifyMcpTools } from './graphify-tools.js';
-import { describeMatch, gateNote, groupByKind, matchStrength, nameMemory, OTHER_WORDS, possiblyReplaced } from './recall-replies.js';
+import { briefMemory, briefSteps, LEFT_OUT, memoryLine, nameMemory, otherProject, shorten } from './memory-rows.js';
+import { describeRecall, gateNote, OTHER_WORDS, possiblyReplaced } from './recall-replies.js';
 import { registerOpenLoopsV2McpTools } from './open-loops-v2-tools.js';
-import { closingStepsFrom, describeSavedLoop, howToCloseDedicatedLoop, loopIdentity, recallScope } from './loop-replies.js';
+import { closingStepsFrom, describeSavedLoop, howToCloseDedicatedLoop, loopIdentity } from './loop-replies.js';
 import { requireTypedProjectForAgentWrite } from './project-admission.js';
 import { registerStrictly } from './register-tool.js';
 import { RETIRED_FIELDS } from './retired-fields.js';
@@ -56,6 +57,7 @@ const server = new McpServer({
 });
 registerStrictly(server, openVault, RETIRED_FIELDS);
 
+const LOOPS_PER_PAGE = 20;
 /** Said once for saving and once for updating. */
 const SUPERSEDES = 'IDs of older memories of the same project that this one takes the place of. Recall then shows this one instead of them, and names them. They keep their text and status';
 const CREATED_FROM = 'Only include items created from this date (2026-12-31, local time) or timestamp on';
@@ -128,7 +130,7 @@ server.tool(
             open_loop: result.openLoop,
             ...(result.openLoop ? { open_loop_note: describeSavedLoop(result.openLoop, project) } : {}),
             ...(result.projectSuggestion ? { project_suggestion: result.projectSuggestion } : {}),
-          }, null, 2),
+          }),
         }],
       };
     } catch (error) {
@@ -142,7 +144,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_find_memory',
-  'Filter memory items by project, type, subject, keywords, tags, status, or date range, newest first. To ask a question, use vault_recall_context: it puts the best answer first. replaced_by names the memory that counts now instead.',
+  `Filter memory items by project, type, subject, keywords, tags, status, or date range, newest first. To ask a question, use vault_recall_context: it puts the best answer first. replaced_by names the memory that counts now instead. ${LEFT_OUT}`,
   {
     project: z.string().optional().describe('Filter by project name'),
     memory_type: z.enum(MEMORY_TYPES).optional().describe('Filter by memory type'),
@@ -182,20 +184,10 @@ server.tool(
           text: JSON.stringify({
             count: results.length,
             items: results.map((item) => ({
-              item_uid: item.itemUid,
-              title: item.title,
-              project: item.project,
-              memory_type: item.memoryType,
-              subject: item.subject,
-              summary: item.summary,
-              status: item.status,
-              priority: item.priority,
-              promoted: item.promoted,
-              tags: item.tags,
-              created_at: item.createdAt,
+              ...briefMemory(item, args.project),
               ...(item.replacedBy ? { replaced_by: nameMemory(item.replacedBy) } : {}),
             })),
-          }, null, 2),
+          }),
         }],
       };
     } catch (error) {
@@ -209,14 +201,17 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_recall_context',
-  'Find the memories that answer a question, best first, or with only a project, the ones to start a session with. gate_note, if it is there, says what the user wants finished before other work. Vault looks for words, in every part of a memory, so put other words for the same thing in keywords. match says how well the best result fits: strong, weak (match_note says what is missing) or none. Results under replaces are older memories that the shown one took the place of. related, summaries, decisions, plans and other hold the IDs of results in top_matches. cross_project_matches lists up to 3 strong matches from other projects. open_loops holds the most urgent open loops of both kinds.',
+  'Find the memories that answer a question, or with only a project, what to start a session with. gate_note, if it is there, says what the user wants finished before other work. Vault looks for words, in every part of a memory, so put other words for the same thing in keywords. '
+  + 'match says whether there is an answer. strong: the first result most likely answers it and comes in full, with a summary, and with a passage where its full text says more, word for word. weak: nothing clearly answers it, match_note says what is missing, and left_out counts results with next to nothing of the question. none: no memory has any of the words. '
+  + 'An excerpt only helps you judge whether a result is worth opening, and the others are one line each. full_text_chars is how long the full text is. replaces names older memories that a result took the place of. cross_project_matches are clear matches from other projects. open_loops_total counts the open loops, and a recall with only a project names the most urgent ones. '
+  + LEFT_OUT,
   {
     project: z.string().optional().describe('Project to search within'),
     subject: z.string().optional().describe('What the question is about'),
     keywords: z.array(z.string()).optional().describe(OTHER_WORDS),
     tags: z.array(z.string()).optional().describe('More words to look for. They do not filter'),
     query_text: z.string().optional().describe('The question, in natural language'),
-    limit: z.number().optional().describe('Max results (default: 10)'),
+    limit: z.number().optional().describe('Max results (default: 10). Only the best one, and those you name by ID, come in full'),
   },
   async (args) => {
     try {
@@ -232,28 +227,7 @@ server.tool(
       return {
         content: [{
           type: 'text' as const,
-          text: JSON.stringify({
-            ...gateNote(pack),
-            ...matchStrength(pack),
-            total_candidates: pack.totalCandidates,
-            top_score: pack.topScore,
-            ...recallScope(pack),
-            top_matches: pack.topMatches.map((match) => ({ ...briefItem(match.item), ...describeMatch(match) })),
-            cross_project_matches: (pack.crossProject ?? []).map((match) => ({ ...briefItem(match.item), ...describeMatch(match) })),
-            ...groupByKind(pack),
-            proactive: pack.proactive.map(briefItem),
-            open_loops: pack.openLoops.map((loop) => ({
-              uid: loop.itemUid,
-              title: loop.title,
-              project: loop.project,
-              ...loopIdentity(loop),
-              next_steps: loop.nextSteps,
-              last_updated: loop.lastUpdated,
-              days_open: loop.daysOpen,
-              bucket: loop.bucket,
-              score: loop.score,
-            })),
-          }, null, 2),
+          text: JSON.stringify({ ...gateNote(pack), ...describeRecall(pack, args.project) }),
         }],
       };
     } catch (error) {
@@ -267,7 +241,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_get_latest',
-  'Get the N most recent memory items, optionally filtered by project.',
+  `Get the N most recent memory items, optionally filtered by project, in short. ${LEFT_OUT}`,
   {
     project: z.string().optional().describe('Filter by project'),
     limit: z.number().optional().describe('Number of items (default: 10)'),
@@ -283,8 +257,8 @@ server.tool(
           type: 'text' as const,
           text: JSON.stringify({
             count: results.length,
-            items: results.map(briefItem),
-          }, null, 2),
+            items: results.map((item) => briefMemory(item, args.project)),
+          }),
         }],
       };
     } catch (error) {
@@ -312,7 +286,7 @@ server.tool(
       return {
         content: [{
           type: 'text' as const,
-          text: JSON.stringify(detail, null, 2),
+          text: JSON.stringify(detail),
         }],
       };
     } catch (error) {
@@ -377,7 +351,7 @@ server.tool(
             older_versions: vault.getMemoryHistory(updated.itemUid)?.versions.length ?? 0,
             message: `Updated: ${updated.title}`,
             ...fileState(updated),
-          }, null, 2),
+          }),
         }],
       };
     } catch (error) {
@@ -409,7 +383,7 @@ server.tool(
             promoted: promoted.promoted,
             message: `Promoted: ${promoted.title}`,
             ...fileState(promoted),
-          }, null, 2),
+          }),
         }],
       };
     } catch (error) {
@@ -439,7 +413,7 @@ server.tool(
             item_uid: archived.itemUid,
             message: `Archived: ${archived.title}`,
             ...fileState(archived),
-          }, null, 2),
+          }),
         }],
       };
     } catch (error) {
@@ -453,7 +427,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_list_open_loops',
-  'List every open loop, of both kinds: memories with next steps or unfinished debugging work, and dedicated loops. Each entry says which tool closes it. Snoozed loops are counted but left out unless include_snoozed is set.',
+  'List every open loop, of both kinds: memories with next steps or unfinished debugging work, and dedicated loops. Each entry says which tool closes it. Snoozed loops are counted but left out unless include_snoozed is set. total says how many there are, and has_more whether offset brings more of them.',
   {
     project: z.string().optional().describe('Filter by project'),
     tags: z.array(z.string()).optional().describe('Require all listed tags, case-insensitive'),
@@ -461,7 +435,7 @@ server.tool(
     created_from: z.string().optional().describe(CREATED_FROM),
     created_to: z.string().optional().describe(CREATED_TO),
     include_snoozed: z.boolean().optional().describe('Also list snoozed loops (default: false)'),
-    limit: z.number().int().min(1).max(1000).optional().describe('Max results (default: 50, max: 1000)'),
+    limit: z.number().int().min(1).max(1000).optional().describe(`Max results (default: ${LOOPS_PER_PAGE}, max: 1000)`),
     offset: z.number().int().min(0).optional().describe('Pagination offset (default: 0)'),
   },
   async (args) => {
@@ -473,7 +447,7 @@ server.tool(
         createdFrom: args.created_from,
         createdTo: args.created_to,
         includeSnoozed: args.include_snoozed,
-        limit: args.limit,
+        limit: args.limit ?? LOOPS_PER_PAGE,
         offset: args.offset,
       });
 
@@ -490,19 +464,14 @@ server.tool(
             generated_at: result.generatedAt,
             items: result.items.map((item) => ({
               item_uid: item.itemUid,
-              ...loopIdentity(item),
               title: item.title,
-              project: item.project,
-              memory_type: item.memoryType,
-              subject: item.subject,
-              priority: item.priority,
-              tags: item.tags,
-              next_steps: item.nextSteps,
-              last_accessed_at: item.lastAccessedAt,
+              ...otherProject(item.project, args.project),
+              ...loopIdentity(item),
+              ...(item.priority === 'normal' ? {} : { priority: item.priority }),
+              next_steps: briefSteps(item.nextSteps),
               created_at: item.createdAt,
-              updated_at: item.updatedAt,
             })),
-          }, null, 2),
+          }),
         }],
       };
     } catch (error) {
@@ -548,7 +517,7 @@ server.tool(
             by_kind: result.byKind,
             by_project: result.byProject,
             generated_at: result.generatedAt,
-          }, null, 2),
+          }),
         }],
       };
     } catch (error) {
@@ -594,7 +563,7 @@ server.tool(
               ...(failure.closure ? howToCloseDedicatedLoop(failure.closure) : {}),
             })),
             generated_at: result.generatedAt,
-          }, null, 2),
+          }),
         }],
       };
     } catch (error) {
@@ -636,7 +605,7 @@ server.tool(
             outcome: resolved.outcome,
             message: `Resolved (${resolved.outcome}): ${resolved.title}`,
             ...fileState(resolved),
-          }, null, 2),
+          }),
         }],
       };
     } catch (error) {
@@ -663,7 +632,7 @@ server.tool(
       return {
         content: [{
           type: 'text' as const,
-          text: JSON.stringify({ suggested_path: path }, null, 2),
+          text: JSON.stringify({ suggested_path: path }),
         }],
       };
     } catch (error) {
@@ -690,27 +659,24 @@ server.tool(
             projects: items.map((p) => ({
               name: p.name,
               slug: slugify(p.name),
-              description: p.description,
+              description: p.description && shorten(p.description, 160),
               project_uid: p.projectUid,
               project_type: p.projectType,
               lifecycle_state: p.lifecycleState,
               gate_active: p.lifecycleState === 'gate_active',
               version: p.version,
               memory_count: p.memoryCount ?? 0,
-              relationships: (p.relationships ?? []).map((r) => ({
-                id: r.id,
-                source_project: r.sourceProject,
-                target_project: r.targetProject,
-                link_type: r.linkType,
-                note: r.note,
-                confidence: r.confidence,
-                created_by: r.createdBy,
-                created_at: r.createdAt,
-              })),
-              created_at: p.createdAt,
-              updated_at: p.updatedAt,
+              ...(p.relationships?.length ? {
+                relationships: p.relationships.map((r) => ({
+                  id: r.id,
+                  source_project: r.sourceProject,
+                  target_project: r.targetProject,
+                  link_type: r.linkType,
+                  ...(r.note ? { note: r.note } : {}),
+                })),
+              } : {}),
             })),
-          }, null, 2),
+          }),
         }],
       };
     } catch (error) {
@@ -724,7 +690,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_get_project_briefing',
-  'Get a curated briefing for a project: gate_note if its gate is on, key knowledge (promoted and canonical memories, and for a brain its other memories too), promoted decisions, active plans, recent summaries and handoffs, and proactive context. totals says how many each section holds in all. Memories that were replaced by a newer one are left out, and replaced_left_out says how many. Ideal for session start.',
+  'Get a curated briefing for a project: gate_note if its gate is on, key knowledge (promoted and canonical memories, and for a brain its other memories too), promoted decisions, active plans, recent summaries and handoffs, and proactive context. totals says how many each section holds in all. Memories that were replaced by a newer one are left out, and replaced_left_out says how many. A memory that is in several sections is described in the first and only named in the others. Ideal for session start. ' + LEFT_OUT,
   {
     project: z.string().describe('Project name'),
     keywords: z.array(z.string()).optional().describe('Session keywords for proactive context surfacing'),
@@ -737,19 +703,27 @@ server.tool(
         sourceClient: 'mcp',
       });
 
+      // A memory can belong to several sections. The first one describes it, the others only name it.
+      const described = new Set<string>();
+      const once = (item: MemoryItem) => {
+        if (described.has(item.itemUid)) return { item_uid: item.itemUid, title: item.title };
+        described.add(item.itemUid);
+        return briefMemory(item, briefing.project);
+      };
+
       return {
         content: [{
           type: 'text' as const,
           text: JSON.stringify({
             ...gateNote(briefing),
             project: briefing.project,
-            key_knowledge: briefing.keyKnowledge.map(briefItem),
-            promoted_decisions: briefing.promotedDecisions.map(briefItem),
-            active_plans: briefing.activePlans.map(briefItem),
-            recent_summaries: briefing.recentSummaries.map(briefItem),
-            recent_handoffs: briefing.recentHandoffs.map(briefItem),
-            promoted_items: briefing.promotedItems.map(briefItem),
-            proactive_context: briefing.proactiveContext.map(briefItem),
+            key_knowledge: briefing.keyKnowledge.map(once),
+            promoted_decisions: briefing.promotedDecisions.map(once),
+            active_plans: briefing.activePlans.map(once),
+            recent_summaries: briefing.recentSummaries.map(once),
+            recent_handoffs: briefing.recentHandoffs.map(once),
+            promoted_items: briefing.promotedItems.map(once),
+            proactive_context: briefing.proactiveContext.map(once),
             totals: {
               key_knowledge: briefing.totals.keyKnowledge,
               promoted_decisions: briefing.totals.promotedDecisions,
@@ -759,7 +733,7 @@ server.tool(
               promoted_items: briefing.totals.promotedItems,
             },
             replaced_left_out: briefing.replacedLeftOut,
-          }, null, 2),
+          }),
         }],
       };
     } catch (error) {
@@ -794,7 +768,7 @@ server.tool(
           text: JSON.stringify({
             count: proposals.length,
             proposals: proposals.map(briefProposal),
-          }, null, 2),
+          }),
         }],
       };
     } catch (error) {
@@ -841,7 +815,7 @@ server.tool(
               created_by: rel.createdBy,
               created_at: rel.createdAt,
             },
-          }, null, 2),
+          }),
         }],
       };
     } catch (error) {
@@ -872,8 +846,8 @@ server.tool(
           type: 'text' as const,
           text: JSON.stringify({
             count: results.length,
-            items: results.map(briefItem),
-          }, null, 2),
+            items: results.map((item) => briefMemory(item, args.project)),
+          }),
         }],
       };
     } catch (error) {
@@ -890,22 +864,6 @@ registerGraphifyMcpTools(server, vault);
 // ============================================================================
 // Helpers
 // ============================================================================
-function briefItem(item: { itemUid: string; title: string; project: string; memoryType: string; subject: string; summary: string; status: string; priority: string; promoted: boolean; tags: string[]; createdAt: string }) {
-  return {
-    item_uid: item.itemUid,
-    title: item.title,
-    project: item.project,
-    memory_type: item.memoryType,
-    subject: item.subject,
-    summary: item.summary,
-    status: item.status,
-    priority: item.priority,
-    promoted: item.promoted,
-    tags: item.tags,
-    created_at: item.createdAt,
-  };
-}
-
 function briefProposal(p: { id: number; proposalUid: string; project: string; proposalType: string; payload: unknown; rationale: string | null; confidence: number | null; status: string; evidenceItemUids: string[]; createdBy: string; decidedBy: string | null; decidedAt: string | null; decisionNote: string | null; createdAt: string }) {
   return {
     id: p.id,

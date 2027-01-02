@@ -185,7 +185,7 @@ function briefMerge(result: MergeProjectResult) {
 
 function success(...parts: object[]) {
   const reply = Object.assign({ success: true }, ...parts) as object;
-  return { content: [{ type: 'text' as const, text: JSON.stringify(reply, null, 2) }] };
+  return { content: [{ type: 'text' as const, text: JSON.stringify(reply) }] };
 }
 
 async function replying<T>(run: () => T | Promise<T>) {

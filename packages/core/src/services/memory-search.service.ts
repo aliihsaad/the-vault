@@ -16,9 +16,10 @@ import type { MemoryType } from '../rules/controlled-values.js';
 import type { VaultDB } from '../database/connection.js';
 
 /**
- * From this share of the question on, a memory clearly fits. It is a label: what
- * has less is still shown. This and the numbers below come from the question set
- * in tests/search-quality, which fails when a change makes search worse.
+ * From this share of a memory's own words on, another one is about the same thing.
+ * Whether a memory answers a question is a stricter rule, see passage.service.ts.
+ * This and the numbers below come from the question set in tests/search-quality,
+ * which fails when a change makes search worse.
  */
 export const CLEAR_MATCH = 0.4;
 
@@ -96,12 +97,7 @@ export function countMatches(db: VaultDB, words: string[], scope: SearchScope): 
 
 /** How well each of these memories fits the words. */
 export function measureMatch(db: VaultDB, words: string[], itemUids: string[]): Map<string, Match> {
-  const total = Math.max(MIN_VAULT_SIZE, db.select({ n: count() }).from(memoryItems).get()!.n);
-  const weights = new Map(words.map((word) => [word, weigh(total, countWith(db, word))]));
-  const sum = (some: string[]) => some.reduce((value, word) => value + weights.get(word)!, 0);
-  const all = sum(words);
-  const expected = all * Math.min(1, EXPECTED_WORDS / words.length);
-
+  const weights = weighWords(db, words);
   const matched = new Map<string, string[]>(itemUids.map((itemUid) => [itemUid, []]));
   for (const word of words) {
     for (const { itemUid } of query<{ itemUid: string }>(db, sql`
@@ -109,7 +105,28 @@ export function measureMatch(db: VaultDB, words: string[], itemUids: string[]): 
     `)) matched.get(itemUid)!.push(word);
   }
   return new Map([...matched].map(([itemUid, matchedWords]) =>
-    [itemUid, { share: Math.min(1, sum(matchedWords) / expected), coverage: sum(matchedWords) / all, matchedWords }]));
+    [itemUid, {
+      share: shareOf(words, new Set(matchedWords), weights),
+      coverage: sumOf(matchedWords, weights) / sumOf(words, weights),
+      matchedWords,
+    }]));
+}
+
+/** What each word says about a memory that has it. */
+export function weighWords(db: VaultDB, words: string[]): Map<string, number> {
+  const total = Math.max(MIN_VAULT_SIZE, db.select({ n: count() }).from(memoryItems).get()!.n);
+  return new Map(words.map((word) => [word, weigh(total, countWith(db, word))]));
+}
+
+/** How much of these words were found, from 0 to 1. Rare words count more, and of many only some are expected. */
+export function shareOf(words: string[], found: Set<string>, weights: Map<string, number>): number {
+  if (words.length === 0) return 0;
+  const expected = sumOf(words, weights) * Math.min(1, EXPECTED_WORDS / words.length);
+  return Math.min(1, sumOf(words.filter((word) => found.has(word)), weights) / expected);
+}
+
+function sumOf(words: string[], weights: Map<string, number>): number {
+  return words.reduce((sum, word) => sum + weights.get(word)!, 0);
 }
 
 /** The words that no memory has, of a project or of the whole vault. Discarded memories don't count. */
@@ -117,11 +134,11 @@ export function findUnknownWords(db: VaultDB, words: string[], project?: string)
   return words.filter((word) => countMatches(db, [word], { project }) === 0);
 }
 
-function query<T>(db: VaultDB, statement: SQL): T[] {
+export function query<T>(db: VaultDB, statement: SQL): T[] {
   return withSearchIndex(getRawDatabase()!, () => db.all<T>(statement));
 }
 
-function withAnyOf(words: string[]): SQL {
+export function withAnyOf(words: string[]): SQL {
   // In quotation marks nothing is an operator. The words themselves have none, see WORD.
   const expression = words.map((word) => `"${word}"`).join(' OR ');
   return sql`FROM memory_search JOIN ${memoryItems} ON ${memoryItems.id} = memory_search.rowid

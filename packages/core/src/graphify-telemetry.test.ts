@@ -458,6 +458,7 @@ function memoryPack(): MemoryPack {
       score: 100,
       reasons: ['has the word'],
       matchedWords: [],
+      isClear: false,
       replaces: [],
     }],
     totalCandidates: 12,

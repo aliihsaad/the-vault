@@ -60,6 +60,11 @@ Makes promotion honest: only you promote, and promoting never hides open work. M
 - Recall: one memory with a damaged list in the database no longer stops every recall that finds it.
 - Desktop: Settings has "Memory upkeep" in place of "AI & Models" and "Memory & Recall". Recall limits and "Automatic activity logging" are gone, because nothing read them. New projects are created by agents, with your OK.
 - CLI: `vault status` counts every memory instead of at most 100, and shows the real version.
+- Recall: an answer now holds what the agent needs and no more. The best one comes with its summary, the passage of its full text that has the rest of the question, its next steps and its files. Other results are an excerpt or one line. In a vault with nearly 5,000 memories a typical answer went from 36 KB to 5 KB.
+- Recall: "strong" now needs the words of the question close together. Before, a long memory with the words spread over it counted as an answer. Of 200 real questions asked in the wrong project, 13 instead of 75 now look answered, and 175 instead of 194 in the right one. The others are "weak".
+- Recall: a weak result has an excerpt instead of a summary, so an agent can't take it for the answer.
+- Recall: the reply no longer has `top_score`, `reasons`, `proactive` next to an answer, or the lists of IDs by kind. An open loop's ID is `item_uid` here too, and the loops themselves are only named in a recall without a question. Install the skills again.
+- MCP: briefings and lists are short, too: a briefing describes each memory once, `vault_list_open_loops` has 20 loops per page instead of 50, and what is ordinary, like the status active, is left out. A shortened text always says how much is missing.
 - Tests: 75 questions with known answers, asked in vaults of up to 4,561 memories, fail when search gets worse.
 
 ## v0.7.0 - 2026-12-25

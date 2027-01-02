@@ -124,7 +124,7 @@ describe('Vault MCP Graphify tools', () => {
       max_tokens: 900,
     })).resolves.toEqual(expect.objectContaining({
       recall: expect.objectContaining({
-        top_matches: [expect.objectContaining({ uid: 'vm_phase9' })],
+        top_matches: [expect.objectContaining({ item_uid: 'vm_phase9' })],
       }),
       graph: expect.objectContaining({
         used: true,
@@ -222,21 +222,20 @@ describe('Vault MCP Graphify tools', () => {
     // Central nodes are compacted (no raw data blob).
     expect((graph.central_nodes as Array<Record<string, unknown>>)[0]).not.toHaveProperty('data');
 
-    // Buckets are capped and low-signal buckets become counts.
-    expect(topMatches.length).toBe(5);
+    // The same short recall that vault_recall_context sends.
+    expect(topMatches.length).toBe(12);
     expect(pack).not.toHaveProperty('related');
-    expect(pack.bucket_counts).toEqual(expect.objectContaining({ related: 6, other: 4 }));
 
     // Items are trimmed and summaries truncated.
     const first = topMatches[0];
     expect(first).not.toHaveProperty('keywords');
     expect(first).not.toHaveProperty('related_files');
-    expect(first.uid).toBe('vm_0');
-    expect((first.summary as string).length).toBeLessThanOrEqual(220);
-    expect((first.summary as string).endsWith('…')).toBe(true);
+    expect(first.item_uid).toBe('vm_0');
+    expect((first.summary as string).length).toBeLessThan(300);
+    expect(first.summary).toMatch(/ … \[\d+ more characters\]$/);
 
     // The whole serialized response is dramatically smaller than the raw pack.
-    expect(JSON.stringify(recall).length).toBeLessThan(6000);
+    expect(JSON.stringify(recall).length).toBeLessThan(8000);
   });
 });
 

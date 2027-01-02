@@ -37,12 +37,23 @@ describe('open loops', () => {
 
     const recall = await server.call('vault_recall_context', { project: 'Shop' });
     expect(recall).toMatchObject({ open_loops_total: 3, snoozed_loops: 0 });
-    expect(recall.open_loops.map((loop: any) => loop.uid)).toContain(dedicated.loopUid);
-    expect(recall.open_loops.find((loop: any) => loop.uid === dedicated.loopUid)).toMatchObject({
+    expect(recall.open_loops.map((loop: any) => loop.item_uid)).toContain(dedicated.loopUid);
+    expect(recall.open_loops.find((loop: any) => loop.item_uid === dedicated.loopUid)).toMatchObject({
       kind: 'dedicated', close_with: 'vault_resolve_open_loop',
     });
     expect(recall.open_loops_note).toBe('All open loops (3).');
   });
+
+  it('lists 20 at a time, in short, and says that there are more', async () => {
+    const steps = ['word '.repeat(90).trim(), 'Second', 'Third', 'Fourth', 'Fifth'];
+    for (let index = 0; index < 21; index += 1) await server.save(`Fix ${index}`, { next_steps: steps });
+    const list = await server.call('vault_list_open_loops', { project: 'Shop' });
+    expect(list).toMatchObject({ total: 21, has_more: true });
+    expect(list.items).toHaveLength(20);
+    const [loop] = list.items;
+    expect(loop.next_steps).toEqual([expect.stringMatching(/^word .* … \[\d+ more characters\]$/), 'Second', 'Third', '… [2 more steps]']);
+    for (const field of ['project', 'tags', 'snoozed_until', 'last_accessed_at']) expect(loop).not.toHaveProperty(field);
+  }, 30_000);
 
   it('refuses to close a dedicated loop like a memory, with steps that work', async () => {
     const { loopUid } = await server.createDedicatedLoop();

@@ -170,13 +170,17 @@ Vault looks for words, not for meanings. Without the extra words, this question 
 
 | `match` | What to do |
 |---|---|
-| `strong` | The first result most likely answers the question |
+| `strong` | The first result most likely answers the question, and comes in full. Work from it instead of searching through files again |
 | `weak` | Nothing saved clearly answers it, and `match_note` names the words that are missing. Ask once more with other words. Is it still weak? Then treat it as not saved, and never present these results as the answer |
 | `none` | No memory has any of the words. Ask once more with other words, or treat it as not saved |
 
 - `replaces` under a result names older memories that it took the place of. Follow the result, not those.
-- `top_matches` holds the memories. Groups such as `decisions` only list their IDs.
-- `cross_project_matches` are clear answers from other projects. Say which project they come from.
+- An answer has the `summary`, and a `passage` when its full text says more about the question. Both are word for word, and `…` shows where a passage was cut. `related_files` names the files to open next.
+- `full_text_chars` says how long the full text is. If the passage isn't enough, read all of it with `vault_get_memory_detail({ item_uid: "<memory ID>" })`.
+- An `excerpt` is not an answer. It only helps you judge whether that result is worth opening. All other results are one line each.
+- `status`, `priority`, `promoted` and `project` are only there when they aren't active, normal, false and the project you asked for.
+- `cross_project_matches` are clear matches from other projects. Say which project they come from.
+- Look at `created_at`. An old answer about code can be out of date, so check it in the file it names before you build on it.
 
 If the reply has `unknown_project`, no project has that name and nothing in it was searched. Check the closest names it suggests.
 
@@ -190,22 +194,22 @@ If the reply has `unknown_project`, no project has that name and nothing in it w
 
 ## Closing Open Loops
 
-Every recall response includes `open_loops`: unfinished work the user has committed to, most urgent first. There are two kinds, and `close_with` names the tool that closes each:
+A recall with only the project, as at the start of a session, has `open_loops`: unfinished work the user has committed to, most urgent first. There are two kinds, and `close_with` names the tool that closes each:
 
 | `kind` | What it is |
 |---|---|
 | `memory` | A memory with next steps, or a debugging entry that isn't closed. A promoted memory can be one too: `promoted` says it matters, not that it is done |
 | `dedicated` | A commitment with its own record that is closed with evidence. See Dedicated Loops |
 
-> `open_loops` in a recall shows only the most urgent few. `open_loops_total` says how many there are, and `snoozed_loops` how many are hidden until later. For an audit or a cleanup use `vault_list_open_loops({ project: "<project name>", include_snoozed: true })`, `vault_count_open_loops({ by_project: true })`, and `vault_resolve_loop_batch({ items: [{ item_uid: "<loop ID>", outcome: "obsolete" }] })` for up to 100 confirmed memory loops at once.
+> `open_loops` shows only the most urgent few. `open_loops_total` says how many there are, also next to the answer to a question, and `snoozed_loops` how many are hidden until later. For an audit or a cleanup use `vault_list_open_loops({ project: "<project name>", include_snoozed: true })`, `vault_count_open_loops({ by_project: true })`, and `vault_resolve_loop_batch({ items: [{ item_uid: "<loop ID>", outcome: "obsolete" }] })` for up to 100 confirmed memory loops at once.
 
-**When `open_loops` is non-empty, surface them to the user before answering the actual query.** The loops only close if you bring them back into view.
+**When `open_loops` is there and not empty, surface them to the user before you start.** The loops only close if you bring them back into view.
 
 **For each loop:**
 
-1. State it briefly: title, last-updated age, the first next step.
+1. State it briefly: title, how many days it has been open, the first next step.
 2. Ask: still pending, done, or come back later?
-3. Act on the answer. The loop's ID is `uid` in a recall and `item_uid` in the list. For a memory loop:
+3. Act on the answer. The loop's ID is its `item_uid`. For a memory loop:
    - **Done** → `vault_resolve_loop({ item_uid: "<loop ID>", outcome: "fixed", resolution_note: "<what settled it>" })`. The outcome is one of:
      - `fixed` — the work was completed
      - `wont_fix` — explicitly decided not to do it
@@ -216,7 +220,7 @@ Every recall response includes `open_loops`: unfinished work the user has commit
 
 **Don't close a loop without the user's confirmation.** Inferring "fixed" from context is wrong: closing too early loses an open thread.
 
-**Don't surface loops on every small recall.** If the user didn't ask a session-start question, keep them in your working context.
+**Don't surface loops on every small recall.** The answer to a question only counts them.
 
 ---
 

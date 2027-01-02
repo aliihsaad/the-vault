@@ -93,7 +93,7 @@ function describeSilence(answer: Extract<Answer, { kind: 'no_answer' }>, elsewhe
 
 /** A reply for something the user didn't agree to. Not an error: the tool did its job. */
 export function notDone(message: string, more: Record<string, unknown> = {}): ToolReply {
-  return { content: [{ type: 'text', text: JSON.stringify({ success: false, message, ...more }, null, 2) }] };
+  return { content: [{ type: 'text', text: JSON.stringify({ success: false, message, ...more }) }] };
 }
 
 export const CANNOT_ASK = 'This client can\'t show the user a question';

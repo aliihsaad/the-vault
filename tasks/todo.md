@@ -332,3 +332,20 @@ To move to a newer vault-collab, change the commit in `vault-collab-runtime.serv
 
 ## Verified
 502 tests and all type checks.
+
+# Short and exact answers for agents (2027-01-01)
+
+Goal: an agent gets exactly what it asked for, without opening other files, and is never told
+something more surely than Vault knows it.
+
+- [x] Measured first: a typical recall was 36 KB, and facts that only the full text has were missing
+- [x] Compared with open source: Lucene scores short passages (taken over, as an idea), qmd wants a
+      clear lead over the second result (not taken over: a real vault often has several memories on
+      one subject, and then nearly half of the good answers would be lost). No other order of the
+      results was better than the present one in all test vaults
+- [x] "strong" needs the words in one place (`passage.service.ts`). Copies and same decisions keep
+      their own limit of 40%
+- [x] The passage that answers comes along, never from a memory that was replaced
+- [x] One answer in full, two excerpts, the rest one line each (`memory-rows.ts`, `recall-replies.ts`)
+- [x] Briefing, loops, find, latest and projects in short, without cutting anything silently
+- [x] Both skills, README and changelog

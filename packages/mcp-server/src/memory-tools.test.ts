@@ -45,6 +45,25 @@ it('finds memories by date and page', async () => {
   expect((await server.call('vault_find_memory', { limit: 2, offset: 2 })).count).toBe(1);
 });
 
+it('lists memories in short, and says what it shortened', async () => {
+  await server.save('Long story', { summary: 'word '.repeat(200).trim(), tags: ['x'] });
+  for (const [tool, args] of [['vault_find_memory', { project: 'Shop' }], ['vault_get_latest', { project: 'Shop' }]] as const) {
+    const [item] = (await server.call(tool, args)).items;
+    expect(item, tool).toMatchObject({ title: 'Long story', memory_type: 'session', summary: expect.stringMatching(/ … \[\d+ more characters\]$/) });
+    for (const field of ['project', 'status', 'priority', 'promoted']) expect(item, tool).not.toHaveProperty(field);
+  }
+  expect((await server.call('vault_get_latest', {})).items[0]).toMatchObject({ project: 'Shop' });
+});
+
+it('briefs on each memory once. Other sections only name it', async () => {
+  const { item_uid } = await server.save('Use Postgres', { memory_type: 'decision', summary: 'For its JSON support.' });
+  await server.call('vault_promote_memory', { item_uid });
+  const briefing = await server.call('vault_get_project_briefing', { project: 'Shop' });
+  expect(briefing.key_knowledge).toMatchObject([{ item_uid, summary: 'For its JSON support.' }]);
+  expect(briefing.promoted_decisions).toEqual([{ item_uid, title: 'Use Postgres' }]);
+  expect(JSON.stringify(briefing).split('For its JSON support.')).toHaveLength(2);
+});
+
 it('briefs a brain on its canonical memory and says what was cut', async () => {
   await server.call('vault_create_project', {
     name: 'claude-code-brain', project_type: 'brain_context', memory_purpose: 'Lessons.',

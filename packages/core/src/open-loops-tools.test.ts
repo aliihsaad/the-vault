@@ -506,7 +506,7 @@ describe('open loop MCP tools registration', () => {
     expect(source).toContain('generated_at');
     expect(source).toContain('memory_type');
     expect(source).toContain('next_steps');
-    expect(source).toContain('last_accessed_at');
+    expect(source).toContain('created_at');
     expect(source).toContain('by_project');
   });
 });

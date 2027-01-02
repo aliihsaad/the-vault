@@ -536,14 +536,14 @@ async function replyOrResult<T>(run: () => Promise<Outcome<T>>) {
 async function toolResult<T>(operation: () => T | Promise<T>) {
   try {
     return {
-      content: [{ type: 'text' as const, text: JSON.stringify(await operation(), null, 2) }],
+      content: [{ type: 'text' as const, text: JSON.stringify(await operation()) }],
     };
   } catch (error) {
     const payload = error instanceof OpenLoopServiceError
       ? { success: false, error: error.message, reason_code: error.code, details: error.details }
       : { success: false, error: describeError(error) };
     return {
-      content: [{ type: 'text' as const, text: JSON.stringify(payload, null, 2) }],
+      content: [{ type: 'text' as const, text: JSON.stringify(payload) }],
       isError: true,
     };
   }

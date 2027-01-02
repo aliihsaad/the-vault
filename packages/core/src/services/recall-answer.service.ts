@@ -11,7 +11,6 @@ import { isDiscarded, NOT_DISCARDED } from './discarded.js';
 import { mapMemoryRow, readMemories } from './memory-record.js';
 import { readReplacements, type Replacements } from './memory-replacement.service.js';
 import {
-  CLEAR_MATCH,
   countMatches,
   findUnknownWords,
   measureMatch,
@@ -20,6 +19,7 @@ import {
   type Match,
   type SearchHit,
 } from './memory-search.service.js';
+import { readPassages, type Passage, type Question } from './passage.service.js';
 import { rankForSessionStart } from './ranking.service.js';
 import type { MatchStrength, MemoryItem, RecallMatch, RecallQuery } from '../types/index.js';
 import type { VaultDB } from '../database/connection.js';
@@ -31,6 +31,8 @@ const MAX_LINKED = 5;
 /** Without a question, a linked memory gets this much of the points of the one that links to it. */
 const LINKED_SCORE = 0.55;
 const MAX_WORDS_IN_NOTE = 10;
+/** A result with this much of the question that isn't clear has the words, but not together. */
+const HAS_MOST = 60;
 const NAMED = 'exact memory UID match';
 
 export interface RecallAnswer {
@@ -60,14 +62,15 @@ export function findAnswers(db: VaultDB, query: RecallQuery): RecallAnswer {
 
   const { project } = query;
   const namedUids = named.map(({ item }) => item.itemUid);
-  const found = findCurrent(db, words, searchMemories(db, words, { project }, Math.max(BEST_MATCHES, query.limit ?? 0)), replacements)
+  const question = { asked: toSearchWords(query.queryText), all: words };
+  const found = findCurrent(db, question, searchMemories(db, words, { project }, Math.max(BEST_MATCHES, query.limit ?? 0)), replacements)
     .filter(({ item }) => !namedUids.includes(item.itemUid));
   const crossProject = project === undefined ? [] : findCurrent(
-    db, words, searchMemories(db, words, { notProject: project }, MAX_FROM_OTHER_PROJECTS), replacements,
-  ).filter((match) => isClear(match) && !namedUids.includes(match.item.itemUid));
+    db, question, searchMemories(db, words, { notProject: project }, MAX_FROM_OTHER_PROJECTS), replacements,
+  ).filter((match) => match.isClear && !namedUids.includes(match.item.itemUid));
 
   const best = [...named, ...found][0];
-  const match = !best ? 'none' : isClear(best) ? 'strong' : 'weak';
+  const match = !best ? 'none' : best.isClear ? 'strong' : 'weak';
   return {
     named,
     found,
@@ -79,15 +82,10 @@ export function findAnswers(db: VaultDB, query: RecallQuery): RecallAnswer {
   };
 }
 
-/** Whether a result has enough of the question. */
-function isClear({ score }: RecallMatch): boolean {
-  return score >= CLEAR_MATCH * 100;
-}
-
 /** The results that have to do with the question. Without one that is all of them. */
 export function pickRelevant({ match }: RecallAnswer, shown: RecallMatch[]): RecallMatch[] {
   if (match === undefined) return shown;
-  return match === 'strong' ? shown.filter(isClear) : [];
+  return match === 'strong' ? shown.filter(({ isClear }) => isClear) : [];
 }
 
 // ---------------------------------------------------------------------------
@@ -95,18 +93,27 @@ export function pickRelevant({ match }: RecallAnswer, shown: RecallMatch[]): Rec
 // ---------------------------------------------------------------------------
 
 /** The results as they count now: what was replaced gives its place to what replaced it. */
-function findCurrent(db: VaultDB, words: string[], hits: SearchHit[], replacements: Replacements): RecallMatch[] {
-  const matches = new Map<string, Match>();
+function findCurrent(db: VaultDB, question: Question, hits: SearchHit[], replacements: Replacements): RecallMatch[] {
+  const passages = readPassages(db, question, hits.map(({ itemUid }) => itemUid));
+  const matches = new Map<string, Match & Passage>();
   for (const hit of hits) {
     const itemUid = replacements.currentOf(hit.itemUid)?.itemUid ?? hit.itemUid;
+    const { isClear = false, text } = passages.get(hit.itemUid) ?? {};
     const other = matches.get(itemUid);
-    if (!other || other.share < hit.share) matches.set(itemUid, hit);
+    if (other && (other.isClear !== isClear ? other.isClear : other.share >= hit.share)) continue;
+    // What a replaced memory says doesn't count any more, so it is never shown as part of the current one.
+    matches.set(itemUid, { ...hit, isClear, text: itemUid === hit.itemUid ? text : undefined });
   }
   return readMemories(db, [...matches.keys()])
-    .map((item) => toMatch(item, words, matches.get(item.itemUid)!, replacements));
+    .map((item) => toMatch(item, question.all, matches.get(item.itemUid)!, replacements));
 }
 
-function toMatch(item: MemoryItem, words: string[], { share, matchedWords }: Match, replacements: Replacements): RecallMatch {
+function toMatch(
+  item: MemoryItem,
+  words: string[],
+  { share, matchedWords, isClear, text }: Match & Passage,
+  replacements: Replacements,
+): RecallMatch {
   const has = matchedWords.length === words.length
     ? `has all ${words.length} words`
     : `has ${matchedWords.length} of ${words.length} words`;
@@ -115,6 +122,8 @@ function toMatch(item: MemoryItem, words: string[], { share, matchedWords }: Mat
     score: Math.round(share * 100),
     reasons: [words.length === 1 ? 'has the word' : has, ...(item.promoted ? ['promoted memory'] : [])],
     matchedWords,
+    isClear,
+    passage: text,
     replaces: replacements.replacedFor(item.itemUid),
   };
 }
@@ -133,7 +142,7 @@ function findNamed(db: VaultDB, query: RecallQuery, replacements: Replacements):
   const itemUids = pickMentionedUids(existing.map(({ itemUid }) => itemUid), ...texts)
     .flatMap((itemUid) => [itemUid, replacements.currentOf(itemUid)?.itemUid ?? itemUid]);
   return readMemories(db, itemUids).map((item) => ({
-    item, score: 100, reasons: [NAMED], matchedWords: [], replaces: replacements.replacedFor(item.itemUid),
+    item, score: 100, reasons: [NAMED], matchedWords: [], isClear: true, replaces: replacements.replacedFor(item.itemUid),
   }));
 }
 
@@ -145,9 +154,10 @@ function describeMatch(
   isElsewhere: boolean,
 ): string {
   const unknown = best ? findUnknownWords(db, words, project) : words;
+  const isSpread = best && best.score >= HAS_MOST && best.matchedWords.length > 1;
   return [
     best
-      ? `Nothing saved clearly answers this. The best result only has: ${list(best.matchedWords)}.`
+      ? `Nothing saved clearly answers this. The best result ${isSpread ? 'has these words, but not together in one place' : 'only has'}: ${list(best.matchedWords)}.`
       : `No memory here has any of these words: ${list(unknown)}.`,
     best && unknown.length > 0 ? `In no memory here: ${list(unknown)}.` : '',
     isElsewhere ? 'Another project has a clear match.' : 'Try other words, or treat it as not saved.',
@@ -186,6 +196,7 @@ export function findLinked(db: VaultDB, answer: RecallAnswer, shown: RecallMatch
         score: answer.match === undefined ? Math.round(anchor.score * LINKED_SCORE) : Math.round(share * 100),
         reasons: [`related to ${anchor.item.title}`],
         matchedWords,
+        isClear: false,
         replaces: replacements.replacedFor(item.itemUid),
       };
     })
@@ -208,7 +219,7 @@ function startSession(db: VaultDB, query: RecallQuery, replacements: Replacement
   return {
     named: [],
     found: rankForSessionStart(items, query.project).map(({ item, score, reasons }) => ({
-      item, score, reasons, matchedWords: [], replaces: replacements.replacedFor(item.itemUid),
+      item, score, reasons, matchedWords: [], isClear: false, replaces: replacements.replacedFor(item.itemUid),
     })),
     crossProject: [],
     matchNote: isQuestion

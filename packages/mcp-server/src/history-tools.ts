@@ -66,5 +66,5 @@ export function registerHistoryTools(server: McpServer, vault: Vault): void {
 }
 
 function success(reply: object) {
-  return { content: [{ type: 'text' as const, text: JSON.stringify(reply, null, 2) }] };
+  return { content: [{ type: 'text' as const, text: JSON.stringify(reply) }] };
 }

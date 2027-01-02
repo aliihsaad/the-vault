@@ -198,6 +198,10 @@ export interface RecallMatch {
   reasons: string[];
   /** The words of the question that the memory has. */
   matchedWords: string[];
+  /** Whether enough of the question stands together in it. Only such a result may be used as the answer. */
+  isClear: boolean;
+  /** The part of the full text that has words of the question which the summary lacks. Word for word, with … where it was cut. */
+  passage?: string;
   /** Older memories that this one stands for now. */
   replaces: MemoryReference[];
 }

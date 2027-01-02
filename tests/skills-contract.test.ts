@@ -93,7 +93,8 @@ describe.each(Object.entries(memorySkills))('the %s memory skill', (_client, ski
 
   it('explains what recall says about its results', () => {
     const recall = sectionOf(skill, 'When to Recall');
-    expect(['`strong`', '`weak`', '`none`', '`match_note`', '`replaces`', '`cross_project_matches`'].filter((word) => !recall.includes(word))).toEqual([]);
+    expect(['`strong`', '`weak`', '`none`', '`match_note`', '`replaces`', '`cross_project_matches`',
+      '`passage`', '`excerpt`', '`full_text_chars`', '`related_files`'].filter((word) => !recall.includes(word))).toEqual([]);
   });
 
   it('explains what the reply to a save can say', () => {

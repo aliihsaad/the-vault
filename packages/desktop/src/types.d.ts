@@ -278,6 +278,8 @@ declare global {
     score: number;
     reasons: string[];
     matchedWords: string[];
+    isClear: boolean;
+    passage?: string;
     replaces: VaultMemoryReference[];
   }
 

@@ -495,9 +495,11 @@ Every answer says how well it fits:
 
 | `match` | Meaning |
 | --- | --- |
-| `strong` | The best result has at least 40% of the question, counting rare words more. |
-| `weak` | Something has a few of the words. `match_note` says which are missing. |
+| `strong` | The best result has at least 60% of the question close together, counting rare words more. With the other words an agent adds, 40% is enough. |
+| `weak` | Something has a few of the words, or has them far apart. `match_note` says what is missing. |
 | `none` | No memory has any of them. |
+
+**An answer holds what the agent needs, and no more.** Only a strong first result comes in full: its summary, the passage of its full text that has the rest of the question, word for word, its next steps and the files it is about. The next two results have a short excerpt, and the others are one line each. A weak result never has a summary, so it can't be taken for the answer. Where a text is shortened, it says how much is missing.
 
 **Without a question,** as at the start of a session, recall shows what matters most in the project: promoted and canonical memories, decisions, plans and recent work.
 
@@ -516,7 +518,7 @@ The main tools:
 
 | Tool | Purpose |
 | --- | --- |
-| `vault_recall_context` | Returns the most urgent few `open_loops`, and how many there are in all. |
+| `vault_recall_context` | With only a project, returns the most urgent few `open_loops`. Always says how many there are in all. |
 | `vault_resolve_loop` | Closes a memory loop with an outcome: `fixed`, `wont_fix`, `obsolete`, or `duplicate`. For a dedicated loop it says what is still needed. |
 | `vault_list_open_loops` | Lists every open loop of both kinds, page by page. `include_snoozed` adds the snoozed ones. |
 | `vault_count_open_loops` | Counts open and snoozed loops, optionally grouped by project. |

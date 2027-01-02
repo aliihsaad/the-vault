@@ -3,7 +3,9 @@
 // 75 questions with known answers, asked in vaults of 61 to 4,561 memories, and
 // 15 memories that are saved a second time. The numbers below are what search
 // reached when it was built: a change may improve them, but not make them worse.
-// Raise them when it gets better.
+// Raise them when it gets better. Once they were lowered on purpose: since "strong"
+// needs the words in one place, up to 5 right answers of a bare question are only
+// "weak", and 7, 6 and 6 wrong ones in the bigger vaults are no longer "strong".
 // ============================================================================
 
 import { afterEach, expect, it } from 'vitest';
@@ -17,6 +19,15 @@ import { QUESTIONS, type TestQuestion } from './questions.js';
 
 const NO_WORDS = () => [];
 const OTHER_WORDS = ({ otherWords }: TestQuestion) => otherWords;
+
+/** What an agent needs to know, which only the full text says. */
+const ONLY_IN_THE_FULL_TEXT: Record<string, string> = {
+  'clock skew allowance': '90 seconds',
+  pgloader: 'pgloader on a Sunday night',
+  'Python version for node-gyp': 'Python 3.11',
+  'webhook secret rotation days': 'every 90 days',
+  'Mollie or Postmark for sending': 'sent by Postmark',
+};
 
 let questions: QuestionVault | undefined;
 afterEach(() => questions?.close());
@@ -38,15 +49,27 @@ function expectAtLeast(score: Score, [first, top3, neverSaved, usedRight, usedWr
 }
 
 it.each<[number, { noise: number; isLong?: boolean }, Limits, Limits]>([
-  [61, { noise: 0 }, [47, 53, 12, 39, 3, 40, 0], [61, 63, 12, 56, 0, 56, 0]],
-  [511, { noise: 150 }, [44, 49, 9, 35, 13, 39, 3], [61, 63, 11, 53, 1, 53, 1]],
-  [4561, { noise: 1500 }, [42, 46, 9, 37, 12, 38, 3], [60, 62, 11, 53, 3, 53, 1]],
-  [4561, { noise: 1500, isLong: true }, [43, 48, 10, 38, 10, 38, 2], [58, 59, 11, 48, 3, 48, 1]],
+  [61, { noise: 0 }, [47, 53, 12, 35, 3, 36, 0], [61, 63, 12, 55, 0, 55, 0]],
+  [511, { noise: 150 }, [44, 49, 11, 35, 5, 36, 1], [61, 63, 11, 53, 1, 53, 1]],
+  [4561, { noise: 1500 }, [42, 46, 11, 33, 6, 34, 1], [60, 62, 11, 53, 3, 53, 1]],
+  [4561, { noise: 1500, isLong: true }, [43, 48, 11, 33, 4, 34, 1], [58, 59, 11, 48, 3, 48, 1]],
 ])('finds the right memory among %i: %o', async (size, vault, questionOnly, withOtherWords) => {
   questions = buildQuestionVault(vault);
   expect(questions.size).toBe(size);
   expectAtLeast(await questions.ask(NO_WORDS), questionOnly);
   expectAtLeast(await questions.ask(OTHER_WORDS), withOtherWords);
+}, 60_000);
+
+it.each([0, 1500])('sends the answer that is only in the full text, with %i other memories in each project', async (noise) => {
+  questions = buildQuestionVault({ noise });
+  const missing: string[] = [];
+  for (const [question, answer] of Object.entries(ONLY_IN_THE_FULL_TEXT)) {
+    const { project, otherWords } = QUESTIONS.find((test) => test.question === question)!;
+    const { topMatches } = await questions.vault.recallContext({ project, queryText: question, keywords: otherWords });
+    const { item, passage = '' } = topMatches[0]!;
+    if (!`${item.summary} ${passage}`.includes(answer)) missing.push(question);
+  }
+  expect(missing).toEqual([]);
 }, 60_000);
 
 it('notices every memory that was replaced, without many wrong hints', () => {
