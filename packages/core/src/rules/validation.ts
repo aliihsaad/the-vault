@@ -14,6 +14,7 @@ import {
   OutcomeSchema,
   ProjectTypeSchema,
   ActorKindSchema,
+  ReportKindSchema,
 } from './controlled-values.js';
 
 export const MEMORY_CONTENT_MAX_CHARS = 2 * 1024 * 1024;
@@ -177,6 +178,19 @@ export type ValidatedResolveLoopBatchInput = z.infer<typeof ResolveLoopBatchInpu
 // Projects and who decides
 // ---------------------------------------------------------------------------
 const NonEmptyTrimmedString = z.string().trim().min(1);
+
+// ---------------------------------------------------------------------------
+// Report Problem Input (vault_report)
+// ---------------------------------------------------------------------------
+export const ReportProblemInputSchema = z.object({
+  kind: ReportKindSchema,
+  whatHappened: NonEmptyTrimmedString.max(2000),
+  expected: NonEmptyTrimmedString.max(2000).optional(),
+  tool: NonEmptyTrimmedString.max(100).optional(),
+  project: NonEmptyTrimmedString.max(100).optional(),
+  question: NonEmptyTrimmedString.max(2000).optional(),
+  rightItemUid: NonEmptyTrimmedString.max(200).optional(),
+});
 
 const IdempotencyKeySchema = NonEmptyTrimmedString.max(200);
 

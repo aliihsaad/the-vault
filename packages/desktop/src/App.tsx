@@ -88,7 +88,7 @@ const PRIMARY_NAV_SECTIONS: Array<{ label: string; items: Array<NavItem<PrimaryT
 const SECONDARY_NAV: Array<NavItem<SecondaryTab>> = [
   { id: 'activity', label: 'Activity', description: 'Full event stream', icon: Activity },
   { id: 'files', label: 'Files', description: 'Vault file browser', icon: FolderTree },
-  { id: 'reviews', label: 'Reviews', description: 'Proposals and deletes', icon: ClipboardList },
+  { id: 'reviews', label: 'Reviews', description: 'Proposals, deletes, reports', icon: ClipboardList },
 ];
 
 const TAB_META: Record<AppTab, { title: string; description: string }> = {
@@ -146,7 +146,7 @@ const TAB_META: Record<AppTab, { title: string; description: string }> = {
   },
   reviews: {
     title: 'Reviews',
-    description: 'Answer suggestions, and decide which memories are deleted for good.',
+    description: 'Answer suggestions, decide which memories are deleted for good, and see what went wrong for agents.',
   },
 };
 
@@ -406,7 +406,7 @@ function App() {
               {activeTab === 'settings' ? <SettingsView vaultStatus={vaultStatus} /> : null}
               {activeTab === 'activity' ? <ActivityLogsView onPrefillMemoryDraft={openMemoryComposerPrefill} /> : null}
               {activeTab === 'files' ? <VaultStructureView /> : null}
-              {activeTab === 'reviews' ? <AgentReviewPane initialTab={reviewInitialTab} /> : null}
+              {activeTab === 'reviews' ? <AgentReviewPane initialTab={reviewInitialTab} onOpenMemory={openMemoryItem} /> : null}
               </ErrorBoundary>
             </div>
           </div>

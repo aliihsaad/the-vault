@@ -13,6 +13,8 @@ const operationChannels = [
   ['getProjectContents', 'vault:getProjectContents'],
   ['removeEmptyProject', 'vault:removeEmptyProject'],
   ['deleteMemories', 'vault:deleteMemories'],
+  ['listReports', 'vault:listReports'],
+  ['decideReport', 'vault:decideReport'],
 ] as const;
 
 function readSource(relativeUrl: string): string {

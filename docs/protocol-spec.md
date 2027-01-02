@@ -108,6 +108,14 @@ Vault keeps memories and does no work of its own. What can't be done now is save
 
 ---
 
+## 2B. Reports about Vault
+
+Every tool call that ends with an error is recorded: the tool, the error, the client and the version, not what the agent sent. An agent reports a wrong answer, something missing or an idea with `vault_report`. The same problem is one report with a count.
+
+A report is `new`, `accepted`, `fixed` or `declined`, and only the user decides which. A fixed one that happens again is new again. Nothing else changes because of a report.
+
+---
+
 ## 3. Subject vs Keywords vs Tags
 
 | Field | Purpose | Cardinality | Example |

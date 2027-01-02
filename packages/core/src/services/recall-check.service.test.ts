@@ -92,7 +92,7 @@ describe('checking recall with the questions from the activity log', () => {
     logAsBefore('not JSON');
     logAsBefore('{}');
     logAsBefore({ project: 7, queryText: ['printer'] });
-    expect(vault.checkRecall()).toEqual({ questions: 0, strong: 0, weak: 0, none: 0, unclear: [] });
+    expect(vault.checkRecall()).toEqual({ questions: 0, strong: 0, weak: 0, none: 0, unclear: [], reported: { right: 0, wrong: [] } });
   });
 
   it('checks one project, in any casing, and refuses an unknown one', async () => {

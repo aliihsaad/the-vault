@@ -29,7 +29,7 @@ Tests go in `packages/*/src/**/*.test.ts` or `tests/**/*.test.ts`. `tests/skills
 
 - **`packages/core`** (`@the-vault/core`) — The engine. All domain logic lives here. Other packages are thin wrappers.
 - **`packages/cli`** (`@the-vault/cli`) — Commander-based CLI test harness. Single file.
-- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server over stdio. `index.ts` has the memory and project tools, `project-type-tools.ts` creating projects and their types, `loop-replies.ts` what the tools say about open loops, `graphify-tools.ts` the project graph, `history-tools.ts` the older versions of a memory, `recall-replies.ts` what a recall says about its results and a save about older memories, `confirmed-tools.ts` deleting, merging and answering suggestions. Every tool is registered through `register-tool.ts`, which rejects unknown fields. What only the user may decide goes through `user-decision.ts`: it asks them a question from `questions.ts` with MCP elicitation (`ask-user.ts`).
+- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server over stdio. `index.ts` has the memory and project tools, `project-type-tools.ts` creating projects and their types, `loop-replies.ts` what the tools say about open loops, `graphify-tools.ts` the project graph, `history-tools.ts` the older versions of a memory, `recall-replies.ts` what a recall says about its results and a save about older memories, `confirmed-tools.ts` deleting, merging and answering suggestions, `report-tools.ts` what an agent reports about Vault itself. `failed-calls.ts` records every call that ends with an error. Every tool is registered through `register-tool.ts`, which rejects unknown fields. What only the user may decide goes through `user-decision.ts`: it asks them a question from `questions.ts` with MCP elicitation (`ask-user.ts`).
 - **`packages/desktop`** (`@the-vault/desktop`) — Electron + React desktop app (Vite build).
 - **`skills/`** — Claude and Codex skill Markdown files (behavioral instructions for how agents should use Vault).
 - **`docs/`** — Planning and status docs. `plan.md` at root is the full master plan.
@@ -39,7 +39,7 @@ Tests go in `packages/*/src/**/*.test.ts` or `tests/**/*.test.ts`. `tests/skills
 ```
 vault.ts              — Vault class, main entry point. Must call initialize() before use.
 database/
-  schema.ts           — Drizzle ORM table definitions (memory_items, projects, tags, memory_links, activity_logs, settings)
+  schema.ts           — Drizzle ORM table definitions (memory_items, projects, tags, memory_links, agent_reports, activity_logs, settings)
   connection.ts       — SQLite via better-sqlite3 + Drizzle. Singleton pattern. WAL mode.
   search-index.ts     — The full-text index (FTS5) over memory_items, and the triggers that keep it up to date. Rebuilds it when it is damaged
 services/
@@ -55,7 +55,9 @@ services/
   memory-search.service.ts — Finds the memories that have the words of a question, and how much of it each one has
   recall-answer.service.ts — Turns search results into an answer: strong, weak or no match, and the current memory in place of a replaced one
   memory-replacement.service.ts — Which memory takes the place of which (`supersedes` links), and older ones a new one may replace: decisions about the same thing, and near-copies
-  recall-check.service.ts — Asks the questions from the activity log again and counts clear answers
+  recall-check.service.ts — Asks the questions from the activity log again and counts clear answers, and those that were reported as answered wrongly
+  report.service.ts   — What went wrong for agents: one row per problem, counted. Only the user decides about it
+  report-summary.ts   — Reports as text, for whoever fixes them
   promotion.service.ts — The promoted flag: what promoting does to a memory, and counting real use
   promotion-suggestion.service.ts — Proposes promoting memories in heavy use. Only an accepted proposal promotes
   promotion-repair.service.ts — Runs at every start. Restores what v0.7 and older did to promoted memories

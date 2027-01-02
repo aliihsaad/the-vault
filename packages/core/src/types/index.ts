@@ -14,6 +14,8 @@ import type {
   ProjectLinkType,
   ProposalType,
   ProposalStatus,
+  ReportKind,
+  ReportStatus,
   ActionType,
   OutcomeValue,
   ProjectType,
@@ -213,6 +215,12 @@ export interface RecallCheckOptions {
 
 /** How well the questions from the activity log are answered now. */
 export interface RecallCheck {
+  /** Questions that an agent reported as answered wrongly, and that the user accepted. */
+  reported: {
+    /** For so many the right memory comes first now. */
+    right: number;
+    wrong: StillWrongQuestion[];
+  };
   /** Different questions. The same words in the same project are one. */
   questions: number;
   strong: number;
@@ -220,6 +228,14 @@ export interface RecallCheck {
   none: number;
   /** Those without a strong match, the latest first. */
   unclear: UnclearQuestion[];
+}
+
+export interface StillWrongQuestion {
+  project: string | null;
+  question: string;
+  rightItemUid: string;
+  /** What comes first in its place. */
+  firstItemUid: string | null;
 }
 
 export interface UnclearQuestion {
@@ -753,6 +769,62 @@ export type ProjectProposalPayload =
       useCount: number;
       referenceCount: number;
     };
+
+/** What went wrong for an agent while it used Vault. */
+export interface AgentReport {
+  reportUid: string;
+  /** A call that failed. Everything else was said by an agent. */
+  isAutomatic: boolean;
+  kind: ReportKind;
+  tool: string | null;
+  whatHappened: string;
+  expected: string | null;
+  /** For a wrong answer: what was asked, and the memory that should have come first. */
+  question: string | null;
+  rightItemUid: string | null;
+  project: string | null;
+  /** Who reported it last, and with which version of Vault. */
+  client: string;
+  vaultVersion: string;
+  status: ReportStatus;
+  /** It was fixed and happened again. */
+  cameBack: boolean;
+  times: number;
+  firstAt: string;
+  lastAt: string;
+  decidedAt: string | null;
+}
+
+export interface ReportProblemInput {
+  kind: ReportKind;
+  whatHappened: string;
+  expected?: string;
+  tool?: string;
+  project?: string;
+  question?: string;
+  rightItemUid?: string;
+  client: string;
+  vaultVersion: string;
+}
+
+export interface FailedCall {
+  tool: string;
+  /** As the agent saw it. Never what it sent. */
+  error: string;
+  client: string;
+  vaultVersion: string;
+}
+
+export interface FindReportsQuery {
+  /** All of them when left out. */
+  status?: ReportStatus[];
+}
+
+export interface DecideReportInput {
+  reportUid: string;
+  status: ReportStatus;
+  actor: ActorContext;
+}
 
 export interface ProjectProposal {
   id: number;

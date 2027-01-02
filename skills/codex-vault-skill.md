@@ -24,6 +24,7 @@ You have these Vault MCP tools:
 - `vault_update_memory` — Correct existing items (see Correcting a Memory), make one an open loop with `open_loop`, snooze a loop with `snoozed_until`, or undo a promotion with `promoted: false`
 - `vault_get_memory_history` — What an item said before, and who changed it
 - `vault_restore_memory_version` — Put older text back when a change was wrong
+- `vault_report` — Say that Vault itself answered wrongly or lacks something (see Reporting Problems with Vault)
 - `vault_promote_memory` — Mark a memory as important long-term, when the user agrees (see Promoting Memories)
 - `vault_archive_memory` — Archive outdated items
 - `vault_resolve_loop` — Close an open loop when the user confirms it's done
@@ -444,6 +445,23 @@ A memory that is no longer useful usually only needs `vault_archive_memory`. Del
 3. **Delete:** `vault_confirm_delete({ item_uids: ["<memory ID>"] })`, with up to 20 IDs for one question. Vault shows the user the titles, and asks them. Archived memories can be deleted this way too.
 
 **The user wants to keep one?** Take it back with `vault_update_memory({ item_uid: "<memory ID>", status: "active" })`, or with `status: "resolved"` if it is a closed loop.
+
+---
+
+## Reporting Problems with Vault
+
+You notice what the user can't see: an answer that was wrong, or a tool that lacks something. Say it in one call, then go on with your work:
+
+```
+vault_report({ kind: "wrong_answer", what_happened: "Recall gave the old database decision as a strong match.", expected: "The current one.", question: "which database do we use", right_item_uid: "<memory ID>", project: "<project>" })
+```
+
+- `wrong_answer`: recall was sure and wrong, or missed a memory that you found later. Give the `question` and the `right_item_uid` when you know them, because Vault can then test it again.
+- `missing`: something you needed and couldn't do. `idea`: something that would save you work. `error`: an error that makes no sense.
+- Failed calls are recorded by themselves, so don't report a call only because it failed.
+- One report per problem. It is about Vault, never about the project you work on, and it holds no secrets.
+- A memory that is out of date is no report: correct it, or save the new decision (see above).
+- The user decides under Reviews in the Vault app. Don't ask them about it in between.
 
 ---
 

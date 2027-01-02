@@ -1,12 +1,14 @@
 /// <reference types="vite/client" />
 
-import type { OpenLoopFilters, ProjectMergePreview } from '../electron/user-actions.js';
+import type { OpenLoopFilters, ProjectMergePreview, ReportListing } from '../electron/user-actions.js';
 import type {
   AddProjectRelationshipInput,
+  AgentReport,
   ClassifyProjectInput,
   ConvertProjectTypeInput,
   CreateProjectInput,
   CountOpenLoopsResult,
+  DecideReportInput,
   DeleteMemoriesResult,
   OpenLoop,
   GraphifyArtifactDiscoveryResult,
@@ -526,6 +528,8 @@ declare global {
       /** For a merge: the fingerprint of the preview the user saw. */
       expected?: string;
     }) => Promise<VaultResponse<VaultDecideProposalResult>>;
+    listReports: () => Promise<VaultResponse<ReportListing>>;
+    decideReport: (input: Omit<DecideReportInput, 'actor'>) => Promise<VaultResponse<AgentReport>>;
     previewProjectMerge: (source: string, target: string) => Promise<VaultResponse<ProjectMergePreview>>;
     mergeProject: (input: { sourceProject: string; targetProject: string; expected: string }) => Promise<VaultResponse<MergeProjectResult>>;
     /** What keeps a project from being removed, such as "3 memories". */

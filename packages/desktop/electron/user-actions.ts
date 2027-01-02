@@ -1,9 +1,12 @@
 import {
   describeProjectMerge,
+  describeReports,
   type AddProjectRelationshipInput,
+  type AgentReport,
   type ClassifyProjectInput,
   type ConvertProjectTypeInput,
   type DecideProjectProposalInput,
+  type DecideReportInput,
   type MemoryUpdates,
   type MergeProjectInput,
   type ProjectMergePlan,
@@ -20,6 +23,12 @@ export interface OpenLoopFilters {
 }
 
 export type ProjectMergePreview = ProjectMergePlan & { whatHappens: string[] };
+
+export interface ReportListing {
+  reports: AgentReport[];
+  /** Those the user wants fixed, as text for an agent that does it. */
+  toFix: string;
+}
 
 /** How the log and the history of a memory name the user. */
 const BY_USER = 'user';
@@ -47,6 +56,12 @@ export function userActions(vault: Vault) {
     addProjectRelationship: (input: Omit<AddProjectRelationshipInput, 'createdBy'>) =>
       vault.addProjectRelationship({ ...input, createdBy: 'user' }),
     decideProjectProposal: (input: Omit<DecideProjectProposalInput, 'actor'>) => vault.decideProjectProposal({ ...input, actor: user() }),
+
+    decideReport: (input: Omit<DecideReportInput, 'actor'>) => vault.decideReport({ ...input, actor: user() }),
+    listReports: (): ReportListing => ({
+      reports: vault.listReports(),
+      toFix: describeReports(vault.listReports({ status: ['accepted'] })),
+    }),
 
     deleteMemories: (itemUids: string[]) => vault.deleteMemories({ itemUids, actor: user() }),
     removeEmptyProject: (name: string) => vault.removeEmptyProject(name, user()),

@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { and, eq, ne } from 'drizzle-orm';
 import { getRawDatabase } from '../database/connection.js';
 import {
+  agentReports,
   memoryItems,
   projectEvents,
   projectProposals,
@@ -234,6 +235,7 @@ function moveRecords(db: DB, merge: Merge): MovedRecords {
   const relationships = moveRelationships(db, merge);
 
   db.update(memoryItems).set({ project: target.name }).where(eq(memoryItems.project, source.name)).run();
+  db.update(agentReports).set({ project: target.name }).where(eq(agentReports.project, source.name)).run();
   if (source.projectUid) {
     db.update(projectEvents).set({ projectUid: target.projectUid! }).where(eq(projectEvents.projectUid, source.projectUid)).run();
   }

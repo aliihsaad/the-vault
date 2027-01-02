@@ -1660,6 +1660,8 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('vault:decideProjectProposal', (_, input) => runVaultOperation(() => asUser.decideProjectProposal(input)));
+  ipcMain.handle('vault:listReports', () => runVaultOperation(() => asUser.listReports()));
+  ipcMain.handle('vault:decideReport', (_, input) => runVaultOperation(() => asUser.decideReport(input)));
   ipcMain.handle('vault:previewProjectMerge', (_, source, target) => runVaultOperation(() => asUser.previewProjectMerge(source, target)));
   ipcMain.handle('vault:mergeProject', (_, input) => runVaultOperation(() => asUser.mergeProject(input)));
   ipcMain.handle('vault:getProjectContents', (_, name) => runVaultOperation(() => vault.getProjectContents(name)));

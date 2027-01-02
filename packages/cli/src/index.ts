@@ -7,7 +7,7 @@
 import { createRequire } from 'node:module';
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { Vault, describeFileCheck, isOpenLoop, MEMORY_TYPES, STATUS_VALUES, PRIORITY_VALUES, SOURCE_APPS, type RecallCheck, type RecallMatch } from '@the-vault/core';
+import { Vault, describeFileCheck, describeReports, isOpenLoop, MEMORY_TYPES, STATUS_VALUES, PRIORITY_VALUES, SOURCE_APPS, REPORT_STATUSES, type RecallCheck, type RecallMatch } from '@the-vault/core';
 
 const program = new Command();
 const vault = new Vault();
@@ -27,7 +27,8 @@ function printMatches(heading: string, matches: RecallMatch[]): void {
   console.log();
 }
 
-function printRecallCheck({ questions, strong, weak, none, unclear }: RecallCheck): void {
+function printRecallCheck({ questions, strong, weak, none, unclear, reported }: RecallCheck): void {
+  printReportedQuestions(reported);
   if (questions === 0) {
     console.log(chalk.yellow('The activity log has no questions to ask again.'));
     return;
@@ -43,6 +44,16 @@ function printRecallCheck({ questions, strong, weak, none, unclear }: RecallChec
     console.log(`    • [${match}] ${project ?? 'all projects'}: ${asked}`);
     console.log(chalk.dim(`      ${note}`));
   }
+}
+
+function printReportedQuestions({ right, wrong }: RecallCheck['reported']): void {
+  if (right + wrong.length === 0) return;
+  console.log(chalk.green(`Reported as answered wrongly: ${right} of ${right + wrong.length} are right now`));
+  for (const { project, question, rightItemUid, firstItemUid } of wrong) {
+    console.log(`    • ${project ?? 'all projects'}: ${question}`);
+    console.log(chalk.dim(`      ${rightItemUid} should come first, but ${firstItemUid ? `${firstItemUid} does` : 'nothing was found'}`));
+  }
+  console.log();
 }
 
 program
@@ -230,6 +241,25 @@ program
       vault.close();
     } catch (error) {
       fail('✗ Recall check failed:', error);
+    }
+  });
+
+// ============================================================================
+// Command: reports
+// ============================================================================
+program
+  .command('reports')
+  .description('Show what agents reported about Vault itself. Without a status, those the user wants fixed')
+  .option('-s, --status <status>', REPORT_STATUSES.join(', '), 'accepted')
+  .action((opts) => {
+    try {
+      const status = REPORT_STATUSES.find((value) => value === opts.status);
+      if (!status) throw new Error(`--status has to be one of: ${REPORT_STATUSES.join(', ')}`);
+      vault.initialize();
+      console.log(describeReports(vault.listReports({ status: [status] })));
+      vault.close();
+    } catch (error) {
+      fail('✗ Listing the reports failed:', error);
     }
   });
 

@@ -144,6 +144,15 @@ export const PROPOSAL_STATUSES = [
 export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
 export const ProposalStatusSchema = z.enum(PROPOSAL_STATUSES);
 
+/** What an agent can report about Vault itself. */
+export const REPORT_KINDS = ['error', 'wrong_answer', 'missing', 'idea'] as const;
+export type ReportKind = (typeof REPORT_KINDS)[number];
+export const ReportKindSchema = z.enum(REPORT_KINDS);
+
+/** What the user decided about a report. */
+export const REPORT_STATUSES = ['new', 'accepted', 'fixed', 'declined'] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+
 // ---------------------------------------------------------------------------
 // Outcome Values — set by vault_resolve_loop when closing an open loop.
 // Stored on memory_items.outcome (nullable). Only meaningful when status

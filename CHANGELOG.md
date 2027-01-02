@@ -67,6 +67,8 @@ Makes promotion honest: only you promote, and promoting never hides open work. M
 - Recall: a weak result has an excerpt instead of a summary, so an agent can't take it for the answer.
 - Recall: the reply no longer has `top_score`, `reasons`, `proactive` next to an answer, or the lists of IDs by kind. An open loop's ID is `item_uid` here too, and the loops themselves are only named in a recall without a question. Install the skills again.
 - MCP: briefings and lists are short, too: a briefing describes each memory once, `vault_list_open_loops` has 20 loops per page instead of 50, and what is ordinary, like the status active, is left out. A shortened text always says how much is missing.
+- Reports: every tool call that fails is recorded, with the tool, the error, the client and the version, but not what the agent sent. Agents report wrong answers, missing things and ideas with the new tool `vault_report`. You see both under Reviews, each problem once with how often it happened, and decide what should be fixed. Nothing leaves your computer. Install the skills again, so that agents know about it.
+- CLI: `vault reports` shows the reports you accepted as text for an agent. `vault recall-check` also asks the questions that were reported as answered wrongly, and says which are right now.
 - Tests: 75 questions with known answers, asked in vaults of up to 4,561 memories, fail when search gets worse.
 
 ## v0.7.0 - 2026-12-25

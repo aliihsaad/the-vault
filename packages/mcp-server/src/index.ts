@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { Vault, isOpenLoop, slugify, LOOP_QUIET_DAYS, MEMORY_TYPES, ROUTINE_TYPES, STATUS_INPUT_VALUES, PRIORITY_VALUES, SOURCE_APPS, PROPOSAL_STATUSES, PROPOSAL_TYPES, PROJECT_LINK_TYPES, OUTCOME_VALUES, MEMORY_CONTENT_MAX_CHARS, type MemoryItem } from '@the-vault/core';
 import { clientName } from './actor.js';
 import { registerConfirmedTools } from './confirmed-tools.js';
+import { watchFailedCalls } from './failed-calls.js';
 import { registerHistoryTools } from './history-tools.js';
 import { fileState, memoryNotFound, repeatedSave } from './memory-replies.js';
 import { registerGraphifyMcpTools } from './graphify-tools.js';
@@ -19,10 +20,14 @@ import { loopState, possiblyClosed } from './loop-replies.js';
 import { registerProjectTypeTools } from './project-type-tools.js';
 import { requireTypedProjectForAgentWrite } from './project-admission.js';
 import { registerStrictly } from './register-tool.js';
+import { registerReportTools } from './report-tools.js';
 import { RETIRED_FIELDS } from './retired-fields.js';
 import { detectSourceApp } from './source-app.js';
 import { logProcessExit, logToStderr } from './startup.js';
 import { toolError } from './tool-errors.js';
+
+const VERSION = '0.7.0';
+const NOT_OPENED = 'Vault could not be opened';
 
 logProcessExit(process, logToStderr);
 
@@ -40,7 +45,7 @@ function openVault(): void {
   try {
     vault.initialize();
   } catch (error) {
-    const message = `Vault could not be opened: ${error instanceof Error ? error.message : String(error)}`;
+    const message = `${NOT_OPENED}: ${error instanceof Error ? error.message : String(error)}`;
     logToStderr(message);
     throw new Error(`${message}. The next Vault call will try again.`);
   }
@@ -53,8 +58,13 @@ function openVault(): void {
 // Create MCP server
 const server = new McpServer({
   name: 'vault-memory',
-  version: '0.7.0',
+  version: VERSION,
 });
+watchFailedCalls(server, (tool, error) => {
+  if (error.startsWith(NOT_OPENED)) return; // There is nowhere to keep it.
+  openVault();
+  vault.recordFailedCall({ tool, error, client: clientName(server), vaultVersion: VERSION });
+}, logToStderr);
 registerStrictly(server, openVault, RETIRED_FIELDS);
 
 const LOOPS_PER_PAGE = 20;
@@ -866,6 +876,7 @@ server.tool(
 
 registerConfirmedTools(server, vault, briefProposal);
 registerHistoryTools(server, vault);
+registerReportTools(server, vault, VERSION);
 registerProjectTypeTools(server, vault);
 registerGraphifyMcpTools(server, vault);
 

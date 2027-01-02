@@ -44,6 +44,15 @@ function fromWindow<T>(input: object): T {
 }
 
 describe('what the user does in the app is theirs, whatever the window says', () => {
+  it('decides about reports, and gets those to fix as text', () => {
+    const { reportUid } = vault.reportProblem({ kind: 'idea', whatHappened: 'Tags could have colors.', client: 'codex', vaultVersion: '0.8.0' });
+    expect(asUser.listReports()).toMatchObject({ reports: [{ reportUid, status: 'new' }], toFix: 'No reports.' });
+    asUser.decideReport(fromWindow({ reportUid, status: 'accepted' }));
+    expect(asUser.listReports()).toMatchObject({
+      reports: [{ reportUid, status: 'accepted' }], toFix: expect.stringContaining('Tags could have colors.'),
+    });
+  });
+
   it('deletes a memory for good', () => {
     const uid = save('Shop', 'Old notes');
     vault.archiveMemory(uid);

@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Flag,
   Inbox,
   Play,
   RefreshCw,
@@ -16,13 +17,17 @@ import {
   buildPendingDeleteReviewQuery,
   describeProjectReviewResult,
 } from '../agent-review-query.js';
+import type { ReportListing } from '../../electron/user-actions.js';
+import { groupReports } from '../report-ui.js';
 import { MergePreview, useMergePreview } from './MergePreview.js';
+import { ReportsReview } from './ReportsReview.js';
 
-export type AgentReviewTab = 'proposals' | 'pending-deletes';
+export type AgentReviewTab = 'proposals' | 'pending-deletes' | 'reports';
 
 interface AgentReviewPaneProps {
   initialTab?: AgentReviewTab;
   onCountsChanged?: (counts: { proposals: number; pendingDeletes: number }) => void;
+  onOpenMemory?: (itemUid: string) => void;
 }
 
 interface ProposalActionState {
@@ -45,10 +50,12 @@ const DEFAULT_ACTION_STATE: ProposalActionState = {
   errorMessage: null,
 };
 
-export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: AgentReviewPaneProps) {
+export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged, onOpenMemory }: AgentReviewPaneProps) {
   const [activeTab, setActiveTab] = useState<AgentReviewTab>(initialTab);
   const [proposals, setProposals] = useState<VaultProjectProposal[]>([]);
   const [pendingDeletes, setPendingDeletes] = useState<VaultMemory[]>([]);
+  const [reportListing, setReportListing] = useState<ReportListing>({ reports: [], toFix: '' });
+  const [loadingReports, setLoadingReports] = useState(false);
   const [loadingProposals, setLoadingProposals] = useState(false);
   const [loadingPendingDeletes, setLoadingPendingDeletes] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -119,8 +126,21 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
     }
   }
 
+  async function refreshReports() {
+    setLoadingReports(true);
+    try {
+      const response = await window.vaultAPI.listReports();
+      if (!response.success || !response.data) throw new Error(response.error);
+      setReportListing(response.data);
+    } catch (err) {
+      setGlobalError(err instanceof Error && err.message ? err.message : 'Failed to load reports');
+    } finally {
+      setLoadingReports(false);
+    }
+  }
+
   async function refreshAll() {
-    await Promise.all([refreshProposals(), refreshPendingDeletes(), refreshReviewProjects()]);
+    await Promise.all([refreshProposals(), refreshPendingDeletes(), refreshReports(), refreshReviewProjects()]);
   }
 
   async function refreshReviewProjects() {
@@ -305,13 +325,15 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
   const proposalsTabLabel = useMemo(() => `Proposals${proposalCount ? ` (${proposalCount})` : ''}`, [proposalCount]);
   const pendingDeletesTabLabel = useMemo(() => `Pending deletes${pendingDeletes.length ? ` (${pendingDeletes.length})` : ''}`, [pendingDeletes.length]);
 
+  const newReportCount = groupReports(reportListing.reports).fresh.length;
+
   return (
     <div className="content-surface">
       <section className="section-intro">
         <div className="section-intro-copy">
           <span className="section-intro-eyebrow">Agent review</span>
           <div className="section-intro-title">What needs your decision</div>
-          <p className="section-intro-text">Suggestions come from Vault's own review, and from agents whose client can't ask you directly. Memories waiting for deletion come from them too, and from the automatic clean-up. Nothing here happens until you decide.</p>
+          <p className="section-intro-text">Suggestions come from Vault's own review, and from agents whose client can't ask you directly. Memories waiting for deletion come from them too, and from the automatic clean-up. Reports say what went wrong for agents while they used Vault. Nothing here happens until you decide.</p>
         </div>
         <div className="section-intro-meta">
           <button type="button" className="header-button" onClick={() => void refreshAll()}>
@@ -343,6 +365,16 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
             >
               <Trash2 size={16} />
               <span>{pendingDeletesTabLabel}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'reports'}
+              className={`agent-review-tab ${activeTab === 'reports' ? 'active' : ''}`}
+              onClick={() => setActiveTab('reports')}
+            >
+              <Flag size={16} />
+              <span>Reports{newReportCount ? ` (${newReportCount})` : ''}</span>
             </button>
           </nav>
           <div className="agent-review-runner" aria-label="Run project review">
@@ -394,6 +426,8 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
             onRejectingNoteChange={(uid, value) => patchActionState(uid, { rejectingNote: value })}
             onShowRejectInput={(uid, show) => patchActionState(uid, { showRejectInput: show, errorMessage: null })}
           />
+        ) : activeTab === 'reports' ? (
+          <ReportsReview {...reportListing} loading={loadingReports} onDecided={refreshReports} onOpenMemory={onOpenMemory} />
         ) : (
           <PendingDeletesList
             items={pendingDeletes}

@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { eq, inArray, or } from 'drizzle-orm';
 import { getRawDatabase } from '../database/connection.js';
-import { memoryItems, memoryLinks } from '../database/schema.js';
+import { agentReports, memoryItems, memoryLinks } from '../database/schema.js';
 import { withSearchIndex } from '../database/search-index.js';
 import { answerOrigin, requireUser } from './actor.service.js';
 import { logActivity } from './log.service.js';
@@ -108,6 +108,7 @@ function describeObstacle(itemUid: string, row: MemoryRow | undefined): string |
 function forgetReferences(db: DB, deleted: string[]): FileJob[] {
   const gone = new Set(deleted);
   const standIns = new Set(closeGaps(db, deleted));
+  db.update(agentReports).set({ rightItemUid: null }).where(inArray(agentReports.rightItemUid, deleted)).run();
   db.delete(memoryLinks)
     .where(or(inArray(memoryLinks.sourceItemId, deleted), inArray(memoryLinks.targetItemId, deleted)))
     .run();

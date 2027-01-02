@@ -5,10 +5,13 @@
 // ============================================================================
 
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { activityLogs } from '../database/schema.js';
+import { activityLogs, memoryItems } from '../database/schema.js';
 import { RecallQuerySchema } from '../rules/validation.js';
 import { findProjectRow, requireProjectRow } from './project-lookup.service.js';
+import { NOT_DISCARDED } from './discarded.js';
+import { readReplacements } from './memory-replacement.service.js';
 import { findAnswers } from './recall-answer.service.js';
+import { listReports } from './report.service.js';
 import type { RecallCheck, RecallCheckOptions, RecallQuery } from '../types/index.js';
 import type { VaultDB } from '../database/connection.js';
 
@@ -18,7 +21,9 @@ const LoggedQuestionSchema = RecallQuerySchema.omit({ limit: true });
 
 export function checkRecall(db: VaultDB, { project, limit = DEFAULT_LIMIT }: RecallCheckOptions = {}): RecallCheck {
   const onlyIn = project === undefined ? undefined : requireProjectRow(db, project).name;
-  const check: RecallCheck = { questions: 0, strong: 0, weak: 0, none: 0, unclear: [] };
+  const check: RecallCheck = {
+    questions: 0, strong: 0, weak: 0, none: 0, unclear: [], reported: askReportedAgain(db, onlyIn),
+  };
   const asked = new Set<string>();
 
   for (const query of readLoggedQuestions(db)) {
@@ -48,6 +53,24 @@ export function checkRecall(db: VaultDB, { project, limit = DEFAULT_LIMIT }: Rec
     }
   }
   return check;
+}
+
+/** What was answered wrongly once, when it is known which memory is right. */
+function askReportedAgain(db: VaultDB, onlyIn: string | undefined): RecallCheck['reported'] {
+  const reported: RecallCheck['reported'] = { right: 0, wrong: [] };
+  const replacements = readReplacements(db);
+  for (const { kind, question, rightItemUid, project } of listReports(db, { status: ['accepted', 'fixed'] })) {
+    if (kind !== 'wrong_answer' || !question || !rightItemUid) continue;
+    if (onlyIn !== undefined && project !== onlyIn) continue;
+    const right = replacements.currentOf(rightItemUid)?.itemUid ?? rightItemUid;
+    if (!db.select({ id: memoryItems.id }).from(memoryItems).where(and(eq(memoryItems.itemUid, right), NOT_DISCARDED)).get()) continue;
+
+    const { named, found } = findAnswers(db, { project: project ?? undefined, queryText: question });
+    const firstItemUid = [...named, ...found][0]?.item.itemUid ?? null;
+    if (firstItemUid === right) reported.right += 1;
+    else reported.wrong.push({ project, question, rightItemUid: right, firstItemUid });
+  }
+  return reported;
 }
 
 /** The latest first. What can't be read is left out. */

@@ -1,3 +1,23 @@
+# Agent reports (2027-01-02)
+
+Design: `docs/superpowers/specs/2027-01-02-agent-reports-design.md`
+
+## Plan
+
+- [x] Core: one row per problem, counted, with what the user decided. Forget old failures nobody decided about
+- [x] MCP: `vault_report`, and every failed call recorded after its reply, wrong fields and unknown tools too
+- [x] CLI: `vault reports`, and reported wrong answers in `vault recall-check`
+- [x] App: Reports under Reviews, and in the overview
+- [x] Skills, README, changelog, CLAUDE.md, protocol spec
+- [x] Look at it in the real app, on a small made-up vault, and measure on a copy of a real one
+- [ ] Try real Claude and Codex sessions with the new skills
+
+## Review
+
+- In the real app: 5 reports in the overview and under Reviews, decided, copied as text, opened again, and the right memory opened from a report.
+- On a private copy of a real vault with nearly 5,000 memories: recording a failed call takes about 2.4 ms, after the agent has its reply.
+  200 failures of 20 tools became 20 reports.
+
 # Simple open loops (2027-01-01)
 
 Design: `docs/superpowers/specs/2027-01-01-simple-open-loops-design.md`

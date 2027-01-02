@@ -30,6 +30,7 @@ export type {
   RecallCheck,
   RecallCheckOptions,
   RecallMatch,
+  StillWrongQuestion,
   UnclearQuestion,
   Project,
   CreateProjectInput,
@@ -59,6 +60,11 @@ export type {
   DecideProjectProposalInput,
   DecideProjectProposalResult,
   FindProjectProposalsQuery,
+  AgentReport,
+  DecideReportInput,
+  FailedCall,
+  FindReportsQuery,
+  ReportProblemInput,
   MergeProjectInput,
   MergeProjectResult,
   ProjectMergePlan,
@@ -96,6 +102,7 @@ export { isDiscarded } from './services/discarded.js';
 export { isOpenLoop } from './services/open-loop-reader.service.js';
 export { describeFileCheck } from './services/memory-file-check.service.js';
 export { describeProjectMerge } from './services/project-merge-summary.js';
+export { describeReports } from './services/report-summary.js';
 export { quote } from './utils/quote.js';
 export { closestProjectNames } from './services/project-lookup.service.js';
 export { closestMatches } from './utils/closest-match.js';
@@ -133,6 +140,8 @@ export {
   PROJECT_LINK_TYPES,
   PROPOSAL_TYPES,
   PROPOSAL_STATUSES,
+  REPORT_KINDS,
+  REPORT_STATUSES,
   ACTION_TYPES,
   LOOP_QUIET_DAYS,
   MEMORY_TYPE_PRIORITY,

@@ -28,6 +28,10 @@ export function generateProposalUid(): string {
   return `vp_${nanoid(16)}`;
 }
 
+export function generateReportUid(): string {
+  return `vr_${nanoid(16)}`;
+}
+
 export function generateProjectUid(): string {
   return `vpr_${nanoid(16)}`;
 }

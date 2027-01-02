@@ -90,6 +90,13 @@ import {
   decideProjectProposal,
 } from './services/proposal.service.js';
 import {
+  decideReport,
+  forgetOldFailures,
+  listReports,
+  recordFailedCall,
+  reportProblem,
+} from './services/report.service.js';
+import {
   getProjectWorkspace,
   listProjectWorkspaces,
   removeProjectWorkspace,
@@ -197,6 +204,11 @@ import type {
   ProjectProposal,
   CreateProjectProposalInput,
   DecideProjectProposalInput,
+  AgentReport,
+  DecideReportInput,
+  FailedCall,
+  FindReportsQuery,
+  ReportProblemInput,
   DecideProjectProposalResult,
   FindProjectProposalsQuery,
   DeleteMemoriesInput,
@@ -439,6 +451,7 @@ export class Vault {
       if (!this.initialized || !claimMemoryCleanUp(this.db)) return;
       this.executeStaleArchival(); // Has its own switch in Settings.
       this.suggestPromotions();
+      this.forgetOldFailures();
     });
     await this.maintain('memory file check', report, async () => {
       if (!this.initialized || !claimFileCheck(this.db)) return;
@@ -1331,6 +1344,39 @@ export class Vault {
   decideProjectProposal(input: DecideProjectProposalInput): DecideProjectProposalResult {
     this.ensureInitialized();
     return decideProjectProposal(this.db, this.vaultRoot, this.logsPath, input);
+  }
+
+  // =========================================================================
+  // Reports about Vault itself
+  // =========================================================================
+
+  /** What an agent says went wrong or could be better. The same thing again is counted. */
+  reportProblem(input: ReportProblemInput): AgentReport {
+    this.ensureInitialized();
+    return reportProblem(this.db, this.inKnownProject(input));
+  }
+
+  /** A tool call that ended with an error. */
+  recordFailedCall(call: FailedCall): AgentReport {
+    this.ensureInitialized();
+    return recordFailedCall(this.db, call);
+  }
+
+  listReports(query?: FindReportsQuery): AgentReport[] {
+    this.ensureInitialized();
+    return listReports(this.db, query);
+  }
+
+  /** Record what the user decided. Nothing else changes. */
+  decideReport(input: DecideReportInput): AgentReport {
+    this.ensureInitialized();
+    return decideReport(this.db, input);
+  }
+
+  /** Forget failed calls that stayed away for long and that nobody decided about. Returns how many. */
+  forgetOldFailures(): number {
+    this.ensureInitialized();
+    return forgetOldFailures(this.db);
   }
 
   // =========================================================================

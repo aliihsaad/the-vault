@@ -215,6 +215,31 @@ export const memoryLinks = sqliteTable('memory_links', {
 });
 
 // ---------------------------------------------------------------------------
+// agent_reports — one row per problem, see report.service.ts
+// ---------------------------------------------------------------------------
+export const agentReports = sqliteTable('agent_reports', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  reportUid: text('report_uid').unique().notNull(),
+  /** The same for the same problem. */
+  fingerprint: text('fingerprint').unique().notNull(),
+  isAutomatic: integer('is_automatic', { mode: 'boolean' }).notNull(),
+  kind: text('kind').notNull(),
+  tool: text('tool'),
+  whatHappened: text('what_happened').notNull(),
+  expected: text('expected'),
+  question: text('question'),
+  rightItemUid: text('right_item_uid'),
+  project: text('project'),
+  client: text('client').notNull(),
+  vaultVersion: text('vault_version').notNull(),
+  status: text('status').notNull().default('new'),
+  times: integer('times').notNull().default(1),
+  firstAt: text('first_at').notNull(),
+  lastAt: text('last_at').notNull(),
+  decidedAt: text('decided_at'),
+});
+
+// ---------------------------------------------------------------------------
 // activity_logs
 // ---------------------------------------------------------------------------
 export const activityLogs = sqliteTable(

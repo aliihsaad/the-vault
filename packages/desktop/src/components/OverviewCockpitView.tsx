@@ -45,6 +45,8 @@ import {
   type ProjectCockpitRow,
 } from '../cockpit-metrics.js';
 import { buildPendingDeleteReviewQuery } from '../agent-review-query.js';
+import { groupReports } from '../report-ui.js';
+import type { AgentReviewTab } from './AgentReviewPane.js';
 import { MemoryGraphCanvas } from './MemoryGraphCanvas.js';
 
 type PrimaryCockpitTab =
@@ -59,7 +61,7 @@ type PrimaryCockpitTab =
 
 type OverviewCockpitViewProps = {
   vaultStatus: VaultStatus | null;
-  onOpenReview?: (tab: 'proposals' | 'pending-deletes') => void;
+  onOpenReview?: (tab: AgentReviewTab) => void;
   onOpenMemory?: (itemUid: string) => void;
   onNavigate?: (tab: PrimaryCockpitTab) => void;
 };
@@ -75,6 +77,7 @@ export function OverviewCockpitView({
   const [latest, setLatest] = useState<VaultMemory[]>([]);
   const [pendingProposalCount, setPendingProposalCount] = useState(0);
   const [pendingDeleteCount, setPendingDeleteCount] = useState(0);
+  const [newReportCount, setNewReportCount] = useState(0);
   const [momentum, setMomentum] = useState<VaultProjectMomentum[]>([]);
   const [openLoops, setOpenLoops] = useState<VaultOpenLoop[]>([]);
   const [workspaces, setWorkspaces] = useState<ProjectWorkspaceConfig[]>([]);
@@ -96,6 +99,7 @@ export function OverviewCockpitView({
         recallLogsResponse,
         proposalsResponse,
         pendingDeleteResponse,
+        reportsResponse,
         momentumResponse,
         openLoopsResponse,
         workspacesResponse,
@@ -105,6 +109,7 @@ export function OverviewCockpitView({
         window.vaultAPI.getRecentLogs(RECALL_ANALYTICS_LOG_LIMIT, { actionType: 'recall', dateFrom: getRecallAnalyticsDateFrom() }),
         window.vaultAPI.listProjectProposals({ status: 'pending' }),
         window.vaultAPI.findMemory(buildPendingDeleteReviewQuery()),
+        window.vaultAPI.listReports(),
         window.vaultAPI.getProjectsMomentum(),
         window.vaultAPI.getOpenLoops(),
         window.vaultAPI.listProjectWorkspaces(),
@@ -115,6 +120,7 @@ export function OverviewCockpitView({
       if (recallLogsResponse.success) setRecallLogs(recallLogsResponse.data || []);
       if (proposalsResponse.success) setPendingProposalCount(proposalsResponse.data?.length ?? 0);
       if (pendingDeleteResponse.success) setPendingDeleteCount(pendingDeleteResponse.data?.length || 0);
+      if (reportsResponse.success) setNewReportCount(groupReports(reportsResponse.data?.reports ?? []).fresh.length);
       if (momentumResponse.success) setMomentum(momentumResponse.data || []);
       if (openLoopsResponse.success) setOpenLoops(openLoopsResponse.data || []);
       if (workspacesResponse.success) setWorkspaces(workspacesResponse.data || []);
@@ -144,7 +150,8 @@ export function OverviewCockpitView({
   const recallEfficiency = recallWindowCandidates > 0 ? Math.round((1 - recallWindowReturned / recallWindowCandidates) * 100) : 0;
   const latestCapture = latest[0]?.createdAt ? `${formatDistanceToNow(new Date(latest[0].createdAt))} ago` : 'No captures';
   const latestActivity = logs[0]?.timestamp ? `${formatDistanceToNow(new Date(logs[0].timestamp))} ago` : 'No activity';
-  const unresolvedReviewCount = pendingProposalCount + pendingDeleteCount;
+  const unresolvedReviewCount = pendingProposalCount + pendingDeleteCount + newReportCount;
+  const firstReviewTab: AgentReviewTab = pendingProposalCount > 0 ? 'proposals' : pendingDeleteCount > 0 ? 'pending-deletes' : 'reports';
 
   return (
     <div className="cockpit-overview">
@@ -368,8 +375,8 @@ export function OverviewCockpitView({
           icon={<ShieldCheck size={18} />}
           title="Review queue"
           value={String(unresolvedReviewCount)}
-          detail={`${pendingProposalCount} proposals, ${pendingDeleteCount} pending deletes`}
-          onClick={() => onOpenReview?.(pendingProposalCount > 0 ? 'proposals' : 'pending-deletes')}
+          detail={`${pendingProposalCount} proposals, ${pendingDeleteCount} pending deletes, ${newReportCount} new reports`}
+          onClick={() => onOpenReview?.(firstReviewTab)}
         />
         <SecondaryCard
           icon={<FileText size={18} />}

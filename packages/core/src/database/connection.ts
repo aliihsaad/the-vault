@@ -224,6 +224,27 @@ function createTables(raw: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_project_proposals_proposal_type ON project_proposals(proposal_type);
     CREATE INDEX IF NOT EXISTS idx_project_proposals_created_at ON project_proposals(created_at);
 
+    CREATE TABLE IF NOT EXISTS agent_reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      report_uid TEXT UNIQUE NOT NULL,
+      fingerprint TEXT UNIQUE NOT NULL,
+      is_automatic INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      tool TEXT,
+      what_happened TEXT NOT NULL,
+      expected TEXT,
+      question TEXT,
+      right_item_uid TEXT,
+      project TEXT,
+      client TEXT NOT NULL,
+      vault_version TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'new',
+      times INTEGER NOT NULL DEFAULT 1,
+      first_at TEXT NOT NULL,
+      last_at TEXT NOT NULL,
+      decided_at TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS tags (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT UNIQUE NOT NULL,

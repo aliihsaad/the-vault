@@ -246,7 +246,7 @@ The desktop app currently includes:
 - **Graphify**: choose a project source folder, build or rebuild Graphify artifacts, inspect graph freshness, open reports, and view the real Graphify graph.
 - **Vault Collab**: operator cockpit for the optional collaboration extension — Needs You plus Work, Agents, Events, Policy, and Registry tabs. Request agents for a selected project/workspace, approve or reject launch requests, and inspect role/session state.
 - **Settings**: configure project reviews and the clean-up of old memories, Graphify and Vault Collab extension detection/install, prompt guides, and client setup.
-- **Inspectors**: Activity, Files, and Reviews tabs for operational logs, vault files, and everything that waits for your decision: suggestions and memories to delete.
+- **Inspectors**: Activity, Files, and Reviews tabs for operational logs, vault files, and everything that waits for your decision: suggestions, memories to delete, and what went wrong for agents.
 
 ### Operations Overview
 
@@ -504,7 +504,7 @@ Every answer says how well it fits:
 
 **When a decision changes,** the new memory names the older one in `supersedes`. Recall, briefings and lists then show the current one, and recall names the one it replaced. Nothing is deleted, and it can be undone. After every save, Vault names older memories that the new one may replace: those that its text says it replaces, those that say nearly the same, and older versions of a decision or plan. It names clear cases only.
 
-To see how this works out for you, `vault recall-check` asks the questions from your activity log again. It counts strong, weak and missing answers, and lists the questions without a clear one. It changes nothing.
+To see how this works out for you, `vault recall-check` asks the questions from your activity log again. It counts strong, weak and missing answers, and lists the questions without a clear one. It also asks those that an agent reported as answered wrongly, and says whether the right memory comes first now. It changes nothing.
 
 Promoted is a label next to the status, so a promoted memory can still be an open loop. Only an explicit decision promotes a memory. When one was opened or was the clear answer to a question 10 times, or 3 others refer to it, Vault suggests it under Reviews, with at most 10 suggestions waiting. Reject one and it isn't suggested again.
 
@@ -543,6 +543,17 @@ The question opens in the client you are using, if it supports MCP elicitation. 
 A merge needs two existing projects of the same kind. Vault shows what will move, and backs up its database first.
 
 This protects you from an agent that is mistaken or too eager. It can't stop one that has a terminal and sets out to change Vault's files directly.
+
+## When Vault Itself Goes Wrong
+
+Only the agent sees when a tool fails or an answer is wrong. Vault keeps both, so that they can be fixed:
+
+- **Failed calls are recorded by themselves:** the tool, the error, the client and the version. Not what the agent sent, though an error can quote a name or an ID from it.
+- **Agents report the rest** with `vault_report`: a wrong answer, something missing, an error that makes no sense, or an idea.
+
+Both are under Reviews, Reports. The same problem is listed once, with how often it happened. You accept or decline it, and "Copy for an agent" gives the accepted ones as text, as does `vault reports`. One that you marked as done comes back when it happens again. Failed calls that you didn't decide about are forgotten when they stay away for 90 days.
+
+A report changes nothing by itself, and nothing leaves your computer.
 
 ## Project Hygiene
 
@@ -597,6 +608,7 @@ pnpm --filter @the-vault/desktop dev
 pnpm --filter @the-vault/cli dev -- status
 pnpm --filter @the-vault/cli dev -- verify
 pnpm --filter @the-vault/cli dev -- recall-check
+pnpm --filter @the-vault/cli dev -- reports
 pnpm --filter @the-vault/mcp-server dev
 pnpm setup:mcp
 ```

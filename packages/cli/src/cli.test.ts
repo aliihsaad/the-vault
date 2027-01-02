@@ -31,6 +31,16 @@ beforeAll(async () => {
   for (let day = 1; day <= 120; day += 1) {
     vault.saveMemory({ title: `Day ${day}`, project: 'Garden', memoryType: 'session', subject: `day ${day}`, summary: `Watered bed ${day}.` });
   }
+  const user = vault.userActor('desktop');
+  const report = { client: 'codex', vaultVersion: '0.8.0' };
+  const [wrong, missing] = [
+    vault.reportProblem({
+      ...report, kind: 'wrong_answer', whatHappened: 'The old one came first.', project: 'Shop', question: 'checkout', rightItemUid: item.itemUid,
+    }),
+    vault.reportProblem({ ...report, kind: 'missing', whatHappened: 'Projects can not be renamed.', expected: 'A tool for it.' }),
+  ];
+  for (const { reportUid } of [wrong, missing]) vault.decideReport({ reportUid, status: 'accepted', actor: user });
+  vault.recordFailedCall({ ...report, tool: 'vault_get_latest', error: 'Nobody looked at this.' });
   for (const queryText of ['comments', 'refunds', 'refunds for the comments of partners']) await vault.recallContext({ project: 'Blog', queryText });
   vault.close();
 });
@@ -115,4 +125,24 @@ it.each(['0', '-3', 'many'])('refuses to check %s questions', async (limit) => {
   const { exitCode, output } = await run('recall-check', '--limit', limit);
   expect(exitCode).toBe(1);
   expect(output).toContain('--limit has to be a whole number of at least 1');
+});
+
+it('asks again what was reported as answered wrongly', async () => {
+  const { exitCode, output } = await run('recall-check', '-p', 'Shop');
+  expect(exitCode).toBe(0);
+  expect(output).toMatch(/Reported as answered wrongly: 0 of 1 are right now/);
+  expect(output).toMatch(/Shop: checkout\n.*vm_\S+ should come first, but vm_\S+ does/);
+});
+
+it('lists the reports that should be fixed, or others', async () => {
+  const [accepted, fresh, declined, unknown] = await Promise.all([
+    run('reports'), run('reports', '--status', 'new'), run('reports', '--status', 'declined'), run('reports', '--status', 'open'),
+  ]);
+  expect(accepted.output).toMatch(/Missing.*\n(.*\n)*.*Projects can not be renamed\.\n.*Expected: A tool for it\./);
+  expect(accepted.output).toContain('The old one came first.');
+  expect(accepted.output).not.toContain('Nobody looked at this.');
+  expect(fresh.output).toMatch(/vault_get_latest(.*\n)*.*Nobody looked at this\./);
+  expect(fresh.output).not.toContain('renamed');
+  expect(declined).toMatchObject({ exitCode: 0, output: expect.stringContaining('No reports') });
+  expect(unknown).toMatchObject({ exitCode: 1, output: expect.stringContaining('new, accepted, fixed, declined') });
 });

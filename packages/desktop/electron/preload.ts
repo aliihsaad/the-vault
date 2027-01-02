@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld('vaultAPI', {
   listProjectProposals: (query?: unknown) => ipcRenderer.invoke('vault:listProjectProposals', query),
   executeProjectReview: (projectName: string, options?: unknown) => ipcRenderer.invoke('vault:executeProjectReview', projectName, options),
   decideProjectProposal: (input: unknown) => ipcRenderer.invoke('vault:decideProjectProposal', input),
+  listReports: () => ipcRenderer.invoke('vault:listReports'),
+  decideReport: (input: unknown) => ipcRenderer.invoke('vault:decideReport', input),
   previewProjectMerge: (source: string, target: string) => ipcRenderer.invoke('vault:previewProjectMerge', source, target),
   mergeProject: (input: unknown) => ipcRenderer.invoke('vault:mergeProject', input),
   getProjectContents: (name: string) => ipcRenderer.invoke('vault:getProjectContents', name),
