@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getRawDatabase } from '../database/connection.js';
+import { addOldLoop } from '../test-support/old-loops.js';
 import type { ActorContext, SaveMemoryInput } from '../types/index.js';
 import { Vault } from '../vault.js';
 
@@ -203,16 +204,17 @@ describe('a deletion', () => {
 describe('removing a project that is empty', () => {
   const projects = () => vault.listProjects().map(({ name }) => name);
 
+  /** Leaves an entry in the history of the project. */
+  function convertToBrain(): void {
+    vault.convertProjectType({
+      project: 'Shop', targetType: 'brain_context', config: { memoryPurpose: 'Lessons.' }, reason: 'x', actor: user,
+      expectedVersion: vault.getProject('Shop')!.version, idempotencyKey: 'convert',
+    });
+  }
+
   it.each<[string, RegExp, () => void]>([
     ['a memory, even a discarded one', /1 memory/, () => { archived('Old plan'); }],
-    ['a dedicated loop', /1 dedicated loop/, () => {
-      vault.createOpenLoop({
-        projectUid: vault.getProject('Shop')!.projectUid!, title: 'Check', commitment: 'x', deferredReason: 'x',
-        ownerKind: 'user', ownerReference: 'user', immediateNextAction: 'x', triggerKind: 'checkpoint', triggerValue: 'x',
-        currentEvidenceSummary: 'x', closureCriteria: 'x', priority: 'high', dedupeKey: 'x', sourceContext: { source: 'test' },
-        creatingActor: user, idempotencyKey: 'x',
-      });
-    }],
+    ['a loop that an older Vault process added', /1 memory/, () => { addOldLoop('Shop'); }],
   ])('is refused with %s', (_, reason, fill) => {
     expect(vault.getProjectContents('shop')).toEqual([]);
     fill();
@@ -237,12 +239,7 @@ describe('removing a project that is empty', () => {
 
   it('takes its history, suggestions, relationships and folders along', () => {
     vault.createProject({ name: 'Docs', projectType: 'work_project', description: 'Docs.', canonicalRoot: root });
-    const { projectUid } = vault.getProject('Shop')!;
-    vault.transitionProjectLifecycle({
-      project: 'Shop', nextState: 'gate_active', reason: 'x', actor: user, expectedVersion: vault.getProject('Shop')!.version,
-      evidence: [{ kind: 'test', reference: 'suite', description: 'Passed.' }], idempotencyKey: 'gate',
-    });
-    vault.evaluateProjectGate({ projectUid: projectUid!, workIntent: 'normal_work', actor: user, idempotencyKey: 'evaluate' });
+    convertToBrain();
     vault.addProjectRelationship({ sourceProject: 'Docs', targetProject: 'Shop', linkType: 'related_to', createdBy: 'user' });
     vault.createProjectProposal({ project: 'Shop', payload: { type: 'description', description: 'x' }, createdBy: 'system' });
     vault.setProjectWorkspace({ project: 'Shop', workspacePath: root });
@@ -264,10 +261,7 @@ describe('removing a project that is empty', () => {
   });
 
   it("can't take the history of a project that still exists", () => {
-    vault.transitionProjectLifecycle({
-      project: 'Shop', nextState: 'gate_active', reason: 'x', actor: user, expectedVersion: vault.getProject('Shop')!.version,
-      evidence: [{ kind: 'test', reference: 'suite', description: 'Passed.' }], idempotencyKey: 'gate',
-    });
+    convertToBrain();
     expect(() => getRawDatabase()!.exec('DELETE FROM project_events')).toThrow(/APPEND_ONLY/);
   });
 });

@@ -1,20 +1,18 @@
 // ============================================================================
 // Vault — Loop Resolution
-// Closes open loops that are memories: status, outcome and an optional note at
-// the end of the full text, in one change with its own kind of log entry, so
-// that the log tells how many loops get closed.
+// Closes an open loop: status, outcome and an optional note at the end of the
+// full text, in one change with its own kind of log entry, so that the log
+// tells how many loops get closed. The mark stays, so opening the memory again
+// brings the loop back.
 // ============================================================================
 
-import type { LoopOutcome } from '../rules/controlled-values.js';
+import type { OutcomeValue } from '../rules/controlled-values.js';
 import { ResolveLoopBatchInputSchema, ResolveLoopInputSchema } from '../rules/validation.js';
 import { now } from '../utils/datetime.js';
-import { isDedicatedLoop, refuseClosingWithoutEvidence } from './dedicated-loop-closure.service.js';
 import { mapMemoryRow, type MemoryRow } from './memory-record.js';
 import { changeMemory, readMemoryRow, VAULT_ITSELF, writeMemory } from './memory-write.service.js';
-import { isOpenLoopServiceError } from './open-loop-errors.js';
-import { openLoopReasonForRow } from './open-loop-reader.service.js';
+import { isOpenLoop } from './open-loop-reader.service.js';
 import type {
-  DedicatedLoopClosure,
   MemoryItem,
   ResolveLoopBatchInput,
   ResolveLoopBatchResult,
@@ -34,7 +32,7 @@ export function resolveLoop(
   const { itemUid, outcome, resolutionNote } = ResolveLoopInputSchema.parse(input);
   const note = resolutionNote?.trim();
 
-  const resolved = writeMemory(db, itemUid, (row) => {
+  return writeMemory(db, itemUid, (row) => {
     if (isResolvedLikeThis(row, outcome, note)) return mapMemoryRow(row);
 
     const timestamp = now();
@@ -54,9 +52,6 @@ export function resolveLoop(
       },
     });
   });
-
-  if (!resolved && isDedicatedLoop(db, itemUid)) refuseClosingWithoutEvidence(db, itemUid, outcome);
-  return resolved;
 }
 
 export function resolveLoopBatch(
@@ -84,7 +79,7 @@ export function resolveLoopBatch(
 
     const row = readMemoryRow(db, item.itemUid);
 
-    if (!row && !isDedicatedLoop(db, item.itemUid)) {
+    if (!row) {
       failed.push({
         itemUid: item.itemUid,
         reason: 'not_found',
@@ -93,8 +88,8 @@ export function resolveLoopBatch(
       continue;
     }
 
-    const isRepeat = row && isResolvedLikeThis(row, item.outcome, item.resolutionNote?.trim());
-    if (row && !isRepeat && !openLoopReasonForRow(db, row)) {
+    const isRepeat = isResolvedLikeThis(row, item.outcome, item.resolutionNote?.trim());
+    if (!isRepeat && !isOpenLoop(mapMemoryRow(row))) {
       failed.push({
         itemUid: item.itemUid,
         reason: 'not_open_loop',
@@ -122,16 +117,6 @@ export function resolveLoopBatch(
       resolved.push(item.itemUid);
       resolvedItems.push(updated);
     } catch (error) {
-      if (isOpenLoopServiceError(error)) {
-        const closure = error.details['closure'] as DedicatedLoopClosure | undefined;
-        failed.push({
-          itemUid: item.itemUid,
-          reason: closure ? 'dedicated_loop' : 'not_open_loop',
-          message: error.message,
-          ...(closure ? { closure } : {}),
-        });
-        continue;
-      }
       failed.push({
         itemUid: item.itemUid,
         reason: 'internal_error',
@@ -150,25 +135,28 @@ export function resolveLoopBatch(
 }
 
 /** The same call came twice: the agent couldn't tell whether the first one arrived. */
-function isResolvedLikeThis(row: MemoryRow, outcome: LoopOutcome, note: string | undefined): boolean {
+function isResolvedLikeThis(row: MemoryRow, outcome: OutcomeValue, note: string | undefined): boolean {
   return row.status === 'resolved' && row.outcome === outcome && (!note || hasResolutionNote(row.content, note, outcome));
 }
 
-function hasResolutionNote(content: string | null, note: string, outcome: LoopOutcome): boolean {
+function hasResolutionNote(content: string | null, note: string, outcome: OutcomeValue): boolean {
   // Text, outcome, note, outcome, note, and so on.
   const [, ...notes] = (content ?? '').split(RESOLUTION_HEADER);
   return notes.some((part, index) => index % 2 === 0 && part === outcome && notes[index + 1]!.trim() === note);
 }
 
+/** RESOLUTION_HEADER reads this again. */
+export function resolutionBlock(outcome: OutcomeValue, timestamp: string, note: string): string {
+  return `## Resolution (${outcome}) — ${timestamp}\n\n${note}`;
+}
+
 function appendResolutionNote(
   current: string | null,
   note: string,
-  outcome: LoopOutcome,
+  outcome: OutcomeValue,
   timestamp: string,
 ): string {
-  // RESOLUTION_HEADER reads this again.
-  const header = `## Resolution (${outcome}) — ${timestamp}`;
-  const block = `${header}\n\n${note}`;
+  const block = resolutionBlock(outcome, timestamp, note);
   if (!current || current.trim().length === 0) return block;
   return `${current.trimEnd()}\n\n${block}`;
 }

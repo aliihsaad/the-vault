@@ -1,24 +1,29 @@
+// ============================================================================
+// Vault — Authorization Tests
+// Who may change a project, and that nobody can claim an approval that was never given.
+// ============================================================================
+
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { Vault } from './vault.js';
-import { getDatabase, getRawDatabase } from './database/connection.js';
+import { getDatabase, getRawDatabase } from '../database/connection.js';
+import type { ActorContext } from '../types/index.js';
+import { Vault } from '../vault.js';
 import {
   createAuthorizationPolicy,
   evaluateAuthorizationPolicy,
   recordExternalApprovalDecision,
-} from './services/authorization.service.js';
-import type { ActorContext, CreateOpenLoopInput } from './types/index.js';
+} from './authorization.service.js';
 
-describe.sequential('v0.6.3 governance security regressions', () => {
+describe('authorization', () => {
   let root: string;
   let vault: Vault;
   let actor: ActorContext;
 
   beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'vault-v063-security-'));
+    root = mkdtempSync(join(tmpdir(), 'vault-authorization-'));
     vault = new Vault(root);
     vault.initialize();
     actor = vault.userActor('desktop');
@@ -29,6 +34,87 @@ describe.sequential('v0.6.3 governance security regressions', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it('evaluates owner, role, quorum, and external authorization policy fixtures', () => {
+    const db = getDatabase(join(root, 'registry', 'vault.db'));
+    const owner = createAuthorizationPolicy(db, {
+      policyUid: 'auth_owner_fixture',
+      name: 'Owner fixture',
+      mode: 'owner',
+      ownerActorUid: 'owner-1',
+      actions: ['convert_project_type'],
+    });
+    expect(evaluateAuthorizationPolicy(db, owner, {
+      actorUid: 'owner-1', actorKind: 'user', roles: [],
+    }).authorized).toBe(true);
+    expect(evaluateAuthorizationPolicy(db, owner, {
+      actorUid: 'owner-2', actorKind: 'user', roles: [],
+    }).authorized).toBe(false);
+
+    const role = createAuthorizationPolicy(db, {
+      policyUid: 'auth_role_fixture',
+      name: 'Role fixture',
+      mode: 'role',
+      allowedRoles: ['reviewer'],
+      actions: ['convert_project_type'],
+    });
+    expect(evaluateAuthorizationPolicy(db, role, {
+      actorUid: 'reviewer-1', actorKind: 'user', roles: ['reviewer'],
+    }).authorized).toBe(true);
+
+    const quorum = createAuthorizationPolicy(db, {
+      policyUid: 'auth_quorum_fixture',
+      name: 'Quorum fixture',
+      mode: 'quorum',
+      allowedRoles: ['reviewer'],
+      quorum: 2,
+      actions: ['convert_project_type'],
+    });
+    const raw = getRawDatabase()!;
+    raw.prepare(`
+      INSERT INTO approval_requests (
+        request_uid, action, target_uid, policy_uid, policy_version,
+        requester_actor_uid, requester_actor_kind, scope_json, reason,
+        status, idempotency_key, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run('request-quorum', 'convert_project_type', 'target', quorum.policyUid, quorum.version,
+      'requester', 'user', '{}', 'Fixture', 'pending', 'request-quorum-idem', new Date().toISOString());
+    for (const approver of ['reviewer-a', 'reviewer-b']) {
+      raw.prepare(`
+        INSERT INTO approval_records (
+          approval_uid, request_uid, action, target_uid, policy_uid, policy_version,
+          actor_uid, actor_kind, actor_roles_json, decision, scope_json, reason,
+          idempotency_key, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(`approval-${approver}`, 'request-quorum', 'convert_project_type', 'target', quorum.policyUid,
+        quorum.version, approver, 'user', '["reviewer"]', 'approved', '{}', 'Fixture',
+        `approval-${approver}-idem`, new Date().toISOString());
+    }
+    expect(evaluateAuthorizationPolicy(db, quorum, {
+      actorUid: 'requester', actorKind: 'user', roles: [],
+    }, null, 'request-quorum', {
+      action: 'convert_project_type',
+      targetUid: 'target',
+      scope: {},
+      requireApprovedRequest: false,
+    })).toMatchObject({ authorized: true, approvalsRecorded: 2 });
+
+    const external = createAuthorizationPolicy(db, {
+      policyUid: 'auth_external_fixture',
+      name: 'External fixture',
+      mode: 'external',
+      externalProvider: 'policy-engine',
+      actions: ['convert_project_type'],
+    });
+    expect(evaluateAuthorizationPolicy(db, external, {
+      actorUid: 'external-decision',
+      actorKind: 'external',
+      roles: [],
+      externalProvider: 'policy-engine',
+      externalDecisionId: 'decision-123',
+      externalApproved: true,
+    }).authorized).toBe(false);
+  });
+
   it('does not trust a caller-declared external approval without a stored decision', () => {
     const db = getDatabase(join(root, 'registry', 'vault.db'));
     const policy = createAuthorizationPolicy(db, {
@@ -36,7 +122,7 @@ describe.sequential('v0.6.3 governance security regressions', () => {
       name: 'Stored external decisions only',
       mode: 'external',
       externalProvider: 'policy-engine',
-      actions: ['transition_project_lifecycle'],
+      actions: ['convert_project_type'],
     });
 
     expect(evaluateAuthorizationPolicy(db, policy, {
@@ -58,10 +144,10 @@ describe.sequential('v0.6.3 governance security regressions', () => {
       mode: 'quorum',
       allowedRoles: ['reviewer'],
       quorum: 2,
-      actions: ['transition_project_lifecycle'],
+      actions: ['convert_project_type'],
     });
     const future = new Date(Date.now() + 60_000).toISOString();
-    const scope = JSON.stringify({ previousState: 'shadow', nextState: 'gate_active' });
+    const scope = JSON.stringify({ previousType: 'work_project', nextType: 'brain_context' });
     raw.prepare(`
       INSERT INTO approval_requests (
         request_uid, action, target_uid, policy_uid, policy_version,
@@ -69,7 +155,7 @@ describe.sequential('v0.6.3 governance security regressions', () => {
         status, expires_at, idempotency_key, created_at, decided_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      'request-bound', 'transition_project_lifecycle', 'project-a', policy.policyUid, policy.version,
+      'request-bound', 'convert_project_type', 'project-a', policy.policyUid, policy.version,
       'requester', 'user', scope, 'Bound request', 'approved', future,
       'request-bound-idem', new Date().toISOString(), new Date().toISOString(),
     );
@@ -81,7 +167,7 @@ describe.sequential('v0.6.3 governance security regressions', () => {
           idempotency_key, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        `approval-${reviewer}`, 'request-bound', 'transition_project_lifecycle', 'project-a',
+        `approval-${reviewer}`, 'request-bound', 'convert_project_type', 'project-a',
         policy.policyUid, policy.version, reviewer, 'user', '["reviewer"]', 'approved', scope,
         'Bound approval', `approval-${reviewer}-idem`, new Date().toISOString(),
       );
@@ -96,104 +182,25 @@ describe.sequential('v0.6.3 governance security regressions', () => {
       null,
       'request-bound',
       {
-        action: 'transition_project_lifecycle',
+        action: 'convert_project_type',
         targetUid,
         scope: expectedScope,
         requireApprovedRequest: true,
       },
     );
 
-    expect(evaluateBound('project-b', { previousState: 'shadow', nextState: 'gate_active' }).authorized).toBe(false);
-    expect(evaluateBound('project-a', { previousState: 'shadow', nextState: 'gate_ready' }).authorized).toBe(false);
-    expect(evaluateBound('project-a', { previousState: 'shadow', nextState: 'gate_active' }).authorized).toBe(true);
+    expect(evaluateBound('project-b', { previousType: 'work_project', nextType: 'brain_context' }).authorized).toBe(false);
+    expect(evaluateBound('project-a', { previousType: 'work_project', nextType: 'other' }).authorized).toBe(false);
+    expect(evaluateBound('project-a', { previousType: 'work_project', nextType: 'brain_context' }).authorized).toBe(true);
     expect(evaluateBound('project-a', {
-      previousState: 'shadow',
-      nextState: 'gate_active',
+      previousType: 'work_project',
+      nextType: 'brain_context',
       optionalPersistedField: undefined,
     }).authorized).toBe(true);
 
     raw.prepare("UPDATE approval_requests SET expires_at = ? WHERE request_uid = 'request-bound'")
       .run(new Date(Date.now() - 60_000).toISOString());
-    expect(evaluateBound('project-a', { previousState: 'shadow', nextState: 'gate_active' }).authorized).toBe(false);
-  });
-
-  it('requires and persists structured evidence before gate activation', () => {
-    const project = createWorkProject('Evidence activation');
-    const base = {
-      project: project.projectUid!,
-      nextState: 'gate_active' as const,
-      reason: 'Activate only with verifiable evidence.',
-      actor,
-      expectedVersion: project.version,
-      idempotencyKey: 'activation-evidence-required',
-    };
-
-    expect(() => vault.transitionProjectLifecycle(base)).toThrow(/evidence/i);
-    const activated = vault.transitionProjectLifecycle({
-      ...base,
-      idempotencyKey: 'activation-evidence-present',
-      evidence: [{
-        kind: 'test',
-        reference: 'vitest://v063/security-regression',
-        description: 'The focused governance regression suite passed.',
-      }],
-    } as Parameters<typeof vault.transitionProjectLifecycle>[0] & { evidence: unknown[] });
-    expect(activated.project.lifecycleState).toBe('gate_active');
-
-    const raw = getRawDatabase()!;
-    const row = raw.prepare('SELECT payload_json FROM project_events WHERE event_uid = ?')
-      .get(activated.eventUid) as { payload_json: string };
-    expect(JSON.parse(row.payload_json)).toMatchObject({
-      evidence: [{ kind: 'test', reference: 'vitest://v063/security-regression' }],
-    });
-  });
-
-  it('blocks Work-to-Brain conversion while a task of an older process waits', () => {
-    const project = createWorkProject('Conversion with pending work');
-    getRawDatabase()!.prepare(`
-      INSERT INTO tasks (task_uid, title, task_type, project, prompt, created_at, updated_at)
-      VALUES ('vt_old', 'From an older Vault process', 'analysis', ?, 'Look into it.', ?, ?)
-    `).run(project.name, new Date().toISOString(), new Date().toISOString());
-
-    expect(() => vault.convertProjectType({
-      project: project.projectUid!,
-      targetType: 'brain_context',
-      config: { memoryPurpose: 'Reference only.' },
-      reason: 'Attempt conversion with queued work.',
-      actor,
-      expectedVersion: project.version,
-      idempotencyKey: 'brain-conversion-pending-task',
-    })).toThrow(/task|executable work/i);
-    expect(vault.getProject(project.name)?.projectType).toBe('work_project');
-  });
-
-  it('enforces Brain zero-loop invariants against direct alternate writers', () => {
-    const brain = vault.createProject({
-      name: 'Trigger protected Brain',
-      projectType: 'brain_context',
-      memoryPurpose: 'Reference only.',
-    });
-    const memory = vault.saveMemory({
-      title: 'Reference memory',
-      project: brain.name,
-      memoryType: 'reference',
-      subject: 'Reference',
-      summary: 'A reference without executable commitments.',
-    }).item;
-    const raw = getRawDatabase()!;
-
-    expect(() => raw.prepare('UPDATE memory_items SET next_steps_json = ? WHERE item_uid = ?')
-      .run('["Execute forbidden work"]', memory.itemUid)).toThrow(/brain/i);
-    expect(() => raw.prepare(`
-      INSERT INTO tasks (
-        task_uid, title, task_type, status, priority, project, prompt, context_json,
-        retry_count, max_retries, created_by, created_at, updated_at
-      ) VALUES (?, ?, ?, 'pending', 'normal', ?, ?, ?, 0, 2, 'alternate-writer', ?, ?)
-    `).run(
-      'vt_direct_brain_bypass', 'Forbidden direct task', 'analysis', brain.name,
-      'Execute work in a Brain context.', JSON.stringify({ $vaultLifecycle: { workIntent: 'normal_work' } }),
-      new Date().toISOString(), new Date().toISOString(),
-    )).toThrow(/brain/i);
+    expect(evaluateBound('project-a', { previousType: 'work_project', nextType: 'brain_context' }).authorized).toBe(false);
   });
 
   it('authorizes only a trusted external decision whose persisted provider matches the policy', () => {
@@ -204,16 +211,16 @@ describe.sequential('v0.6.3 governance security regressions', () => {
       name: 'Trusted external provider',
       mode: 'external',
       externalProvider: 'policy-engine',
-      actions: ['transition_project_lifecycle'],
+      actions: ['convert_project_type'],
     });
     const future = new Date(Date.now() + 60_000).toISOString();
-    const scope = { previousState: 'shadow', nextState: 'gate_active' };
+    const scope = { previousType: 'work_project', nextType: 'brain_context' };
     const insertRequest = (requestUid: string) => raw.prepare(`
       INSERT INTO approval_requests (
         request_uid, action, target_uid, policy_uid, policy_version,
         requester_actor_uid, requester_actor_kind, scope_json, reason,
         status, expires_at, idempotency_key, created_at, decided_at
-      ) VALUES (?, 'transition_project_lifecycle', 'project-ext', ?, ?, 'requester', 'user', ?, 'External request', 'approved', ?, ?, ?, ?)
+      ) VALUES (?, 'convert_project_type', 'project-ext', ?, ?, 'requester', 'user', ?, 'External request', 'approved', ?, ?, ?, ?)
     `).run(requestUid, policy.policyUid, policy.version, JSON.stringify(scope), future,
       `${requestUid}-idem`, new Date().toISOString(), new Date().toISOString());
     insertRequest('req-ext');
@@ -222,7 +229,7 @@ describe.sequential('v0.6.3 governance security regressions', () => {
     expect(() => recordExternalApprovalDecision(db, {
       approvalUid: 'appr-ext-wrong',
       requestUid: 'req-ext',
-      action: 'transition_project_lifecycle',
+      action: 'convert_project_type',
       targetUid: 'project-ext',
       policyUid: policy.policyUid,
       externalProvider: 'impostor-engine',
@@ -235,12 +242,12 @@ describe.sequential('v0.6.3 governance security regressions', () => {
     expect(() => recordExternalApprovalDecision(db, {
       approvalUid: 'appr-ext-wrong-scope',
       requestUid: 'req-ext',
-      action: 'transition_project_lifecycle',
+      action: 'convert_project_type',
       targetUid: 'project-ext',
       policyUid: policy.policyUid,
       externalProvider: 'policy-engine',
       externalDecisionId: 'decision-wrong-scope',
-      scope: { previousState: 'shadow', nextState: 'gate_ready' },
+      scope: { previousType: 'work_project', nextType: 'other' },
       reason: 'Scope does not match the request.',
       idempotencyKey: 'appr-ext-wrong-scope-idem',
     })).toThrow(/scope/i);
@@ -249,7 +256,7 @@ describe.sequential('v0.6.3 governance security regressions', () => {
     recordExternalApprovalDecision(db, {
       approvalUid: 'appr-ext-ok',
       requestUid: 'req-ext',
-      action: 'transition_project_lifecycle',
+      action: 'convert_project_type',
       targetUid: 'project-ext',
       policyUid: policy.policyUid,
       externalProvider: 'policy-engine',
@@ -267,7 +274,7 @@ describe.sequential('v0.6.3 governance security regressions', () => {
       { actorUid: 'requester', actorKind: 'external', roles: [] },
       null,
       requestUid,
-      { action: 'transition_project_lifecycle', targetUid, scope, requireApprovedRequest: true },
+      { action: 'convert_project_type', targetUid, scope, requireApprovedRequest: true },
     );
     expect(evaluate('project-ext', 'req-ext').authorized).toBe(true);
     expect(evaluate('project-other', 'req-ext').authorized).toBe(false);
@@ -280,43 +287,37 @@ describe.sequential('v0.6.3 governance security regressions', () => {
         approval_uid, request_uid, action, target_uid, policy_uid, policy_version,
         actor_uid, actor_kind, actor_roles_json, decision, scope_json, reason,
         external_decision_id, external_provider, idempotency_key, created_at
-      ) VALUES ('appr-ext-mismatch', 'req-ext-mismatch', 'transition_project_lifecycle', 'project-ext', ?, ?, 'external:impostor-engine', 'external', '[]', 'approved', ?, 'Mismatched provider', 'decision-mismatch', 'impostor-engine', 'appr-ext-mismatch-idem', ?)
+      ) VALUES ('appr-ext-mismatch', 'req-ext-mismatch', 'convert_project_type', 'project-ext', ?, ?, 'external:impostor-engine', 'external', '[]', 'approved', ?, 'Mismatched provider', 'decision-mismatch', 'impostor-engine', 'appr-ext-mismatch-idem', ?)
     `).run(policy.policyUid, policy.version, JSON.stringify(scope), new Date().toISOString());
     expect(evaluate('project-ext', 'req-ext-mismatch').authorized).toBe(false);
   });
 
-  it('uses one provider-bound external record as the sole lifecycle authority', () => {
-    const project = createWorkProject('External lifecycle authority');
+  it('uses one provider-bound external record as the only permission to convert a project', () => {
+    const project = createWorkProject('External permission');
     const db = getDatabase(join(root, 'registry', 'vault.db'));
     const raw = getRawDatabase()!;
     const policy = createAuthorizationPolicy(db, {
-      policyUid: 'auth_external_lifecycle',
-      name: 'External lifecycle authority',
+      policyUid: 'auth_external_conversion',
+      name: 'External permission',
       mode: 'external',
       externalProvider: 'policy-engine',
-      actions: ['transition_project_lifecycle'],
+      actions: ['convert_project_type'],
     });
     raw.prepare('UPDATE projects SET authorization_policy_id = ? WHERE project_uid = ?')
       .run(policy.policyUid, project.projectUid);
 
-    const evidence = [{
-      kind: 'test' as const,
-      reference: 'vitest://external/lifecycle-authority',
-      description: 'Trusted external lifecycle authorization fixture.',
-    }];
     const scope = {
-      previousState: 'shadow',
-      nextState: 'gate_active',
-      evidence,
+      previousType: 'work_project',
+      nextType: 'brain_context',
     };
-    const requestUid = 'req-external-lifecycle';
+    const requestUid = 'req-external-conversion';
     const future = new Date(Date.now() + 60_000).toISOString();
     raw.prepare(`
       INSERT INTO approval_requests (
         request_uid, action, target_uid, policy_uid, policy_version,
         requester_actor_uid, requester_actor_kind, scope_json, reason,
         status, expires_at, idempotency_key, created_at, decided_at
-      ) VALUES (?, 'transition_project_lifecycle', ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, NULL)
+      ) VALUES (?, 'convert_project_type', ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, NULL)
     `).run(
       requestUid,
       project.projectUid,
@@ -325,35 +326,35 @@ describe.sequential('v0.6.3 governance security regressions', () => {
       actor.actorUid,
       actor.actorKind,
       JSON.stringify(scope),
-      'Request external lifecycle approval.',
+      'Ask the provider.',
       future,
-      'req-external-lifecycle-idem',
+      'req-external-conversion-idem',
       new Date().toISOString(),
     );
 
     vault.recordExternalApprovalDecision({
-      approvalUid: 'appr-external-lifecycle',
+      approvalUid: 'appr-external-conversion',
       requestUid,
-      action: 'transition_project_lifecycle',
+      action: 'convert_project_type',
       targetUid: project.projectUid!,
       policyUid: policy.policyUid,
       externalProvider: 'policy-engine',
-      externalDecisionId: 'decision-external-lifecycle',
+      externalDecisionId: 'decision-external-conversion',
       scope,
-      reason: 'Trusted external policy engine approved activation.',
-      idempotencyKey: 'appr-external-lifecycle-idem',
+      reason: 'Trusted external policy engine approved it.',
+      idempotencyKey: 'appr-external-conversion-idem',
     });
-    const activated = vault.transitionProjectLifecycle({
+    const converted = vault.convertProjectType({
       project: project.projectUid!,
-      nextState: 'gate_active',
-      reason: 'Apply the provider-bound activation decision.',
-      evidence,
+      targetType: 'brain_context',
+      config: { memoryPurpose: 'Reference only.' },
+      reason: 'Apply the decision of the provider.',
       actor,
       expectedVersion: project.version,
-      idempotencyKey: 'external-lifecycle-activation',
+      idempotencyKey: 'external-conversion',
       authorizationRequestUid: requestUid,
     });
-    expect(activated.project.lifecycleState).toBe('gate_active');
+    expect(converted.project.projectType).toBe('brain_context');
 
     const approvals = raw.prepare(`
       SELECT actor_uid, actor_kind, external_provider, external_decision_id
@@ -363,9 +364,10 @@ describe.sequential('v0.6.3 governance security regressions', () => {
       actor_uid: 'external:policy-engine',
       actor_kind: 'external',
       external_provider: 'policy-engine',
-      external_decision_id: 'decision-external-lifecycle',
+      external_decision_id: 'decision-external-conversion',
     }]);
   });
+
   function createWorkProject(name: string) {
     return vault.createProject({
       name,
@@ -373,26 +375,5 @@ describe.sequential('v0.6.3 governance security regressions', () => {
       description: `${name} description`,
       canonicalRoot: root,
     });
-  }
-
-  function loopInput(projectUid: string, dedupeKey: string, idempotencyKey: string): CreateOpenLoopInput {
-    return {
-      projectUid,
-      title: 'Blocking commitment',
-      commitment: 'Deliver a verified result.',
-      deferredReason: 'Verification must occur later.',
-      ownerKind: 'user',
-      ownerReference: actor.actorUid,
-      immediateNextAction: 'Gather evidence.',
-      triggerKind: 'checkpoint',
-      triggerValue: 'verification',
-      currentEvidenceSummary: 'No evidence yet.',
-      closureCriteria: 'Verification evidence is attached.',
-      priority: 'normal',
-      dedupeKey,
-      sourceContext: { test: true },
-      creatingActor: actor,
-      idempotencyKey,
-    };
   }
 });

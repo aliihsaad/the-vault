@@ -240,7 +240,7 @@ describe('a file that belongs to no memory', () => {
   }
 
   it('becomes a memory again', async () => {
-    const { itemUid, path } = orphan('Yak', { nextSteps: ['Ship it'], tags: ['zoo'] });
+    const { itemUid, path } = orphan('Yak', { nextSteps: ['Ship it'], openLoop: true, tags: ['zoo'] });
     expect(await check()).toMatchObject({ ...NOTHING, added: [itemUid] });
     expect(read(itemUid)).toMatchObject({
       title: 'Yak', summary: 'Summary.', content: 'Details.', nextSteps: ['Ship it'], tags: ['zoo'], vaultPath: path,

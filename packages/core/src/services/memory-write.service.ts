@@ -20,7 +20,7 @@ import type { VaultDB } from '../database/connection.js';
 export const VAULT_ITSELF = 'system';
 
 /** Fields that the log shows before and after, because no version is kept of them. */
-const LOGGED_FIELDS = ['status', 'priority', 'outcome'] as const;
+const LOGGED_FIELDS = ['status', 'priority', 'outcome', 'openLoop'] as const;
 
 /** The memories changed by the write that is going on, or null. */
 let changed: Set<string> | null = null;
@@ -87,6 +87,7 @@ export function insertMemory(db: VaultDB, item: Omit<MemoryItem, 'id'>): void {
       priority: item.priority,
       promoted: item.promoted,
       nextStepsJson: JSON.stringify(item.nextSteps),
+      openLoop: item.openLoop,
       relatedItemIdsJson: JSON.stringify(item.relatedItemIds),
       relatedFilesJson: JSON.stringify(item.relatedFiles),
       vaultPath: item.vaultPath,

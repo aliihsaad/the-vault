@@ -1,23 +1,13 @@
 /// <reference types="vite/client" />
 
-import type { ProjectMergePreview, SnoozeAnswer } from '../electron/user-actions.js';
+import type { OpenLoopFilters, ProjectMergePreview } from '../electron/user-actions.js';
 import type {
-  AddLoopEvidenceInput,
   AddProjectRelationshipInput,
   ClassifyProjectInput,
   ConvertProjectTypeInput,
-  CountDedicatedOpenLoopsInput,
-  CountDedicatedOpenLoopsResult,
-  CreateOpenLoopInput,
-  CreateOpenLoopResult,
   CreateProjectInput,
   CountOpenLoopsResult,
-  DedicatedOpenLoop,
   DeleteMemoriesResult,
-  EvaluateProjectGateInput,
-  TransitionProjectLifecycleInput,
-  ProjectLifecycleTransitionResult,
-  WorkIntent,
   OpenLoop,
   GraphifyArtifactDiscoveryResult,
   GraphifyArtifactReportReadResult,
@@ -31,27 +21,18 @@ import type {
   GraphifyRuntimeConfig,
   GraphifyRuntimeStatus,
   GraphifyUpdateCheck,
-  LegacyLoopCandidateReport,
-  ListDedicatedOpenLoopsInput,
-  ListDedicatedOpenLoopsResult,
+  ListOpenLoopsInput,
+  ListOpenLoopsResult,
   MemoryHistory,
   MemoryUpdates,
   MemoryVersion,
   MergeProjectResult,
-  OpenLoopMutationResult,
-  OpenLoopShadowTelemetry,
-  PendingSnoozeRequest,
   ProjectClassificationResult,
-  ProjectGateResult,
   ProjectProposalPayload,
   ProjectRelationship,
-  RecoverOpenLoopInput,
-  RequestLoopSnoozeInput,
-  RequestLoopSnoozeResult,
-  ResolveOpenLoopInput,
-  ResolveOpenLoopResult,
+  ResolveLoopBatchInput,
+  ResolveLoopBatchResult,
   RestoredMemory,
-  SnoozeDecisionResult,
   SaveGraphifyRuntimeConfigInput,
   SaveVaultCollabRuntimeConfigInput,
   VaultCollabActionResult,
@@ -108,7 +89,6 @@ declare global {
   type VaultStatusFilter = 'all' | VaultStatusValue | 'promoted';
   type VaultPriorityValue = 'low' | 'normal' | 'high' | 'critical' | 'canonical';
   type VaultSourceApp = 'claude' | 'codex' | 'openclaw' | 'manual' | 'other';
-  type VaultOpenLoopShadowTelemetry = OpenLoopShadowTelemetry;
   type VaultActionType =
     | 'save'
     | 'recall'
@@ -129,7 +109,6 @@ declare global {
     name: string;
     slug: string;
     projectType?: 'work_project' | 'brain_context' | 'unclassified';
-    lifecycleState?: 'unclassified' | 'legacy_cleanup' | 'shadow' | 'gate_ready' | 'gate_active' | 'suspended' | null;
     description: string | null;
     version?: number;
     canonicalRoot?: string | null;
@@ -180,6 +159,7 @@ declare global {
     priority: VaultPriorityValue;
     promoted: boolean;
     nextSteps: string[];
+    openLoop: boolean;
     relatedItemIds: string[];
     relatedFiles: string[];
     vaultPath: string | null;
@@ -362,6 +342,7 @@ declare global {
     tagsText: string;
     keywordsText: string;
     nextStepsText: string;
+    openLoop: boolean;
     relatedItemIdsText: string;
     relatedFilesText: string;
   }
@@ -495,25 +476,12 @@ declare global {
   interface VaultAPI {
     status: () => Promise<VaultStatus>;
     getProjectsMomentum: () => Promise<VaultResponse<VaultProjectMomentum[]>>;
-    getOpenLoops: (project?: string) => Promise<VaultResponse<VaultOpenLoop[]>>;
+    getOpenLoops: (filters?: OpenLoopFilters) => Promise<VaultResponse<VaultOpenLoop[]>>;
     countOpenLoops: (project?: string) => Promise<VaultResponse<CountOpenLoopsResult>>;
+    listOpenLoops: (input?: ListOpenLoopsInput) => Promise<VaultResponse<ListOpenLoopsResult>>;
     createProject: (input: CreateProjectInput) => Promise<VaultResponse<VaultProject>>;
-    createOpenLoop: (input: Omit<CreateOpenLoopInput, 'creatingActor'>) => Promise<VaultResponse<CreateOpenLoopResult>>;
-    getDedicatedOpenLoop: (loopUid: string) => Promise<VaultResponse<DedicatedOpenLoop | null>>;
-    listDedicatedOpenLoops: (input?: ListDedicatedOpenLoopsInput) => Promise<VaultResponse<ListDedicatedOpenLoopsResult>>;
-    countDedicatedOpenLoops: (input?: CountDedicatedOpenLoopsInput) => Promise<VaultResponse<CountDedicatedOpenLoopsResult>>;
-    addLoopEvidence: (input: Omit<AddLoopEvidenceInput, 'actor'>) => Promise<VaultResponse<OpenLoopMutationResult>>;
-    evaluateProjectGate: (input: Omit<EvaluateProjectGateInput, 'actor'>) => Promise<VaultResponse<ProjectGateResult>>;
-    transitionProjectLifecycle: (input: Omit<TransitionProjectLifecycleInput, 'actor'>) => Promise<VaultResponse<ProjectLifecycleTransitionResult>>;
-    requestLoopSnooze: (input: Omit<RequestLoopSnoozeInput, 'requester'>) => Promise<VaultResponse<RequestLoopSnoozeResult>>;
-    listSnoozeRequests: () => Promise<VaultResponse<PendingSnoozeRequest[]>>;
-    decideLoopSnooze: (input: SnoozeAnswer) => Promise<VaultResponse<SnoozeDecisionResult>>;
-    resolveOpenLoop: (input: Omit<ResolveOpenLoopInput, 'verifier'>) => Promise<VaultResponse<ResolveOpenLoopResult>>;
-    recoverOpenLoop: (input: Omit<RecoverOpenLoopInput, 'actor'>) => Promise<VaultResponse<OpenLoopMutationResult>>;
     classifyProject: (input: Omit<ClassifyProjectInput, 'actor'>) => Promise<VaultResponse<ProjectClassificationResult>>;
     convertProjectType: (input: Omit<ConvertProjectTypeInput, 'actor'>) => Promise<VaultResponse<ProjectClassificationResult>>;
-    inventoryLegacyLoopCandidates: (project?: string) => Promise<VaultResponse<LegacyLoopCandidateReport>>;
-    getOpenLoopShadowTelemetry: (project?: string) => Promise<VaultResponse<OpenLoopShadowTelemetry>>;
     saveMemory: (input: any) => Promise<VaultResponse<VaultSaveResult>>;
     findMemory: (query: any) => Promise<VaultResponse<VaultMemory[]>>;
     recallContext: (query: any) => Promise<VaultResponse<VaultRecallPack>>;
@@ -540,6 +508,7 @@ declare global {
     promoteMemory: (uid: string) => Promise<VaultResponse<VaultMemory | null>>;
     archiveMemory: (uid: string) => Promise<VaultResponse<VaultMemory | null>>;
     resolveLoop: (input: VaultResolveLoopInput) => Promise<VaultResponse<VaultMemory | null>>;
+    resolveLoopBatch: (input: ResolveLoopBatchInput) => Promise<VaultResponse<ResolveLoopBatchResult>>;
     listProjectProposals: (query?: {
       project?: string;
       status?: VaultProposalStatus;

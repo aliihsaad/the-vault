@@ -18,6 +18,7 @@ import { isDiscarded } from './discarded.js';
 import { getGraphifyRuntimeConfig } from './graphify-config.service.js';
 import { getGraphifyProjectStatus } from './graphify-project.service.js';
 import { getGraphifyProjectPaths } from './graphify-paths.service.js';
+import { isOpenLoop, isSnoozed } from './open-loop-reader.service.js';
 import { findMemory } from './retrieve.service.js';
 import { normalizeOrderedValues, normalizeRelatedFiles } from './file.service.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -212,7 +213,7 @@ function toMemoryExportEntry(item: MemoryItem, excerptMaxChars: number): Graphif
     relatedFiles,
     relatedItemIds: item.relatedItemIds,
     openLoop: {
-      isOpen: isOpenLoop(item),
+      isOpen: isOpenLoop(item) && !isSnoozed(item),
       nextSteps,
       snoozedUntil: item.snoozedUntil,
     },
@@ -250,16 +251,6 @@ function formatMemoryMarkdown(entry: GraphifyMemoryExportEntry): string {
   }
 
   return matter.stringify(body, frontmatterData);
-}
-
-function isOpenLoop(item: MemoryItem): boolean {
-  if (item.status !== 'active') {
-    return false;
-  }
-  if (item.snoozedUntil && new Date(item.snoozedUntil).getTime() > Date.now()) {
-    return false;
-  }
-  return item.nextSteps.length > 0 || item.routineType === 'debugging';
 }
 
 function excerptMemoryContent(content: string | null, maxChars: number): string | null {

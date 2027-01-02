@@ -53,13 +53,11 @@ const READERS: Record<string, (project: string) => unknown> = {
   countOpenLoops: (project) => vault.countOpenLoops({ project }).total,
   listProjectProposals: (project) => vault.listProjectProposals({ project }).length,
   getProjectBriefing: (project) => vault.getProjectBriefing(project).recentSummaries.length,
-  inventoryLegacyLoopCandidates: (project) => vault.inventoryLegacyLoopCandidates(project).total,
-  getOpenLoopShadowTelemetry: (project) => vault.getOpenLoopShadowTelemetry(project).legacyCount,
 };
 
 describe('project names', () => {
   beforeEach(() => {
-    const itemUid = save('Checkout', { nextSteps: ['Ship it'] });
+    const itemUid = save('Checkout', { nextSteps: ['Ship it'], openLoop: true });
     vault.createProjectProposal({
       project: 'Shop',
       payload: { type: 'description', description: 'A shop.' },
@@ -98,9 +96,9 @@ describe('date filters', () => {
   const at = (day: number, hour: number) => new Date(2026, 5, day, hour, 30);
 
   beforeEach(() => {
-    setCreatedAt(save('Early on the 10th', { nextSteps: ['A'] }), at(10, 0));
-    setCreatedAt(save('Late on the 10th', { nextSteps: ['B'] }), at(10, 23));
-    setCreatedAt(save('On the 11th', { nextSteps: ['C'] }), at(11, 12));
+    setCreatedAt(save('Early on the 10th', { nextSteps: ['A'], openLoop: true }), at(10, 0));
+    setCreatedAt(save('Late on the 10th', { nextSteps: ['B'], openLoop: true }), at(10, 23));
+    setCreatedAt(save('On the 11th', { nextSteps: ['C'], openLoop: true }), at(11, 12));
   });
 
   it('take a plain date as that whole local day', () => {
@@ -158,19 +156,4 @@ describe('project briefing', () => {
     expect(briefing.totals.recentSummaries).toBe(3);
     expect(vault.getProjectBriefing('Shop').proactiveContext.map((item) => item.itemUid)).not.toContain(doomed);
   });
-});
-
-it('says whether the project gate is on', () => {
-  const shop = vault.getProject('Shop')!;
-  expect(vault.getOpenLoopShadowTelemetry('Shop').gateEnforced).toBe(false);
-  vault.transitionProjectLifecycle({
-    project: shop.projectUid!,
-    nextState: 'gate_active',
-    reason: 'Finish what is open first.',
-    evidence: [{ kind: 'read_back', reference: 'vault', description: 'Checked.' }],
-    actor: vault.getOpenLoopInstallationDefaults().actor,
-    expectedVersion: shop.version,
-    idempotencyKey: 'gate-on',
-  });
-  expect(vault.getOpenLoopShadowTelemetry('Shop').gateEnforced).toBe(true);
 });

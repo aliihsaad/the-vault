@@ -47,6 +47,7 @@ describe('what the form sends', () => {
     [{ tagsText: 'auth, web' }, { tags: ['auth', 'web'] }],
     [{ keywordsText: '' }, { keywords: [] }],
     [{ nextStepsText: 'Ship it\nTell Ana' }, { nextSteps: ['Ship it', 'Tell Ana'] }],
+    [{ openLoop: true }, { openLoop: true }],
     [{ relatedItemIdsText: '' }, { relatedItemIds: [] }],
     [{ relatedFilesText: 'src/login.ts' }, { relatedFiles: ['src/login.ts'] }],
   ])('is only what was changed: %j', (changes, sent) => {

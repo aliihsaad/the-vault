@@ -4,8 +4,7 @@
 // clear ones, and otherwise only what might be one, so that nobody is misled.
 // ============================================================================
 
-import { describeActiveGate } from '@the-vault/core';
-import type { ActiveGate, MemoryPack, RecallMatch, SaveMemoryResult } from '@the-vault/core';
+import type { MemoryPack, RecallMatch, SaveMemoryResult } from '@the-vault/core';
 import { countedLoops, rankedLoops, unknownProject } from './loop-replies.js';
 import { briefMemory, fullAnswer, memoryLine, nameMemory, otherResult, possibleAnswer } from './memory-rows.js';
 
@@ -58,11 +57,6 @@ export function describeRecall(pack: MemoryPack, askedProject?: string) {
     } : {}),
     ...countedLoops(pack),
   };
-}
-
-/** For a project whose gate is on. It comes first, because it says what to do before anything else. */
-export function gateNote({ activeGate }: { activeGate?: ActiveGate }) {
-  return activeGate ? { gate_note: describeActiveGate(activeGate) } : {};
 }
 
 /** For a saved memory that looks like a newer version of others. Nothing when there are none. */

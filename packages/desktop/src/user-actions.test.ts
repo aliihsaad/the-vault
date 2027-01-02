@@ -1,9 +1,10 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Vault, type CreateOpenLoopInput } from '@the-vault/core';
+import { Vault } from '@the-vault/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { userActions, type UserActions } from '../electron/user-actions.js';
+import { closingBatches } from './open-loop-ui.js';
 
 const SOMEONE_ELSE = { actorUid: 'codex', actorKind: 'agent', roles: ['owner'] };
 
@@ -37,33 +38,9 @@ function fromWindow<T>(input: object): T {
   return {
     ...input,
     actor: SOMEONE_ELSE,
-    approver: SOMEONE_ELSE,
-    requester: SOMEONE_ELSE,
-    creatingActor: SOMEONE_ELSE,
-    verifier: SOMEONE_ELSE,
     createdBy: 'codex',
     decidedBy: 'codex',
   } as T;
-}
-
-function createLoop(): { loopUid: string; version: number } {
-  return asUser.createOpenLoop(fromWindow<Omit<CreateOpenLoopInput, 'creatingActor'>>({
-    projectUid: vault.getProject('Shop')!.projectUid!,
-    title: 'Card payments',
-    commitment: 'Take card payments.',
-    deferredReason: 'Not live yet.',
-    ownerKind: 'user',
-    ownerReference: 'owner',
-    immediateNextAction: 'Ask for the keys',
-    triggerKind: 'dependency',
-    triggerValue: 'Keys arrive',
-    currentEvidenceSummary: 'Built.',
-    closureCriteria: 'A paid test order.',
-    priority: 'high',
-    dedupeKey: 'payments',
-    sourceContext: { origin: 'test' },
-    idempotencyKey: 'loop',
-  })).loop;
 }
 
 describe('what the user does in the app is theirs, whatever the window says', () => {
@@ -76,7 +53,7 @@ describe('what the user does in the app is theirs, whatever the window says', ()
 
   it('changes, closes, promotes and archives memories, and puts old versions back', () => {
     const uid = vault.saveMemory({
-      title: 'Login fix', project: 'Shop', memoryType: 'decision', subject: 'login', summary: 'Use cookies.', nextSteps: ['Ship it'],
+      title: 'Login fix', project: 'Shop', memoryType: 'decision', subject: 'login', summary: 'Use cookies.', nextSteps: ['Ship it'], openLoop: true,
     }).item.itemUid;
     asUser.updateMemory(uid, { summary: 'Use tokens.' });
     const [version] = vault.getMemoryHistory(uid)!.versions;
@@ -89,6 +66,23 @@ describe('what the user does in the app is theirs, whatever the window says', ()
 
     const logged = vault.getRecentLogs(200).filter(({ targetItemId, sourceClient }) => targetItemId === uid && sourceClient === 'user');
     expect(logged.map(({ actionType }) => actionType).reverse()).toEqual(['update', 'update', 'resolve_loop', 'promote', 'archive']);
+  });
+
+  it('closes the loops that look finished, and only the chosen ones', () => {
+    const [login, refunds] = ['Login fix', 'Refunds'].map((title) => vault.saveMemory({
+      title, project: 'Shop', memoryType: 'handoff', subject: title, summary: `${title} is not done.`, nextSteps: ['Ship it'], openLoop: true,
+    }).item.itemUid);
+    vault.saveMemory({
+      title: 'Shipped', project: 'Shop', memoryType: 'session', subject: 'release', summary: 'Both are live.', relatedItemIds: [login!, refunds!],
+    });
+    const { items } = vault.listOpenLoops({ maybeFinished: true });
+    expect(items.map(({ itemUid }) => itemUid).sort()).toEqual([login, refunds].sort());
+
+    const [batch] = closingBatches(items.filter(({ itemUid }) => itemUid === login));
+    expect(asUser.resolveLoopBatch(batch!)).toMatchObject({ resolved: [login], failed: [] });
+    expect(vault.getMemoryDetail(login!)).toMatchObject({ status: 'resolved', outcome: 'fixed', content: expect.stringContaining('Finished by "Shipped"') });
+    expect(vault.listOpenLoops().items.map(({ itemUid }) => itemUid)).toEqual([refunds]);
+    expect(vault.getRecentLogs(20).find(({ actionType }) => actionType === 'resolve_loop')).toMatchObject({ sourceClient: 'user' });
   });
 
   it('merges a project the way the preview said', () => {
@@ -124,42 +118,6 @@ describe('what the user does in the app is theirs, whatever the window says', ()
     const { proposal, applied } = asUser.decideProjectProposal(fromWindow({ proposalUid, decision: 'accept' }));
     expect(applied).toBe(true);
     expect(proposal).toMatchObject({ status: 'accepted', decidedBy: 'user' });
-  });
-
-  it('answers a snooze that an agent asked for', () => {
-    const { loopUid, version } = createLoop();
-    const { request } = vault.requestLoopSnooze({
-      loopUid,
-      reason: 'Waiting for the bank.',
-      snoozedUntil: '2090-01-01T00:00:00.000Z',
-      requester: vault.agentActor('codex'),
-      expectedVersion: version,
-      idempotencyKey: 'ask',
-    });
-    const [waiting] = vault.listSnoozeRequests();
-    expect(waiting).toMatchObject({ requestUid: request.requestUid, requestedBy: 'codex' });
-
-    asUser.decideLoopSnooze(fromWindow({
-      requestUid: waiting!.requestUid, loopUid, decision: 'approved', expectedVersion: waiting!.loopVersion,
-    }));
-    expect(vault.getDedicatedOpenLoop(loopUid)!.state).toBe('snoozed');
-    expect(vault.listSnoozeRequests()).toEqual([]);
-  });
-
-  it('turns a gate off', () => {
-    const change = (nextState: 'gate_active' | 'shadow', idempotencyKey: string) => {
-      asUser.transitionProjectLifecycle(fromWindow({
-        project: 'Shop',
-        nextState,
-        reason: 'Testing',
-        evidence: [{ kind: 'read_back', reference: 'x', description: 'ok' }],
-        expectedVersion: vault.getProject('Shop')!.version,
-        idempotencyKey,
-      }));
-      return vault.getProject('Shop')!.lifecycleState;
-    };
-    expect(change('gate_active', 'on')).toBe('gate_active');
-    expect(change('shadow', 'off')).toBe('shadow');
   });
 
   it('converts a project', () => {

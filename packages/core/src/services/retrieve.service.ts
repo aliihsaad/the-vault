@@ -15,7 +15,6 @@ import { readReplacements } from './memory-replacement.service.js';
 import { NOT_DISCARDED } from './discarded.js';
 import { recordUse } from './promotion.service.js';
 import { logActivity } from './log.service.js';
-import { readActiveGate } from './gate-note.service.js';
 import { rankOpenLoops } from './open-loop-reader.service.js';
 import { closestProjectNames, findProjectRow } from './project-lookup.service.js';
 import { resolveCanonicalProjectName } from './project.service.js';
@@ -151,7 +150,7 @@ export function recallContext(
   const shownUids = new Set(topMatches.map(({ item }) => item.itemUid));
   const proactive = project === undefined ? [] : surfaceProactiveContext(db, project, [], PROACTIVE_LIMIT)
     .filter(({ itemUid }) => !shownUids.has(itemUid));
-  const openLoops = rankOpenLoops(db, project);
+  const openLoops = rankOpenLoops(db, { project });
 
   const items = topMatches.map(({ item }) => item);
   const ofType = (...types: MemoryType[]) => items.filter(({ memoryType }) => types.includes(memoryType));
@@ -171,7 +170,7 @@ export function recallContext(
     openLoops: openLoops.loops.slice(0, OPEN_LOOPS_SHOWN),
     openLoopTotal: openLoops.loops.length,
     snoozedLoops: openLoops.snoozed,
-    activeGate: knownProject ? readActiveGate(db, knownProject.name) : undefined,
+    quietLoops: openLoops.quiet,
     ...(project && !knownProject
       ? { unknownProject: { name: project, closest: closestProjectNames(db, project) } }
       : {}),

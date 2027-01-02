@@ -3,8 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   buildLoopControlModel,
   buildOpenLoopFocusList,
-  describeGate,
-  describeLoopSource,
+  closingBatches,
+  describeClosing,
+  describeFinisher,
   describeOpenLoopSignals,
   getOpenLoopPressure,
   getOpenLoopNextAction,
@@ -13,11 +14,8 @@ import {
 
 function loop(overrides: Partial<VaultOpenLoop>): VaultOpenLoop {
   return {
-    kind: 'memory',
-    reason: 'next_steps',
-    state: 'active',
-    version: null,
     snoozedUntil: null,
+    maybeFinishedBy: overrides.maybeFinishedBy ?? null,
     itemUid: overrides.itemUid || 'vm_test',
     title: overrides.title || 'Open loop',
     project: overrides.project || 'the-vault',
@@ -37,17 +35,7 @@ function loop(overrides: Partial<VaultOpenLoop>): VaultOpenLoop {
   };
 }
 
-function dedicatedLoop(overrides: Partial<VaultOpenLoop> = {}): VaultOpenLoop {
-  return {
-    ...loop({ itemUid: 'vl_test', nextSteps: ['Call the bank'], ...overrides }),
-    kind: 'dedicated',
-    reason: 'commitment',
-    state: 'open',
-    version: 4,
-    memoryType: null,
-    routineType: null,
-  };
-}
+const shipped = { itemUid: 'vm_shipped', title: 'Shipped the login', createdAt: '2026-12-01T00:00:00.000Z' };
 
 describe('open loop UI helpers', () => {
   it('turns passive age into explicit staleness labels', () => {
@@ -78,50 +66,21 @@ describe('open loop UI helpers', () => {
     expect(buildOpenLoopFocusList(loops, 3).map((item) => item.itemUid)).toEqual(['first', 'third', 'second']);
   });
 
-  it('uses a fallback command for stagnant debugging loops without next steps', () => {
-    expect(getOpenLoopNextAction(loop({ routineType: 'debugging', nextSteps: [] }))).toBe('Reproduce or resolve this debugging thread');
-    expect(getOpenLoopNextAction(loop({ nextSteps: ['Write implementation plan'] }))).toBe('Write implementation plan');
-  });
-
   it('scores stale high-priority loops as stronger pressure signals', () => {
     expect(getOpenLoopPressure(loop({ bucket: 'low', daysOpen: 0, score: 4 }))).toBeLessThan(35);
     expect(getOpenLoopPressure(loop({ bucket: 'high', daysOpen: 16, score: 42 }))).toBe(100);
   });
 
-  it('offers no one-click close or snooze for a dedicated loop, and says how it is closed', () => {
-    expect(describeLoopSource(loop({}))).toEqual({ label: 'session', closesInOneClick: true, note: null });
-
-    const dedicated = describeLoopSource(dedicatedLoop());
-    expect(dedicated).toMatchObject({ label: 'dedicated', closesInOneClick: false });
-    expect(dedicated.note).toContain('evidence');
-    expect(dedicated.note).toContain('vl_test');
+  it('names the memory that may have finished a loop', () => {
+    expect(describeFinisher(loop({ maybeFinishedBy: shipped }))).toBe('"Shipped the login" may have finished this.');
+    expect(describeFinisher(loop({}))).toBeNull();
   });
 
-  it('says that an open debugging entry may simply be a finished fix', () => {
-    const debugging = { ...loop({ routineType: 'debugging', nextSteps: [] }), reason: 'debugging' as const };
-    expect(describeLoopSource(debugging)).toMatchObject({ closesInOneClick: true });
-    expect(describeLoopSource(debugging).note).toContain('finished');
-  });
-
-  it('shows a dedicated loop next to memories without calling it general work', () => {
-    const model = buildLoopControlModel([loop({}), dedicatedLoop()], {
-      project: 'all', bucket: 'all', routine: 'all', tag: 'all',
-    });
-    expect(model.visible).toHaveLength(2);
-    expect(describeOpenLoopSignals(dedicatedLoop({ score: 10 }))).toBe('dedicated - fresh - score 10');
-  });
-
-  it('says what the gate really does for the projects on screen', () => {
-    const projects = [
-      { name: 'Shop', lifecycleState: 'gate_active' as const },
-      { name: 'Blog', lifecycleState: 'shadow' as const },
-      { name: 'Old', lifecycleState: null },
-    ];
-
-    expect(describeGate(projects, 'Shop')).toBe('The project gate is on in Shop: agents are asked to finish its dedicated loops before other work.');
-    expect(describeGate(projects, 'Blog')).toBe('The project gate is off in Blog.');
-    expect(describeGate(projects, 'all')).toBe('The project gate is on in Shop: agents are asked to finish its dedicated loops before other work.');
-    expect(describeGate(projects.slice(1), 'all')).toBe('The project gate is off in every project.');
+  it('puts loops that look finished after the others, and never in the focus list', () => {
+    const loops = [loop({ itemUid: 'done', bucket: 'high', score: 90, maybeFinishedBy: shipped }), loop({ itemUid: 'open', bucket: 'low', score: 5 })];
+    const model = buildLoopControlModel(loops, { project: 'all', bucket: 'all', routine: 'all', tag: 'all' });
+    expect(model.visible.map((row) => row.loop.itemUid)).toEqual(['open', 'done']);
+    expect(buildOpenLoopFocusList(loops)).toEqual([]);
   });
 
   it('builds a filtered control-board model with counts and selected-loop fallback', () => {
@@ -152,5 +111,27 @@ describe('open loop UI helpers', () => {
     expect(model.selected?.loop.itemUid).toBe('match-1');
     expect(model.projects).toEqual(['alpha', 'beta']);
     expect(model.tags).toEqual(['bug', 'release', 'roadmap']);
+  });
+});
+
+describe('closing what looks finished', () => {
+  it('records which memory finished each loop', () => {
+    expect(closingBatches([loop({ itemUid: 'vm_login', maybeFinishedBy: shipped })])).toEqual([{
+      items: [{ itemUid: 'vm_login', outcome: 'fixed', resolutionNote: 'Finished by "Shipped the login" (vm_shipped).' }],
+    }]);
+  });
+
+  it('asks for no more than 100 at a time', () => {
+    const loops = Array.from({ length: 133 }, (_, index) => loop({ itemUid: `vm_${index}`, maybeFinishedBy: shipped }));
+    expect(closingBatches(loops).map(({ items }) => items.length)).toEqual([100, 33]);
+    expect(closingBatches([])).toEqual([]);
+  });
+
+  it('says what was closed and what was not', () => {
+    expect(describeClosing({ closed: 1, problems: [] })).toBe('1 loop is closed.');
+    expect(describeClosing({ closed: 12, problems: [] })).toBe('12 loops are closed.');
+    expect(describeClosing({ closed: 3, problems: ['Not open any more.', 'Not open any more.'] }))
+      .toBe('3 loops are closed. 2 are not: Not open any more.');
+    expect(describeClosing({ closed: 0, problems: ['Disk full.'] })).toBe('0 loops are closed. 1 is not: Disk full.');
   });
 });

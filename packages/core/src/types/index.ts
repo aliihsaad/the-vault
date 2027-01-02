@@ -17,17 +17,9 @@ import type {
   ActionType,
   OutcomeValue,
   ProjectType,
-  ProjectLifecycleState,
   AuthorizationPolicyMode,
   AuthorizationAction,
   ActorKind,
-  LoopState,
-  LoopOutcome,
-  LoopPriority,
-  LoopBlockingScope,
-  LoopTriggerKind,
-  LoopEventType,
-  WorkIntent,
   EvidenceKind,
   ApprovalDecision,
 } from '../rules/controlled-values.js';
@@ -53,6 +45,8 @@ export interface MemoryItem {
   priority: PriorityValue;
   promoted: boolean;
   nextSteps: string[];
+  /** Someone said that this must be finished later. It is an open loop while it is active or stale. */
+  openLoop: boolean;
   relatedItemIds: string[];
   relatedFiles: string[];
   vaultPath: string | null;
@@ -63,11 +57,7 @@ export interface MemoryItem {
   accessCount: number;
   /** Times the memory was opened or really matched a question. */
   useCount: number;
-  /**
-   * If set and in the future, the item is suppressed from the open-loops
-   * panel until the timestamp passes. ISO 8601 string. Filter-only — does
-   * not affect recall ranking.
-   */
+  /** Until this moment an open loop is left out of the lists. It changes nothing else. */
   snoozedUntil: string | null;
   /**
    * Resolution outcome set by vault_resolve_loop when closing an open loop.
@@ -118,6 +108,8 @@ export interface SaveMemoryInput {
   sourceApp?: SourceApp;
   sourceSessionId?: string;
   nextSteps?: string[];
+  /** It must be finished later. Needs a next step that says what is left. */
+  openLoop?: boolean;
   relatedItemIds?: string[];
   relatedFiles?: string[];
   /** IDs of older memories of this project that no longer count. */
@@ -142,16 +134,16 @@ export interface SaveMemoryResult {
   vaultPath: string;
   /** Another project the related files point to; the item stays in the requested project. */
   projectSuggestion?: string | null;
-  /** Why the saved memory now counts as an open loop, or null when it doesn't. */
-  openLoop: MemoryOpenLoopReason | null;
   /** The same memory was there, and nothing was saved again. `item` is the one that was there. */
   alreadySaved: boolean;
   /** With `alreadySaved`: fields of the input that the memory doesn't have. They were not added. */
   notApplied: Array<
-    'tags' | 'keywords' | 'relatedFiles' | 'relatedItemIds' | 'priority' | 'routineType' | 'status' | 'supersedes'
+    'tags' | 'keywords' | 'relatedFiles' | 'relatedItemIds' | 'priority' | 'routineType' | 'status' | 'openLoop' | 'supersedes'
   >;
   /** Older memories that say nearly the same, and for a decision, older ones about the same thing. It may replace them. */
   mayReplace: MemoryReference[];
+  /** Open loops of the project that it may have finished: it links to them or replaces them. */
+  mayClose: MemoryReference[];
   /** The memory is saved, but its Markdown file couldn't be written yet. Vault tries again at its next start. */
   filePending: boolean;
   message: string;
@@ -241,16 +233,6 @@ export interface UnclearQuestion {
 // ---------------------------------------------------------------------------
 // Memory Pack (recall result)
 // ---------------------------------------------------------------------------
-/** A project's gate that is on. It asks agents to finish the open dedicated loops before other work. */
-export interface ActiveGate {
-  project: string;
-  /** The most urgent few, the most urgent first. */
-  loops: Array<{ loopUid: string; title: string }>;
-  /** Every one that is open and not snoozed. */
-  openLoops: number;
-  snoozedLoops: number;
-}
-
 export interface MemoryPack {
   summaries: MemoryItem[];
   decisions: MemoryItem[];
@@ -271,19 +253,14 @@ export interface MemoryPack {
    * Kept apart from topMatches so project results are never diluted.
    */
   crossProject?: RecallMatch[];
-  /**
-   * Active open loops scoped to the recall query. Skills must surface these
-   * before answering and prompt the user to resolve, snooze, or acknowledge
-   * each. Sorted high → low by bucket then score. See plan
-   * vm_-wkwx67j33XDx2aE Step 3.
-   */
+  /** The most urgent open loops in scope. */
   openLoops: OpenLoop[];
   /** Every open loop in scope. `openLoops` holds only the most urgent few. */
   openLoopTotal: number;
   /** Loops in scope that are snoozed, so not in `openLoops`. */
   snoozedLoops: number;
-  /** Only while the gate of the project is on. */
-  activeGate?: ActiveGate;
+  /** Loops in scope that nobody touched for a while, so not in `openLoops`. */
+  quietLoops: number;
   /** Set when the requested project doesn't exist, with the closest names that do. */
   unknownProject?: { name: string; closest: string[] };
 }
@@ -300,14 +277,6 @@ export interface ResolveLoopInput {
 // ---------------------------------------------------------------------------
 // Exhaustive Open Loop tools
 // ---------------------------------------------------------------------------
-/** Where an open loop lives: in a memory, or in the dedicated table with evidence. */
-export type OpenLoopKind = 'memory' | 'dedicated';
-
-/** Why a memory counts as an open loop. */
-export type MemoryOpenLoopReason = 'next_steps' | 'debugging';
-
-export type OpenLoopReason = MemoryOpenLoopReason | 'commitment';
-
 export interface ListOpenLoopsInput {
   project?: string;
   tags?: string[];
@@ -315,26 +284,25 @@ export interface ListOpenLoopsInput {
   createdFrom?: string;
   createdTo?: string;
   includeSnoozed?: boolean;
+  includeQuiet?: boolean;
+  /** Only loops that a later memory may have finished. */
+  maybeFinished?: boolean;
   limit?: number;
   offset?: number;
 }
 
 /** What every reader says about an open loop. */
 export interface OpenLoopIdentity {
-  kind: OpenLoopKind;
-  reason: OpenLoopReason;
-  state: StatusValue | LoopState;
-  /** Only dedicated loops have one. Changing them requires it. */
-  version: number | null;
-  snoozedUntil: string | null;
-  /** `vm_…` for a memory, `vl_…` for a dedicated loop. */
   itemUid: string;
+  snoozedUntil: string | null;
+  /** The latest later memory that links to the loop or replaces it. Only a hint: someone has to check. */
+  maybeFinishedBy: MemoryReference | null;
 }
 
 export interface OpenLoopListItem extends OpenLoopIdentity {
   title: string;
   project: string;
-  memoryType: MemoryType | null;
+  memoryType: MemoryType;
   subject: string;
   priority: PriorityValue;
   tags: string[];
@@ -349,6 +317,8 @@ export interface ListOpenLoopsResult {
   total: number;
   /** Matching loops that are snoozed. Left out of `items` unless asked for. */
   snoozed: number;
+  /** Matching loops that nobody touched for a while. Left out of `items` unless asked for. */
+  quiet: number;
   limit: number;
   offset: number;
   hasMore: boolean;
@@ -363,6 +333,8 @@ export interface CountOpenLoopsInput {
   createdFrom?: string;
   createdTo?: string;
   includeSnoozed?: boolean;
+  includeQuiet?: boolean;
+  maybeFinished?: boolean;
   byProject?: boolean;
 }
 
@@ -370,7 +342,7 @@ export interface CountOpenLoopsResult {
   source: 'open_loops';
   total: number;
   snoozed: number;
-  byKind: Record<OpenLoopKind, number>;
+  quiet: number;
   byProject?: Record<string, number>;
   generatedAt: string;
 }
@@ -388,7 +360,6 @@ export interface ResolveLoopBatchInput {
 export type ResolveLoopBatchFailureReason =
   | 'not_found'
   | 'not_open_loop'
-  | 'dedicated_loop'
   | 'duplicate_item_uid'
   | 'validation_error'
   | 'internal_error';
@@ -397,26 +368,6 @@ export interface ResolveLoopBatchFailure {
   itemUid: string;
   reason: ResolveLoopBatchFailureReason;
   message: string;
-  /** For a dedicated loop: what it still needs. */
-  closure?: DedicatedLoopClosure;
-}
-
-/** What a dedicated loop still needs before it can be closed with an outcome. */
-export interface DedicatedLoopClosure {
-  loopUid: string;
-  title: string;
-  state: LoopState;
-  version: number;
-  outcome: LoopOutcome;
-  closureCriteria: string;
-  /** It has to pass through `verification_needed` first. */
-  needsVerification: boolean;
-  missingEvidence: EvidenceGap | null;
-}
-
-export interface EvidenceGap {
-  problem: string;
-  acceptedKinds: EvidenceKind[];
 }
 
 export interface ResolveLoopBatchResult {
@@ -514,7 +465,6 @@ export interface Project {
   description: string | null;
   projectUid: string | null;
   projectType: ProjectType;
-  lifecycleState: ProjectLifecycleState | null;
   authorizationPolicyId: string | null;
   evidencePolicyId: string | null;
   classificationVersion: number;
@@ -624,36 +574,12 @@ export interface ConvertProjectTypeInput extends ClassifyProjectInput {
   reason: string;
 }
 
-export interface TransitionProjectLifecycleInput {
-  project: string;
-  nextState: Exclude<ProjectLifecycleState, 'unclassified'>;
-  reason: string;
-  evidence?: AddLoopEvidenceReferenceInput[];
-  actor: ActorContext;
-  expectedVersion: number;
-  idempotencyKey: string;
-  authorizationRequestUid?: string;
-}
-
-export interface ProjectLifecycleTransitionResult {
-  eventUid: string;
-  project: Project;
-  previousState: ProjectLifecycleState;
-  nextState: ProjectLifecycleState;
-  reason: string;
-  idempotentReplay: boolean;
-}
-
 export interface ProjectClassificationReport {
   project: Project;
   requestedType: Exclude<ProjectType, 'unclassified'>;
   dryRun: boolean;
   allowed: boolean;
   reasonCodes: string[];
-  legacyCandidateCount: number;
-  dedicatedNonterminalLoopCount: number;
-  dedicatedLoopCount: number;
-  resultingLifecycleState: ProjectLifecycleState;
 }
 
 export interface ProjectClassificationResult extends ProjectClassificationReport {
@@ -721,7 +647,7 @@ export type OpenLoopBucket = 'high' | 'medium' | 'low';
 export interface OpenLoop extends OpenLoopIdentity {
   title: string;
   project: string;
-  memoryType: MemoryType | null;
+  memoryType: MemoryType;
   subject: string;
   summary: string;
   priority: PriorityValue;
@@ -739,227 +665,7 @@ export interface OpenLoop extends OpenLoopIdentity {
 export interface RankedOpenLoops {
   loops: OpenLoop[];
   snoozed: number;
-}
-
-// ---------------------------------------------------------------------------
-// Open-Loops v2 dedicated lifecycle
-// ---------------------------------------------------------------------------
-export interface LoopEvidenceReference {
-  evidenceUid: string;
-  kind: EvidenceKind;
-  reference: string;
-  description: string;
-  immutableHash: string | null;
-  addedByActorUid: string;
-  addedByActorKind: ActorKind;
-  addedAt: string;
-}
-
-export interface AddLoopEvidenceReferenceInput {
-  kind: EvidenceKind;
-  reference: string;
-  description: string;
-  immutableHash?: string;
-}
-
-export interface DedicatedOpenLoop {
-  id: number;
-  loopUid: string;
-  projectUid: string;
-  projectName: string;
-  title: string;
-  commitment: string;
-  deferredReason: string;
-  ownerKind: ActorKind;
-  ownerReference: string;
-  immediateNextAction: string;
-  triggerKind: LoopTriggerKind;
-  triggerValue: string;
-  currentEvidenceSummary: string;
-  closureCriteria: string;
-  evidence: LoopEvidenceReference[];
-  state: LoopState;
-  terminalOutcome: LoopOutcome | null;
-  priority: LoopPriority;
-  blockingScope: LoopBlockingScope;
-  dedupeKey: string;
-  sourceMemoryUid: string | null;
-  sourceSessionUid: string | null;
-  sourceHandoffUid: string | null;
-  externalReference: string | null;
-  sourceContext: Record<string, unknown>;
-  creatingActorUid: string;
-  creatingActorKind: ActorKind;
-  resumeState: Exclude<LoopState, 'snoozed' | 'resolved'> | null;
-  snoozedUntil: string | null;
-  dependencyTrigger: string | null;
-  resolutionNote: string | null;
-  resolvedAt: string | null;
-  version: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface CreateOpenLoopInput {
-  projectUid: string;
-  title: string;
-  commitment: string;
-  deferredReason: string;
-  ownerKind: ActorKind;
-  ownerReference: string;
-  immediateNextAction: string;
-  triggerKind: LoopTriggerKind;
-  triggerValue: string;
-  currentEvidenceSummary: string;
-  closureCriteria: string;
-  priority: LoopPriority;
-  blockingScope?: LoopBlockingScope;
-  dedupeKey: string;
-  sourceMemoryUid?: string;
-  sourceSessionUid?: string;
-  sourceHandoffUid?: string;
-  externalReference?: string;
-  sourceContext: Record<string, unknown>;
-  creatingActor: ActorContext;
-  idempotencyKey: string;
-  authorizationRequestUid?: string;
-  correlationUid?: string;
-}
-
-export interface CreateOpenLoopResult {
-  loop: DedicatedOpenLoop;
-  eventUid: string;
-  idempotentReplay: boolean;
-}
-
-export interface OpenLoopMutationResult {
-  loop: DedicatedOpenLoop;
-  eventUid: string;
-  idempotentReplay: boolean;
-}
-
-export interface ListDedicatedOpenLoopsInput {
-  projectUid?: string;
-  states?: LoopState[];
-  includeResolved?: boolean;
-  limit?: number;
-  offset?: number;
-}
-
-export interface ListDedicatedOpenLoopsResult {
-  source: 'dedicated_open_loops';
-  total: number;
-  limit: number;
-  offset: number;
-  hasMore: boolean;
-  generatedAt: string;
-  items: DedicatedOpenLoop[];
-}
-
-export interface CountDedicatedOpenLoopsInput {
-  projectUid?: string;
-  states?: LoopState[];
-  includeResolved?: boolean;
-  byProject?: boolean;
-}
-
-export interface CountDedicatedOpenLoopsResult {
-  source: 'dedicated_open_loops';
-  total: number;
-  byProject?: Record<string, number>;
-  generatedAt: string;
-}
-
-export interface TransitionOpenLoopInput {
-  loopUid: string;
-  nextState: Exclude<LoopState, 'snoozed' | 'resolved'>;
-  reason: string;
-  actor: ActorContext;
-  expectedVersion: number;
-  idempotencyKey: string;
-  correlationUid?: string;
-}
-
-export interface AddLoopEvidenceInput {
-  loopUid: string;
-  evidence: AddLoopEvidenceReferenceInput[];
-  currentEvidenceSummary: string;
-  actor: ActorContext;
-  expectedVersion: number;
-  idempotencyKey: string;
-  transitionToVerification?: boolean;
-  correlationUid?: string;
-}
-
-export interface ResolveOpenLoopInput {
-  loopUid: string;
-  outcome: LoopOutcome;
-  resolutionNote: string;
-  verifier: ActorContext;
-  expectedVersion: number;
-  idempotencyKey: string;
-  duplicateOfLoopUid?: string;
-  correlationUid?: string;
-}
-
-export interface ResolveOpenLoopResult {
-  loop: DedicatedOpenLoop;
-  gate: ProjectGateResult;
-  eventUid: string;
-  idempotentReplay: boolean;
-}
-
-export interface RecoverOpenLoopInput {
-  loopUid: string;
-  reason: string;
-  actor: ActorContext;
-  expectedVersion: number;
-  idempotencyKey: string;
-  authorizationRequestUid?: string;
-  recoveryState?: Exclude<LoopState, 'snoozed' | 'resolved'>;
-  correlationUid?: string;
-}
-
-export interface RequestLoopSnoozeInput {
-  loopUid: string;
-  reason: string;
-  snoozedUntil?: string;
-  dependencyTrigger?: string;
-  requester: ActorContext;
-  expectedVersion: number;
-  idempotencyKey: string;
-}
-
-export interface DecideLoopSnoozeInput {
-  requestUid: string;
-  loopUid: string;
-  decision: ApprovalDecision;
-  reason: string;
-  approver: ActorContext;
-  expectedVersion: number;
-  idempotencyKey: string;
-}
-
-/** A snooze of a dedicated loop that waits for the user's answer. */
-export interface PendingSnoozeRequest {
-  requestUid: string;
-  loopUid: string;
-  loopVersion: number;
-  loopTitle: string;
-  project: string;
-  reason: string;
-  snoozedUntil: string | null;
-  dependencyTrigger: string | null;
-  /** The agent that asked. Null for a request of v0.7 or older, which didn't record that. */
-  requestedBy: string | null;
-  requestedAt: string;
-}
-
-export interface RequestLoopSnoozeResult {
-  request: ApprovalRequest;
-  loop: DedicatedOpenLoop;
-  eventUid: string;
-  idempotentReplay: boolean;
+  quiet: number;
 }
 
 export interface ApprovalRequest {
@@ -996,92 +702,6 @@ export interface ApprovalRecord {
   externalProvider: string | null;
   eventUid: string | null;
   createdAt: string;
-}
-
-export interface SnoozeDecisionResult {
-  request: ApprovalRequest;
-  approval: ApprovalRecord | null;
-  loop: DedicatedOpenLoop;
-  policySatisfied: boolean;
-  idempotentReplay: boolean;
-}
-
-export type ProjectGateReasonCode =
-  | 'NO_BLOCKERS'
-  | 'SAME_PROJECT_BLOCKED'
-  | 'RELATED_LOOP_REQUIRED'
-  | 'RELATED_LOOP_NOT_BLOCKING'
-  | 'RELATED_LOOP_ALLOWED'
-  | 'MEMORY_MAINTENANCE_ALLOWED'
-  | 'BRAIN_MEMORY_ALLOWED'
-  | 'BRAIN_LOOP_OPERATION_DENIED'
-  | 'URGENT_SAFETY_AUTHORIZED'
-  | 'URGENT_SAFETY_UNAUTHORIZED'
-  | 'PROJECT_UNCLASSIFIED'
-  | 'PROJECT_NOT_FOUND';
-
-export interface EvaluateProjectGateInput {
-  projectUid: string;
-  workIntent: WorkIntent;
-  relatedLoopUid?: string;
-  actor: ActorContext;
-  idempotencyKey: string;
-  authorizationRequestUid?: string;
-}
-
-/** What bypassing a project's gate for an urgent safety fix would skip. */
-export interface GateBypassPreview {
-  /** False while the gate is off or nothing blocks it: then there is nothing to bypass. */
-  needed: boolean;
-  project: string;
-  blockers: Array<{ loopUid: string; title: string }>;
-}
-
-export interface ProjectGateResult {
-  allowed: boolean;
-  projectUid: string;
-  projectType: ProjectType;
-  policyVersion: number;
-  blockerUids: string[];
-  reasonCode: ProjectGateReasonCode;
-  allowedIntents: WorkIntent[];
-  evaluatedAt: string;
-  idempotentReplay: boolean;
-}
-
-export interface LegacyLoopCandidate {
-  itemUid: string;
-  project: string;
-  status: StatusValue;
-  routineType: RoutineType | null;
-  nextSteps: string[];
-  snoozedUntil: string | null;
-  outcome: OutcomeValue | null;
-  reasons: Array<'non_empty_next_steps' | 'snoozed' | 'active_debugging' | 'resolved'>;
-}
-
-export interface LegacyLoopCandidateReport {
-  generatedAt: string;
-  total: number;
-  byReason: Record<string, number>;
-  candidates: LegacyLoopCandidate[];
-  dedicatedLoopsCreated: 0;
-}
-
-export interface OpenLoopShadowTelemetry {
-  generatedAt: string;
-  projectUid: string | null;
-  projectName: string | null;
-  projectType: ProjectType | null;
-  lifecycleState: ProjectLifecycleState | null;
-  legacySource: 'legacy_memory_items';
-  dedicatedSource: 'dedicated_open_loops';
-  legacyCount: number;
-  dedicatedCount: number;
-  divergence: number;
-  brainInvariantSatisfied: boolean;
-  /** True when the project's gate is on, so that agents are asked to finish dedicated loops first. */
-  gateEnforced: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1225,13 +845,7 @@ export interface ProjectMergePlan {
   targetProject: string;
   projectType: 'work_project' | 'brain_context';
   memories: number;
-  dedicatedLoops: number;
-  openDedicatedLoops: number;
   relationships: number;
-  /** The source's gate is on and the target's is off. */
-  losesGate: boolean;
-  /** The target's gate is on, so agents will be asked to finish the open loops that move there. */
-  blocksTarget: boolean;
   /** Source folders the target takes over, and those it doesn't because it has its own. */
   folders: { moved: string[]; dropped: string[] };
   /** Changes when anything above does. Pass it on as `expected`. */
@@ -1259,7 +873,6 @@ export interface MergeProjectResult extends ProjectMergePlan {
   rewrittenProposalUids: string[];
   /** Waiting suggestions about the project that is gone. */
   withdrawnProposalUids: string[];
-  movedLoopUids: string[];
   backupPath: string;
 }
 
@@ -1369,8 +982,6 @@ export type BriefingSection =
 
 export interface ProjectBriefing {
   project: string;
-  /** Only while its gate is on. */
-  activeGate?: ActiveGate;
   /** Promoted or canonical memories of any type. A brain's other memories follow them. */
   keyKnowledge: MemoryItem[];
   promotedDecisions: MemoryItem[];

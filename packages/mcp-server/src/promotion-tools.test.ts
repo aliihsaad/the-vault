@@ -25,6 +25,7 @@ describe('promotion through the MCP tools', () => {
       subject: 'login',
       summary: 'Finish the login fix.',
       next_steps: ['Deploy the fix'],
+      open_loop: true,
       ...extra,
     });
     return saved.item_uid;

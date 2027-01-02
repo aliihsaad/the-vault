@@ -1,6 +1,6 @@
 // ============================================================================
 // Vault — Project Tools Tests
-// Project names, types and gates are what the tools say they are. Runs the real server, as a client would.
+// Project names and types are what the tools say they are. Runs the real server, as a client would.
 // ============================================================================
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -47,10 +47,10 @@ describe('projects', () => {
     expect(recall.unknown_project.note).toContain('vault_create_project');
   });
 
-  it('say their type, version, ID and gate state', async () => {
+  it('say their type, version and ID', async () => {
     const { projects } = await server.call('vault_list_projects');
     expect(projects[0]).toMatchObject({
-      name: 'Shop', project_type: 'work_project', lifecycle_state: 'shadow', gate_active: false, version: 1,
+      name: 'Shop', project_type: 'work_project', version: 1,
     });
     expect(projects[0].project_uid).toMatch(/^vpr_/);
   });
@@ -84,14 +84,8 @@ describe('projects', () => {
   });
 });
 
-it('tells the truth about the project gate', async () => {
-  await server.createDedicatedLoop();
-  const telemetry = () => server.call('vault_get_open_loop_shadow_telemetry', { project: 'Shop' });
-  expect((await telemetry()).gateEnforced).toBe(false);
-  await server.activateGate();
-  expect((await telemetry()).gateEnforced).toBe(true);
-
+it('have no dedicated loops and gates any more', async () => {
   const { tools } = await server.client.listTools();
-  const untrue = tools.filter((tool) => /does not enforce|always false|Phases? A|remains the legacy|Legacy compatibility/i.test(tool.description ?? ''));
-  expect(untrue.map((tool) => tool.name)).toEqual([]);
+  const words = tools.flatMap((tool) => JSON.stringify(tool).match(/dedicated|\bgates?\b|gate_\w+|lifecycle_state|legacy|shadow|_evidence/gi) ?? []);
+  expect(words).toEqual([]);
 });

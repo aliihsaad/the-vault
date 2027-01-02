@@ -76,7 +76,6 @@ export type ProjectCockpitRow = {
   name: string;
   slug: string;
   projectType: 'work_project' | 'brain_context' | 'unclassified';
-  lifecycleState: 'unclassified' | 'legacy_cleanup' | 'shadow' | 'gate_ready' | 'gate_active' | 'suspended' | null;
   description: string | null;
   createdAt: string;
   memoryCount: number;
@@ -410,7 +409,6 @@ export function buildProjectCockpitRows({
       name: project.name,
       slug: project.slug,
       projectType: project.projectType || 'unclassified',
-      lifecycleState: project.lifecycleState || null,
       description: project.description || null,
       createdAt: project.createdAt,
       memoryCount,
@@ -449,7 +447,6 @@ export function filterProjectCockpitRows(rows: ProjectCockpitRow[], search: stri
     row.name,
     row.slug,
     row.projectType,
-    row.lifecycleState || '',
     row.description || '',
   ].join(' ').toLowerCase().includes(query));
 }

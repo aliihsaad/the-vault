@@ -13,10 +13,8 @@ export type {
   FindMemoryQuery,
   RecallQuery,
   MemoryPack,
-  DedicatedLoopClosure,
   OpenLoopIdentity,
   MemoryItemDetail,
-  ActiveGate,
   MemoryReference,
   SimilarMemory,
   MemoryDraft,
@@ -45,8 +43,6 @@ export type {
   ConvertProjectTypeInput,
   ProjectClassificationReport,
   ProjectClassificationResult,
-  TransitionProjectLifecycleInput,
-  ProjectLifecycleTransitionResult,
   Tag,
   MemoryLink,
   ActivityLogEntry,
@@ -69,16 +65,11 @@ export type {
   MemoryDeletionPlan,
   DeleteMemoriesInput,
   DeleteMemoriesResult,
-  PendingSnoozeRequest,
-  GateBypassPreview,
   ProjectReviewOptions,
   ProjectReviewResult,
   ProjectReviewSkipReason,
   OpenLoop,
   OpenLoopBucket,
-  OpenLoopKind,
-  OpenLoopReason,
-  MemoryOpenLoopReason,
   ResolveLoopInput,
   ListOpenLoopsInput,
   OpenLoopListItem,
@@ -90,33 +81,8 @@ export type {
   ResolveLoopBatchFailure,
   ResolveLoopBatchFailureReason,
   ResolveLoopBatchResult,
-  DedicatedOpenLoop,
-  LoopEvidenceReference,
-  AddLoopEvidenceReferenceInput,
-  CreateOpenLoopInput,
-  CreateOpenLoopResult,
-  OpenLoopMutationResult,
-  ListDedicatedOpenLoopsInput,
-  ListDedicatedOpenLoopsResult,
-  CountDedicatedOpenLoopsInput,
-  CountDedicatedOpenLoopsResult,
-  TransitionOpenLoopInput,
-  AddLoopEvidenceInput,
-  ResolveOpenLoopInput,
-  ResolveOpenLoopResult,
-  RecoverOpenLoopInput,
-  RequestLoopSnoozeInput,
-  DecideLoopSnoozeInput,
-  RequestLoopSnoozeResult,
   ApprovalRequest,
   ApprovalRecord,
-  SnoozeDecisionResult,
-  ProjectGateReasonCode,
-  EvaluateProjectGateInput,
-  ProjectGateResult,
-  LegacyLoopCandidate,
-  LegacyLoopCandidateReport,
-  OpenLoopShadowTelemetry,
 } from './types/index.js';
 
 export {
@@ -127,8 +93,8 @@ export {
 export type { OpenLoopReasonCode } from './services/open-loop-errors.js';
 
 export { isDiscarded } from './services/discarded.js';
+export { isOpenLoop } from './services/open-loop-reader.service.js';
 export { describeFileCheck } from './services/memory-file-check.service.js';
-export { describeActiveGate } from './services/gate-note.service.js';
 export { describeProjectMerge } from './services/project-merge-summary.js';
 export { quote } from './utils/quote.js';
 export { closestProjectNames } from './services/project-lookup.service.js';
@@ -155,37 +121,6 @@ export {
   convertProjectType,
 } from './services/project-classification.service.js';
 
-export {
-  addLoopEvidence,
-  countDedicatedOpenLoops,
-  createOpenLoop,
-  expireDueSnoozes,
-  getOpenLoop,
-  listDedicatedOpenLoops,
-  recoverOpenLoop,
-  resolveOpenLoop,
-  resumeDependencySnooze,
-  transitionOpenLoop,
-} from './services/open-loop.service.js';
-export type { OpenLoopMutationHooks } from './services/open-loop.service.js';
-
-export {
-  decideLoopSnooze,
-  requestLoopSnooze,
-} from './services/loop-snooze.service.js';
-
-export {
-  evaluateProjectGate,
-  evaluateProjectGateSnapshot,
-} from './services/project-gate.service.js';
-
-export { transitionProjectLifecycle } from './services/project-lifecycle.service.js';
-
-export {
-  getOpenLoopShadowTelemetry,
-  inventoryLegacyLoopCandidates,
-} from './services/open-loop-migration.service.js';
-
 // Controlled values
 export {
   MEMORY_TYPES,
@@ -199,22 +134,14 @@ export {
   PROPOSAL_TYPES,
   PROPOSAL_STATUSES,
   ACTION_TYPES,
+  LOOP_QUIET_DAYS,
   MEMORY_TYPE_PRIORITY,
   PRIORITY_BOOST,
   OUTCOME_VALUES,
   PROJECT_TYPES,
-  PROJECT_LIFECYCLE_STATES,
   AUTHORIZATION_POLICY_MODES,
   AUTHORIZATION_ACTIONS,
   ACTOR_KINDS,
-  LOOP_STATES,
-  NONTERMINAL_LOOP_STATES,
-  LOOP_OUTCOMES,
-  LOOP_PRIORITIES,
-  LOOP_BLOCKING_SCOPES,
-  LOOP_TRIGGER_KINDS,
-  LOOP_EVENT_TYPES,
-  WORK_INTENTS,
   EVIDENCE_KINDS,
   APPROVAL_DECISIONS,
 } from './rules/controlled-values.js';
@@ -251,17 +178,9 @@ export type {
   ActionType,
   OutcomeValue,
   ProjectType,
-  ProjectLifecycleState,
   AuthorizationPolicyMode,
   AuthorizationAction,
   ActorKind,
-  LoopState,
-  LoopOutcome,
-  LoopPriority,
-  LoopBlockingScope,
-  LoopTriggerKind,
-  LoopEventType,
-  WorkIntent,
   EvidenceKind,
   ApprovalDecision,
 } from './rules/controlled-values.js';
@@ -609,17 +528,6 @@ export {
   ProjectClassificationConfigSchema,
   ClassifyProjectInputSchema,
   ConvertProjectTypeInputSchema,
-  CreateOpenLoopInputSchema,
-  ListDedicatedOpenLoopsInputSchema,
-  CountDedicatedOpenLoopsInputSchema,
-  TransitionOpenLoopInputSchema,
-  AddLoopEvidenceReferenceInputSchema,
-  AddLoopEvidenceInputSchema,
-  ResolveOpenLoopInputSchema,
-  RecoverOpenLoopInputSchema,
-  RequestLoopSnoozeInputSchema,
-  DecideLoopSnoozeInputSchema,
-  EvaluateProjectGateInputSchema,
 } from './rules/validation.js';
 
 export {

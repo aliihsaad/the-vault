@@ -29,7 +29,7 @@ Tests go in `packages/*/src/**/*.test.ts` or `tests/**/*.test.ts`. `tests/skills
 
 - **`packages/core`** (`@the-vault/core`) — The engine. All domain logic lives here. Other packages are thin wrappers.
 - **`packages/cli`** (`@the-vault/cli`) — Commander-based CLI test harness. Single file.
-- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server over stdio. `index.ts` has the memory and project tools, `open-loops-v2-tools.ts` the dedicated loops, `graphify-tools.ts` the project graph, `history-tools.ts` the older versions of a memory, `recall-replies.ts` what a recall says about its results and a save about older memories, `confirmed-tools.ts` deleting, merging and answering suggestions. Every tool is registered through `register-tool.ts`, which rejects unknown fields. What only the user may decide goes through `user-decision.ts`: it asks them a question from `questions.ts` with MCP elicitation (`ask-user.ts`).
+- **`packages/mcp-server`** (`@the-vault/mcp-server`) — MCP server over stdio. `index.ts` has the memory and project tools, `project-type-tools.ts` creating projects and their types, `loop-replies.ts` what the tools say about open loops, `graphify-tools.ts` the project graph, `history-tools.ts` the older versions of a memory, `recall-replies.ts` what a recall says about its results and a save about older memories, `confirmed-tools.ts` deleting, merging and answering suggestions. Every tool is registered through `register-tool.ts`, which rejects unknown fields. What only the user may decide goes through `user-decision.ts`: it asks them a question from `questions.ts` with MCP elicitation (`ask-user.ts`).
 - **`packages/desktop`** (`@the-vault/desktop`) — Electron + React desktop app (Vite build).
 - **`skills/`** — Claude and Codex skill Markdown files (behavioral instructions for how agents should use Vault).
 - **`docs/`** — Planning and status docs. `plan.md` at root is the full master plan.
@@ -46,7 +46,10 @@ services/
   memory-write.service.ts — The one way to change a memory: record, tags, log and file job in one transaction, the file afterwards
   save.service.ts     — Validates and saves a new memory. An exact repeat returns the one that is there
   memory-update.service.ts — Editing, archiving, and putting an older version back
-  loop-resolution.service.ts — Closing memory loops, one or many
+  loop-resolution.service.ts — Closing open loops, one or many
+  loop-mark.ts        — When a memory may be marked as an open loop
+  loop-hints.service.ts — Which open loops a later memory may have finished. Only hints: nothing closes one by itself
+  loop-upgrade.service.ts — Runs at every start. Marks the loops of v0.7 once, and turns its dedicated loops into memories
   memory-history.service.ts — Reads the older versions. A trigger in connection.ts writes them, so no code can skip it
   retrieve.service.ts — findMemory (filter), recallContext (recall), getLatest, getMemoryDetail
   memory-search.service.ts — Finds the memories that have the words of a question, and how much of it each one has
@@ -59,9 +62,7 @@ services/
   ranking.service.ts  — The order of results. With a question: how well the words fit, plus at most 10% each for promoted and recent. Without one: what matters most in a project
   file.service.ts     — What a memory's Markdown file says, and reading one back
   memory-path.ts      — Where a memory's file is, whatever computer its path was written on
-  open-loop-reader.service.ts — The one list of open loops: memories with next steps, open debugging entries and dedicated loops. Recall, lists, counts and the desktop app all read it
-  open-loop.service.ts — Dedicated loops: create, add evidence, resolve, recover
-  dedicated-loop-closure.service.ts — What a dedicated loop still needs before it can be closed
+  open-loop-reader.service.ts — The one list of open loops: memories that someone marked with `openLoop` and that are active or stale. Recall, lists, counts and the desktop app all read it
   actor.service.ts    — Who does something: the user or an agent. requireUser() refuses an agent where only the user may decide
   proposal.service.ts — Suggestions that wait for the user, and carrying out the accepted ones
   project-merge.service.ts — Previews and carries out a merge. project-merge-summary.ts puts it in the user's words
@@ -75,7 +76,6 @@ services/
   project.service.ts  — Project CRUD. A project has to exist before anything is saved to it
   project-lookup.service.ts — Finds a project in any casing, and suggests the closest name for an unknown one
   log.service.ts      — Activity logging to DB + JSON log files
-  gate-note.service.ts — What every recall and briefing says first while a project's gate is on
   ai-removal.service.ts — Runs at every start. Takes out what v0.7 and older left: tasks, API keys and summaries that AI rewrote
   housekeeping.service.ts — Lets one of the open Vault processes clean up the memories each hour
 rules/
@@ -109,13 +109,14 @@ utils/                — UID generation (nanoid), datetime helpers
 
 - **Registry is source of truth**, not the filesystem. DB for fast retrieval, Markdown files for portability. Only Vault writes those files.
 - **"Saved" means saved, "failed" means nothing happened** — change a memory only through `memory-write.service.ts`. A file or log file that can't be written never fails a change that was made.
-- **No AI inside** — Vault calls no model and keeps no API key. What needs judgment is left to the agent that saves or recalls: replies name what it should look at, such as `may_replace` and `gate_note`.
+- **No AI inside** — Vault calls no model and keeps no API key. What needs judgment is left to the agent that saves or recalls: replies name what it should look at, such as `may_replace` and `may_close`.
+- **A loop is opened on purpose** — next steps are text until someone marks the memory. Loops nobody touches go quiet, and closing one always needs the user's yes.
 - **Words, not vectors** — recall is a full-text search with fixed rules, so the same question gives the same answer. No vector DB and no model. Agents bridge different wording: they add other words in `keywords`, and the skills tell them to.
 - **Say when nothing fits** — a recall says `strong`, `weak` or `none`. Only an opened memory or the first result of a strong match counts as used.
 - **Controlled vocabulary** — memory types, statuses, priorities, etc. are enforced enums, not free-form.
 - **Memory layers**: raw sessions -> structured summaries/decisions -> promoted long-term -> canonical project knowledge.
 - **Skills decide, MCP executes** — agent behavior is defined in skill files; MCP tools are pure execution.
-- **The user decides what can't be undone** — deleting for good, merging, answering suggestions, snoozing dedicated loops, and loosening a gate or a project's type need `vault.userActor()`. Only code that really asked the user may use it: `user-decision.ts` in the MCP server and `electron/user-actions.ts` in the desktop app. Everything else acts as `vault.agentActor(client)`.
+- **The user decides what can't be undone** — deleting for good, merging, answering suggestions, and changing a project's type need `vault.userActor()`. Only code that really asked the user may use it: `user-decision.ts` in the MCP server and `electron/user-actions.ts` in the desktop app. Everything else acts as `vault.agentActor(client)`.
 
 ## Coding Conventions
 

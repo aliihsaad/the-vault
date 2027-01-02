@@ -1,6 +1,6 @@
 // ============================================================================
 // Vault — Loop Tools Tests
-// One list for both kinds of loops, and closing and snoozing that work. Runs the real server, as a client would.
+// Opening a loop on purpose, seeing it everywhere, and closing it. Runs the real server, as a client would.
 // ============================================================================
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -14,92 +14,125 @@ beforeEach(async () => {
 
 afterEach(() => server.stop());
 
+const LONG_AGO = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+const age = (itemUid: string) => server.sql('UPDATE memory_items SET created_at = ?, updated_at = ? WHERE item_uid = ?', LONG_AGO, LONG_AGO, itemUid);
+
+describe('opening a loop', () => {
+  it('happens only on purpose', async () => {
+    expect(await server.save('Idea', { next_steps: ['Maybe a dark mode'] })).toMatchObject({ open_loop: false });
+    expect(await server.save('Bug found', { routine_type: 'debugging' })).toMatchObject({ open_loop: false });
+    expect((await server.call('vault_count_open_loops')).total).toBe(0);
+
+    const saved = await server.save('Login fix', { next_steps: ['Ship it'], open_loop: true });
+    expect(saved).toMatchObject({ open_loop: true });
+    expect((await server.call('vault_list_open_loops')).items.map((loop: any) => loop.item_uid)).toEqual([saved.item_uid]);
+  });
+
+  it('needs a next step', async () => {
+    const refusal = await server.refusal('vault_save_memory', {
+      title: 'Login fix', project: 'Shop', memory_type: 'session', subject: 'Login', summary: 'Login.', open_loop: true,
+    });
+    expect(refusal).toContain('open_loop: an open loop needs a next step');
+  });
+
+  it('can be done later, and undone', async () => {
+    const { item_uid } = await server.save('Idea', { next_steps: ['Add a dark mode'] });
+    expect(await server.call('vault_update_memory', { item_uid, open_loop: true })).toMatchObject({ open_loop: true });
+    expect((await server.call('vault_count_open_loops')).total).toBe(1);
+    expect(await server.call('vault_update_memory', { item_uid, open_loop: false })).toMatchObject({ open_loop: false });
+    expect((await server.call('vault_count_open_loops')).total).toBe(0);
+  });
+});
+
 describe('open loops', () => {
-  it('shows both kinds in recall, list and count, and says how to close each', async () => {
-    const memory = await server.save('Login fix', { next_steps: ['Ship the login fix'] });
-    await server.save('Flaky test', { routine_type: 'debugging' });
-    const dedicated = await server.createDedicatedLoop();
+  it('are in recall, list and count', async () => {
+    const { item_uid } = await server.openLoop('Login fix', 'Ship the login fix');
 
     const list = await server.call('vault_list_open_loops', { project: 'shop' });
-    expect(list).toMatchObject({ source: 'open_loops', total: 3, snoozed: 0 });
-    const byId = Object.fromEntries(list.items.map((loop: any) => [loop.item_uid, loop]));
-    expect(byId[memory.item_uid]).toMatchObject({
-      kind: 'memory', reason: 'next_steps', next_steps: ['Ship the login fix'], close_with: 'vault_resolve_loop',
-    });
-    expect(byId[dedicated.loopUid]).toMatchObject({
-      kind: 'dedicated', state: 'open', version: 1, next_steps: ['Ask for the keys'], close_with: 'vault_resolve_open_loop',
-    });
-    expect(list.items.map((loop: any) => loop.reason)).toContain('debugging');
+    expect(list).toMatchObject({ total: 1, snoozed: 0, quiet: 0 });
+    expect(list.items).toEqual([{ item_uid, title: 'Login fix', next_steps: ['Ship the login fix'], created_at: expect.any(String) }]);
 
     expect(await server.call('vault_count_open_loops', { by_project: true })).toMatchObject({
-      total: 3, snoozed: 0, by_kind: { memory: 2, dedicated: 1 }, by_project: { Shop: 3 },
+      total: 1, snoozed: 0, quiet: 0, by_project: { Shop: 1 },
     });
 
     const recall = await server.call('vault_recall_context', { project: 'Shop' });
-    expect(recall).toMatchObject({ open_loops_total: 3, snoozed_loops: 0 });
-    expect(recall.open_loops.map((loop: any) => loop.item_uid)).toContain(dedicated.loopUid);
-    expect(recall.open_loops.find((loop: any) => loop.item_uid === dedicated.loopUid)).toMatchObject({
-      kind: 'dedicated', close_with: 'vault_resolve_open_loop',
-    });
-    expect(recall.open_loops_note).toBe('All open loops (3).');
+    expect(recall).toMatchObject({ open_loops_total: 1, open_loops_note: 'All open loops (1).', open_loops: [{ item_uid }] });
   });
 
-  it('lists 20 at a time, in short, and says that there are more', async () => {
+  it('are listed 20 at a time, in short, and the list says that there are more', async () => {
     const steps = ['word '.repeat(90).trim(), 'Second', 'Third', 'Fourth', 'Fifth'];
-    for (let index = 0; index < 21; index += 1) await server.save(`Fix ${index}`, { next_steps: steps });
+    for (let index = 0; index < 21; index += 1) await server.save(`Fix ${index}`, { next_steps: steps, open_loop: true });
     const list = await server.call('vault_list_open_loops', { project: 'Shop' });
     expect(list).toMatchObject({ total: 21, has_more: true });
     expect(list.items).toHaveLength(20);
     const [loop] = list.items;
     expect(loop.next_steps).toEqual([expect.stringMatching(/^word .* … \[\d+ more characters\]$/), 'Second', 'Third', '… [2 more steps]']);
-    for (const field of ['project', 'tags', 'snoozed_until', 'last_accessed_at']) expect(loop).not.toHaveProperty(field);
+    for (const field of ['project', 'tags', 'snoozed_until', 'maybe_finished_by', 'last_accessed_at']) expect(loop).not.toHaveProperty(field);
   }, 30_000);
 
-  it('refuses to close a dedicated loop like a memory, with steps that work', async () => {
-    const { loopUid } = await server.createDedicatedLoop();
-    const refusal = await server.refusal('vault_resolve_loop', { item_uid: loopUid, outcome: 'fixed' });
-    expect(refusal).toContain('is a dedicated loop');
-    expect(refusal).toContain('state open, version 1');
-    expect(refusal).toContain('vault_add_loop_evidence');
-    expect(refusal).toContain('vault_resolve_open_loop');
+  it('leave the list when nobody touches them for a month, and can still be found', async () => {
+    const { item_uid } = await server.openLoop('Login fix');
+    age(item_uid);
 
-    const added = await server.call('vault_add_loop_evidence', {
-      loop_uid: loopUid,
-      evidence: [{ kind: 'test', reference: 'order 42', description: 'Paid test order.' }],
-      current_evidence_summary: 'Paid.',
-      expected_version: 1,
-      transition_to_verification: true,
-      idempotency_key: 'evidence',
-    });
-    const version = added.version ?? added.loop?.version ?? added.item?.version;
-    await server.call('vault_resolve_open_loop', {
-      loop_uid: loopUid, outcome: 'fixed', resolution_note: 'Live.', expected_version: version, idempotency_key: 'close',
-    });
-    expect((await server.call('vault_count_open_loops', {})).total).toBe(0);
+    expect(await server.call('vault_list_open_loops')).toMatchObject({ total: 0, quiet: 1, items: [] });
+    expect(await server.call('vault_count_open_loops')).toMatchObject({ total: 0, quiet: 1 });
+    const recall = await server.call('vault_recall_context', { project: 'Shop' });
+    expect(recall).toMatchObject({ open_loops: [], open_loops_total: 0, quiet_loops: 1 });
+    expect(recall.open_loops_note).toBe('No open loops. 1 more untouched for 30 days: vault_list_open_loops with include_quiet shows them.');
+    expect((await server.call('vault_list_open_loops', { include_quiet: true })).items).toMatchObject([{ item_uid }]);
   });
 
-  it('reports a dedicated loop inside a batch the same way, and closes the rest', async () => {
-    const { loopUid } = await server.createDedicatedLoop();
-    const { item_uid } = await server.save('Login fix', { next_steps: ['Ship it'] });
-    const result = await server.call('vault_resolve_loop_batch', {
-      items: [{ item_uid: loopUid, outcome: 'obsolete' }, { item_uid, outcome: 'fixed' }],
-    });
-    expect(result.resolved).toEqual([item_uid]);
-    expect(result.failed[0]).toMatchObject({ item_uid: loopUid, reason: 'dedicated_loop' });
-    expect(result.failed[0].steps[0]).toContain('vault_add_loop_evidence');
+  it('say when a later memory may have finished them, and can be listed by that', async () => {
+    const { item_uid } = await server.openLoop('Login fix');
+    await server.openLoop('Refunds');
+    const finisher = await server.save('Shipped', { related_item_ids: [item_uid] });
+
+    const { items } = await server.call('vault_list_open_loops', { maybe_finished: true });
+    expect(items).toMatchObject([{ item_uid, maybe_finished_by: { item_uid: finisher.item_uid, title: 'Shipped' } }]);
+    expect((await server.call('vault_list_open_loops')).total).toBe(2);
+    expect((await server.call('vault_count_open_loops', { maybe_finished: true })).total).toBe(1);
+  });
+});
+
+describe('closing', () => {
+  it('is suggested when a memory links to a loop, and nothing closes by itself', async () => {
+    const { item_uid } = await server.openLoop('Login fix');
+    const saved = await server.save('Shipped', { related_item_ids: [item_uid] });
+
+    expect(saved.may_close).toEqual([{ item_uid, title: 'Login fix', created_at: expect.any(String) }]);
+    expect(saved.may_close_note).toContain('vault_resolve_loop');
+    expect(saved.may_close_note).toContain('user');
+    expect((await server.call('vault_count_open_loops')).total).toBe(1);
+    expect(await server.save('Opening hours')).not.toHaveProperty('may_close');
   });
 
-  it('points other memory tools at the dedicated ones, too', async () => {
-    const { loopUid } = await server.createDedicatedLoop();
-    expect(await server.refusal('vault_get_memory_detail', { item_uid: loopUid })).toContain('vault_get_open_loop');
-    expect(await server.refusal('vault_update_memory', { item_uid: loopUid, snoozed_until: '2090-01-01' }))
-      .toContain('vault_request_loop_snooze');
+  it('works alone and in a batch, and says what it could not close', async () => {
+    const [alone, first] = [await server.openLoop('Login fix'), await server.openLoop('Refunds')];
+    const idea = await server.save('Idea', { next_steps: ['Dark mode'] });
+
+    expect(await server.call('vault_resolve_loop', { item_uid: alone.item_uid, outcome: 'fixed', resolution_note: 'Live.' }))
+      .toMatchObject({ success: true, status: 'resolved', outcome: 'fixed' });
+    const batch = await server.call('vault_resolve_loop_batch', {
+      items: [{ item_uid: first.item_uid, outcome: 'obsolete' }, { item_uid: idea.item_uid, outcome: 'fixed' }],
+    });
+    expect(batch).toMatchObject({ resolved: [first.item_uid], failed: [{ item_uid: idea.item_uid, reason: 'not_open_loop' }] });
+    expect((await server.call('vault_count_open_loops')).total).toBe(0);
   });
+});
+
+it('says where a dedicated loop of v0.7 is now', async () => {
+  const { item_uid } = await server.openLoop('Move the shop');
+  server.sql("UPDATE memory_items SET item_uid = 'vm_was_dedicated' WHERE item_uid = ?", item_uid);
+  for (const [tool, args] of [['vault_get_memory_detail', {}], ['vault_resolve_loop', { outcome: 'fixed' }]] as const) {
+    expect(await server.refusal(tool, { item_uid: 'vl_was_dedicated', ...args }), tool).toContain('It is a normal memory now: vm_was_dedicated');
+  }
+  expect(await server.refusal('vault_get_memory_detail', { item_uid: 'vl_other' })).toContain('not found: vl_other');
 });
 
 describe('snoozing', () => {
   it('hides a loop until its date, says so, and can be ended', async () => {
-    const { item_uid } = await server.save('Login fix', { next_steps: ['Ship it'] });
+    const { item_uid } = await server.openLoop('Login fix');
     const snoozed = await server.call('vault_update_memory', { item_uid, snoozed_until: '2090-01-01T12:00:00+05:00' });
     expect(snoozed.snoozed_until).toBe('2090-01-01T07:00:00.000Z');
 
@@ -115,25 +148,7 @@ describe('snoozing', () => {
   });
 
   it.each(['2020-01-01', 'next week', ''])('refuses "%s"', async (snoozed_until) => {
-    const { item_uid } = await server.save('Login fix', { next_steps: ['Ship it'] });
+    const { item_uid } = await server.openLoop('Login fix');
     expect(await server.refusal('vault_update_memory', { item_uid, snoozed_until })).toContain(`snoozed_until: "${snoozed_until}"`);
-  });
-
-  it('reads the date for a dedicated loop the same way', async () => {
-    const { loopUid } = await server.createDedicatedLoop();
-    const request = (snoozed_until: string, idempotency_key: string) => ({
-      loop_uid: loopUid, reason: 'Waiting.', snoozed_until, expected_version: 1, idempotency_key,
-    });
-
-    // Late in the day in +14:00 is still the day before in UTC, and long past.
-    const overForHours = new Date(Date.now() - 3_600_000 + 14 * 3_600_000).toISOString().replace('Z', '+14:00');
-    expect(await server.refusal('vault_request_loop_snooze', request('next week', 'words'))).toContain('"next week"');
-    for (const past of ['2020-01-01', overForHours]) {
-      expect(await server.refusal('vault_request_loop_snooze', request(past, past))).toContain('in the future');
-    }
-
-    server.answer('Yes, snooze it');
-    const { loop } = await server.call('vault_request_loop_snooze', request('2090-01-01T12:00:00+05:00', 'later'));
-    expect(loop.snoozedUntil).toBe('2090-01-01T07:00:00.000Z');
   });
 });

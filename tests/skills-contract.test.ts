@@ -32,13 +32,7 @@ const guides: Record<string, string> = {
 
 /** Tools the memory skills leave out on purpose. */
 const NOT_IN_SKILLS: Record<string, string> = {
-  vault_list_dedicated_open_loops: 'vault_list_open_loops shows both kinds',
-  vault_count_dedicated_open_loops: 'vault_count_open_loops counts both kinds',
-  vault_evaluate_project_gate: 'gate_note says the same at the start, and letting urgent work past a gate starts with the user',
-  vault_transition_project_lifecycle: 'turning a project gate on or off is rare, and starts with the user',
   vault_convert_project_type: 'a rare repair, and starts with the user',
-  vault_inventory_legacy_loop_candidates: 'only needed before turning a gate on',
-  vault_get_open_loop_shadow_telemetry: 'measures the gate, for whoever develops Vault',
 };
 
 let server: VaultServer;
@@ -99,7 +93,7 @@ describe.each(Object.entries(memorySkills))('the %s memory skill', (_client, ski
 
   it('explains what the reply to a save can say', () => {
     const saving = sectionOf(skill, 'How to Structure a Save');
-    expect(['`already_saved: true`', '`file_pending: true`', '`may_replace`'].filter((words) => !saving.includes(words))).toEqual([]);
+    expect(['`already_saved: true`', '`file_pending: true`', '`may_replace`', '`may_close`'].filter((words) => !saving.includes(words))).toEqual([]);
   });
 
   it('asks for the details in the full text, where recall can find them', () => {
@@ -195,42 +189,31 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
     expect((await server.call('vault_count_open_loops', { project })).total).toBe(0);
   });
 
-  it('snoozes and closes a memory loop', async () => {
-    const { item_uid } = await save('Next', project, { next_steps: ['Do it'] });
-    const values = { '<loop ID>': item_uid, '<future date>': '2090-01-01', '<what settled it>': 'Done.' };
+  it('opens a loop only for work that has to be finished, and snoozes and closes it', async () => {
+    await save('An idea', project, { next_steps: ['Maybe a dark mode'] });
+    const loop = await follow('Work for Later', 'vault_save_memory', { '<project name>': project });
+    expect((await server.call('vault_list_open_loops', { project })).items).toMatchObject([{ item_uid: loop.item_uid }]);
 
+    const values = { '<loop ID>': loop.item_uid, '<future date>': '2090-01-01', '<what settled it>': 'Done.', '<project name>': project };
     await follow('Closing Open Loops', 'vault_update_memory', values);
-    expect(await server.call('vault_count_open_loops', { project })).toMatchObject({ total: 0, snoozed: 1 });
+    expect((await server.call('vault_count_open_loops', { project })).total).toBe(0);
+    expect((await follow('Closing Open Loops', 'vault_list_open_loops', values)).items)
+      .toMatchObject([{ item_uid: loop.item_uid, snoozed_until: expect.any(String) }]);
 
     await follow('Closing Open Loops', 'vault_resolve_loop', values);
     expect(await server.call('vault_count_open_loops', { project })).toMatchObject({ total: 0, snoozed: 0 });
   });
 
-  it('opens, snoozes and closes a dedicated loop', async () => {
-    const { loop } = await openDedicatedLoop();
-    const values = { '<loop ID>': loop.loopUid, '<future date>': '2090-01-01' };
-    const version = async () => (await follow('Dedicated Loops', 'vault_get_open_loop', values)).item.version;
+  it('hears which loop a finished piece of work may close, and finds it again later', async () => {
+    const loop = await follow('Work for Later', 'vault_save_memory', { '<project name>': project });
+    const done = await save('Card payments are live', project, { related_item_ids: [loop.item_uid] });
+    expect(done).toMatchObject({ may_close: [{ item_uid: loop.item_uid }] });
 
-    server.answer('Yes, snooze it');
-    await follow('Dedicated Loops', 'vault_request_loop_snooze', { ...values, '<version>': await version() });
-    expect(await server.call('vault_count_open_loops', { project })).toMatchObject({ total: 0, snoozed: 1 });
-
-    await follow('Dedicated Loops', 'vault_add_loop_evidence', { ...values, '<version>': await version() });
-    await follow('Dedicated Loops', 'vault_resolve_open_loop', { ...values, '<version>': await version() });
-    expect(await server.call('vault_count_open_loops', { project })).toMatchObject({ total: 0, snoozed: 0 });
-  });
-
-  it('asks again about a snooze that is still waiting', async () => {
-    const { loop } = await openDedicatedLoop();
-    const values = { '<loop ID>': loop.loopUid, '<future date>': '2090-01-01', '<version>': loop.version };
-
-    const waiting = await follow('Dedicated Loops', 'vault_request_loop_snooze', values, mutedServer);
-    expect(waiting).toMatchObject({ success: false, waiting_for_user: true });
-    expect(await server.call('vault_count_open_loops', { project })).toMatchObject({ total: 1, snoozed: 0 });
-
-    server.answer('Yes, snooze it');
-    await follow('Dedicated Loops', 'vault_decide_loop_snooze', { ...values, '<request ID>': waiting.request_uid });
-    expect(await server.call('vault_count_open_loops', { project })).toMatchObject({ total: 0, snoozed: 1 });
+    const calls = findToolCalls(sectionOf(skill, 'Closing Open Loops'));
+    const review = calls.find(({ tool, args }) => tool === 'vault_list_open_loops' && args.maybe_finished === true)!;
+    const { items } = await server.call(review.tool, { ...review.args, project });
+    expect(items).toMatchObject([{ item_uid: loop.item_uid, maybe_finished_by: { item_uid: done.item_uid } }]);
+    expect(await follow('Closing Open Loops', 'vault_resolve_loop_batch', { '<loop ID>': loop.item_uid })).toMatchObject({ resolved: [loop.item_uid], failed: [] });
   });
 
   it('corrects a memory, and puts the old text back', async () => {
@@ -256,22 +239,6 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
     const reply = await follow('When to Recall', 'vault_recall_context', { '<project name>': project });
     expect(reply.match).toBe('strong');
     expect(reply.top_matches[0]).toMatchObject({ item_uid });
-  });
-
-  it('hears at the start which loops the gate asks for', async () => {
-    const gated = `Gated shop of ${client}`;
-    await createProject(gated);
-    const { loop } = await openDedicatedLoop(gated);
-    const { project_uid, version } = await findProject(gated);
-    await server.call('vault_transition_project_lifecycle', {
-      project: gated, next_state: 'gate_active', reason: 'Finish first.', expected_version: version,
-      evidence: [{ kind: 'read_back', reference: project_uid, description: 'The loop is there.' }], idempotency_key: `${client}-gate`,
-    });
-
-    const reply = await follow('When to Recall', 'vault_recall_context', { '<project name>': gated });
-    const [first] = Object.keys(reply);
-    expect(sectionOf(skill, 'When to Recall')).toContain(`\`${first}\``);
-    expect(reply[first!]).toContain(loop.loopUid);
   });
 
   it('shows the decision that counts now, and names the one it replaced', async () => {
@@ -353,15 +320,5 @@ describe.each(Object.entries(memorySkills))('following the %s skill to the lette
   async function queuedForDeletion(): Promise<string[]> {
     const { items } = await follow('Deleting for Good', 'vault_list_pending_deletes');
     return items.map(({ item_uid }: { item_uid: string }) => item_uid);
-  }
-
-  async function findProject(name: string): Promise<{ project_uid: string; version: number }> {
-    const { projects } = await server.call('vault_list_projects');
-    return projects.find((known: { name: string }) => known.name === name);
-  }
-
-  async function openDedicatedLoop(into = project) {
-    const { project_uid } = await findProject(into);
-    return follow('Dedicated Loops', 'vault_create_open_loop', { '<project_uid>': project_uid });
   }
 });

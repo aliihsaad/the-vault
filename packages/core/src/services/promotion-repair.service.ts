@@ -231,12 +231,12 @@ function recordOldValues(db: DB, upTo: number, plan: Plan): void {
 
 function logRepair(db: DB, logsPath: string, plan: Plan, backupPath: string): void {
   const restored = plan.changes.filter(({ item }) => hasOldStatus(item));
-  const openLoops = restored.filter(({ item, status }) => status === 'active' && item.nextSteps.length > 0);
+  const openLoops = restored.filter(({ item, status }) => status === 'active' && item.openLoop);
   const undone = plan.changes.filter(({ item, promoted }) => item.promoted && !promoted);
-  const reopened = plan.changes.filter((change) => change.reopened);
+  const reopened = plan.changes.filter((change) => change.reopened && change.item.openLoop);
 
   const parts = [
-    restored.length > 0 && `${count(restored.length, 'memory', 'memories')} got their status back`
+    restored.length > 0 && `${restored.length === 1 ? '1 memory got its' : `${restored.length} memories got their`} status back`
       + `${openLoops.length > 0 ? `, ${openLoops.length} of them open loops` : ''}.`,
     undone.length > 0 && `Undid ${count(undone.length, 'automatic promotion')}.`,
     plan.keptAutomatic.length > 0 && `Kept ${plan.keptAutomatic.length} that may be wanted.`,

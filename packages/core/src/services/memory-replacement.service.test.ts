@@ -218,7 +218,7 @@ describe('what counts now', () => {
 
 describe('open work in a replaced memory', () => {
   it('stays in the list of open loops', () => {
-    const old = save('Use MySQL', { nextSteps: ['Buy a server'] });
+    const old = save('Use MySQL', { nextSteps: ['Buy a server'], openLoop: true });
     save('Use Postgres', { supersedes: [old] });
     expect(vault.listOpenLoops({ project: 'Shop' }).items.map(({ itemUid }) => itemUid)).toEqual([old]);
   });

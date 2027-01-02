@@ -118,7 +118,7 @@ const TAB_META: Record<AppTab, { title: string; description: string }> = {
   },
   loops: {
     title: 'Open loops',
-    description: 'Unfinished work across every project: memories with next steps, and dedicated loops.',
+    description: 'Work in every project that has to be finished later.',
   },
   graph: {
     title: 'Graph',
@@ -146,7 +146,7 @@ const TAB_META: Record<AppTab, { title: string; description: string }> = {
   },
   reviews: {
     title: 'Reviews',
-    description: 'Answer suggestions and snooze requests, and decide which memories are deleted for good.',
+    description: 'Answer suggestions, and decide which memories are deleted for good.',
   },
 };
 
@@ -399,7 +399,7 @@ function App() {
                   onOpenMemory={openMemoryItem}
                 />
               ) : null}
-              {activeTab === 'loops' ? <LoopsOperationsView projects={vaultStatus?.projects || []} onOpenMemory={openMemoryItem} /> : null}
+              {activeTab === 'loops' ? <LoopsOperationsView onOpenMemory={openMemoryItem} /> : null}
               {activeTab === 'graph' ? <GraphOperationsView vaultStatus={vaultStatus} onOpenMemory={openMemoryItem} /> : null}
               {activeTab === 'recall' ? <RecallOperationsView /> : null}
               {activeTab === 'analytics' ? <AnalyticsOperationsView /> : null}

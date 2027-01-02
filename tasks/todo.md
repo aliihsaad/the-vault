@@ -1,3 +1,28 @@
+# Simple open loops (2027-01-01)
+
+Design: `docs/superpowers/specs/2027-01-01-simple-open-loops-design.md`
+
+## Plan
+
+- [x] One kind of loop: a memory someone marked with `open_loop`, with a next step
+- [x] Quiet after 30 days without a touch: off the list, still counted
+- [x] Hints for closing: `may_close` after a save, `maybe_finished_by` in lists, a review list in the app
+- [x] Remove dedicated loops, evidence, snooze requests and gates (13 MCP tools)
+- [x] Upgrade: keep what v0.7 listed, turn dedicated loops into memories, back up first
+- [x] Skills, README, changelog, CLAUDE.md, protocol spec
+- [x] Look at the Loops page in the real app, with the upgrade on a copy of a real vault
+- [ ] Try the installer, and real Claude and Codex sessions with the new skills
+
+## Review
+
+Tried on a private copy of a real vault with 4,876 memories:
+
+- 249 loops afterwards, 112 on the list and 137 quiet. 133 look finished because a later memory links to them or replaces them.
+- No memory is gone, and the 3 dedicated loops are memories with their full text.
+- The first clean-up after the upgrade moved nothing. 85 old, little used memories stay because they are promoted or protected in another way.
+- `may_close` first guessed by similar words too. That gave a hint at 340 of 380 real saves, mostly for the wrong loop, so now only links and replacements count.
+- Open: `may_replace` guesses by words in the same way, and gave a hint at 230 of 400 real saves.
+
 # Codex plugin setup (2026-07-23)
 
 ## Plan

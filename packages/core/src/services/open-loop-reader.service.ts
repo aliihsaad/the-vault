@@ -1,21 +1,19 @@
 // ============================================================================
 // Vault — Open Loop Reader
-// The one definition of an open loop. Recall, the lists, the counts, the
-// clean-up and the desktop app all ask here.
+// The one definition of an open loop: a memory that someone marked as one and
+// that is active or stale. Next steps without the mark are text. Recall, the
+// lists, the counts, the clean-up and the desktop app all ask here.
 //
-//   memory with next steps      open while active or stale
-//   debugging memory without    open while active; it may be a finished fix
-//   dedicated loop              open until it is resolved
-//
-// Brains hold lessons, not work, so debugging notes there are not loops. The
-// database keeps open next steps out of brains; should one hold some anyway,
-// they still count, because hiding them would lose them.
+// Two kinds of open loops stay out of the lists, and every list counts them:
+//   snoozed   until the moment that was set
+//   quiet     nobody changed or opened it for LOOP_QUIET_DAYS
 // ============================================================================
 
-import { and, eq, inArray, ne, notInArray, or } from 'drizzle-orm';
-import { memoryItems, openLoops, projects } from '../database/schema.js';
+import { and, eq, inArray, notInArray } from 'drizzle-orm';
+import { memoryItems } from '../database/schema.js';
 import {
   CLOSED_STATUS_VALUES,
+  LOOP_QUIET_DAYS,
   OPEN_LOOP_BUCKET_HIGH_THRESHOLD,
   OPEN_LOOP_BUCKET_MEDIUM_THRESHOLD,
   OPEN_LOOP_PRIORITY_WEIGHT,
@@ -25,17 +23,17 @@ import {
 } from '../rules/controlled-values.js';
 import { CountOpenLoopsInputSchema, ListOpenLoopsInputSchema } from '../rules/validation.js';
 import { now } from '../utils/datetime.js';
-import { cleanStrings, parseList, parseNextSteps } from '../utils/stored-list.js';
-import type { MemoryRow } from './memory-record.js';
+import { parseNextSteps } from '../utils/stored-list.js';
+import { findFinishers } from './loop-hints.service.js';
+import { mapMemoryRow } from './memory-record.js';
 import type {
   CountOpenLoopsInput,
   CountOpenLoopsResult,
   ListOpenLoopsInput,
   ListOpenLoopsResult,
-  MemoryOpenLoopReason,
+  MemoryItem,
   OpenLoop,
   OpenLoopBucket,
-  OpenLoopKind,
   OpenLoopListItem,
   RankedOpenLoops,
 } from '../types/index.js';
@@ -43,47 +41,35 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type * as schema from '../database/schema.js';
 
 type DB = BetterSQLite3Database<typeof schema>;
-type DedicatedRow = typeof openLoops.$inferSelect;
 
-/** One open loop of either kind, with everything any reader shows. */
-type OpenLoopRecord = OpenLoopListItem & Pick<OpenLoop, 'summary' | 'routineType'> & { snoozed: boolean };
+type RankOpenLoopsInput = Pick<ListOpenLoopsInput, 'project' | 'includeQuiet'>;
+
+/** An open loop with everything any reader shows. */
+type OpenLoopRecord = MemoryItem & Pick<OpenLoop, 'maybeFinishedBy'> & { rest: 'snoozed' | 'quiet' | null };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const MEMORY_STATUSES_WITH_OPEN_STEPS = ['active', 'stale'];
+const OPEN_STATUSES = ['active', 'stale'];
 
-/** Why a memory is an open loop, or null when it isn't one. */
-export function openLoopReason(
-  item: { status: string; nextSteps: string[]; routineType: string | null },
-  projectType?: string | null,
-): MemoryOpenLoopReason | null {
-  if (item.nextSteps.length > 0) {
-    return MEMORY_STATUSES_WITH_OPEN_STEPS.includes(item.status) ? 'next_steps' : null;
-  }
-  const isOpenDebugging = item.routineType === 'debugging' && item.status === 'active';
-  return isOpenDebugging && projectType !== 'brain_context' ? 'debugging' : null;
+/** Whether work with this status is still going on, so that it can be a loop. */
+export function canBeOpen(status: string): boolean {
+  return OPEN_STATUSES.includes(status);
 }
 
-/** The same question for a stored row, which knows only its project's name. */
-export function openLoopReasonForRow(db: DB, row: MemoryRow): MemoryOpenLoopReason | null {
-  const project = db
-    .select({ projectType: projects.projectType })
-    .from(projects)
-    .where(eq(projects.name, row.project))
-    .get();
-  return openLoopReason(toLoopFacts(row), project?.projectType);
+export function isOpenLoop(item: Pick<MemoryItem, 'openLoop' | 'status'>): boolean {
+  return item.openLoop && canBeOpen(item.status);
 }
 
-/** Uids of every memory that is an open loop, snoozed or not. */
-export function openMemoryLoopUids(db: DB): Set<string> {
-  return new Set(readMemoryLoops(db).map((loop) => loop.itemUid));
+export function isSnoozed({ snoozedUntil }: Pick<MemoryItem, 'snoozedUntil'>): boolean {
+  return toTime(snoozedUntil) > Date.now();
 }
 
-/** Memories in a project whose next steps nobody has closed yet, snoozed or not. */
-export function countOpenNextSteps(db: DB, projectName?: string): number {
-  return readMemoryLoops(db, projectName).filter((loop) => loop.reason === 'next_steps').length;
+/** Uids of every open loop, also those that are snoozed or quiet. */
+export function openLoopUids(db: DB, project?: string): string[] {
+  return db.select({ itemUid: memoryItems.itemUid }).from(memoryItems).where(isOpenLoopRow(project)).all()
+    .map(({ itemUid }) => itemUid);
 }
 
-/** Like countOpenNextSteps, plus drafts: a brain may hold neither. */
+/** Memories in a project with next steps that are neither closed nor discarded, marked or not. A brain may hold none. */
 export function countUnclosedNextSteps(db: DB, projectName: string): number {
   return db
     .select({ nextStepsJson: memoryItems.nextStepsJson })
@@ -93,15 +79,17 @@ export function countUnclosedNextSteps(db: DB, projectName: string): number {
     .filter((row) => parseNextSteps(row.nextStepsJson).length > 0).length;
 }
 
+/** Open loops in pages, oldest change first. */
 export function listOpenLoops(db: DB, input: ListOpenLoopsInput = {}): ListOpenLoopsResult {
   const validated = ListOpenLoopsInputSchema.parse(input);
-  const { shown, snoozed } = selectOpenLoops(db, validated);
+  const { shown, snoozed, quiet } = selectOpenLoops(db, validated);
   const end = validated.offset + validated.limit;
 
   return {
     source: 'open_loops',
     total: shown.length,
     snoozed,
+    quiet,
     limit: validated.limit,
     offset: validated.offset,
     hasMore: end < shown.length,
@@ -112,157 +100,95 @@ export function listOpenLoops(db: DB, input: ListOpenLoopsInput = {}): ListOpenL
 
 export function countOpenLoops(db: DB, input: CountOpenLoopsInput = {}): CountOpenLoopsResult {
   const validated = CountOpenLoopsInputSchema.parse(input);
-  const { shown, snoozed } = selectOpenLoops(db, validated);
-  const ofKind = (kind: OpenLoopKind) => shown.filter((loop) => loop.kind === kind).length;
-
+  const { shown, snoozed, quiet } = selectOpenLoops(db, validated);
   return {
     source: 'open_loops',
     total: shown.length,
     snoozed,
-    byKind: { memory: ofKind('memory'), dedicated: ofKind('dedicated') },
+    quiet,
     ...(validated.byProject ? { byProject: countByProject(shown) } : {}),
     generatedAt: now(),
   };
 }
 
-/** Open loops of one kind or both by urgency, for recall, a gate and the desktop app. Snoozed ones are only counted. */
-export function rankOpenLoops(db: DB, project?: string, kind?: OpenLoopKind): RankedOpenLoops {
-  const loops = readOpenLoops(db, project).filter((loop) => !kind || loop.kind === kind);
+/** Open loops by urgency, for recall and the desktop app. Those that look finished come last. */
+export function rankOpenLoops(db: DB, filters: RankOpenLoopsInput = {}): RankedOpenLoops {
+  const { shown, snoozed, quiet } = selectOpenLoops(db, filters);
   const at = Date.now();
   const bucketOrder: Record<OpenLoopBucket, number> = { high: 0, medium: 1, low: 2 };
+  const looksFinished = (loop: OpenLoop) => Number(loop.maybeFinishedBy !== null);
 
   return {
-    loops: loops
-      .filter((loop) => !loop.snoozed)
+    loops: shown
       .map((loop) => toRankedLoop(loop, at))
       .sort((left, right) =>
-        bucketOrder[left.bucket] - bucketOrder[right.bucket]
+        looksFinished(left) - looksFinished(right)
+        || bucketOrder[left.bucket] - bucketOrder[right.bucket]
         || right.score - left.score
         || right.daysOpen - left.daysOpen),
-    snoozed: loops.filter((loop) => loop.snoozed).length,
+    snoozed,
+    quiet,
   };
 }
 
 // ---------------------------------------------------------------------------
-// Reading
+// Reading and selecting
 // ---------------------------------------------------------------------------
 
-/** Every open loop, oldest change first. */
+/** isOpenLoop() for a query. */
+function isOpenLoopRow(project?: string) {
+  return and(
+    eq(memoryItems.openLoop, true),
+    inArray(memoryItems.status, OPEN_STATUSES),
+    project ? eq(memoryItems.project, project) : undefined,
+  );
+}
+
 function readOpenLoops(db: DB, project?: string): OpenLoopRecord[] {
-  return [...readMemoryLoops(db, project), ...readDedicatedLoops(db, project)]
+  const items = db.select().from(memoryItems).where(isOpenLoopRow(project)).orderBy(memoryItems.id).all().map(mapMemoryRow);
+  const finishers = findFinishers(db, items, project);
+  return items
+    .map((item) => ({ ...item, maybeFinishedBy: finishers.get(item.itemUid) ?? null, rest: restOf(item) }))
     .sort((left, right) => compareText(left.updatedAt, right.updatedAt));
 }
-
-function readMemoryLoops(db: DB, project?: string): OpenLoopRecord[] {
-  const rows = db
-    .select({ memory: memoryItems, projectType: projects.projectType })
-    .from(memoryItems)
-    .leftJoin(projects, eq(projects.name, memoryItems.project))
-    .where(and(
-      inArray(memoryItems.status, MEMORY_STATUSES_WITH_OPEN_STEPS),
-      // All that openLoopReason could accept, so that not every memory has to be read.
-      or(ne(memoryItems.nextStepsJson, '[]'), eq(memoryItems.routineType, 'debugging')),
-      project ? eq(memoryItems.project, project) : undefined,
-    ))
-    .orderBy(memoryItems.id)
-    .all();
-
-  return rows.flatMap(({ memory, projectType }) => {
-    const facts = toLoopFacts(memory);
-    const reason = openLoopReason(facts, projectType);
-    return reason ? [fromMemory(memory, facts.nextSteps, reason)] : [];
-  });
-}
-
-function readDedicatedLoops(db: DB, project?: string): OpenLoopRecord[] {
-  return db
-    .select({ loop: openLoops, projectName: projects.name })
-    .from(openLoops)
-    .innerJoin(projects, eq(projects.projectUid, openLoops.projectUid))
-    .where(and(
-      ne(openLoops.state, 'resolved'),
-      project ? eq(projects.name, project) : undefined,
-    ))
-    .orderBy(openLoops.id)
-    .all()
-    .map(({ loop, projectName }) => fromDedicated(loop, projectName));
-}
-
-function fromMemory(row: MemoryRow, nextSteps: string[], reason: MemoryOpenLoopReason): OpenLoopRecord {
-  return {
-    kind: 'memory',
-    reason,
-    state: row.status as OpenLoopRecord['state'],
-    version: null,
-    itemUid: row.itemUid,
-    title: row.title,
-    project: row.project,
-    memoryType: row.memoryType as OpenLoopRecord['memoryType'],
-    subject: row.subject,
-    summary: row.summary,
-    priority: row.priority as OpenLoopRecord['priority'],
-    routineType: row.routineType as OpenLoopRecord['routineType'],
-    tags: parseList(row.tagsJson),
-    nextSteps,
-    snoozedUntil: row.snoozedUntil,
-    snoozed: isInFuture(row.snoozedUntil),
-    lastAccessedAt: row.lastAccessedAt,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  };
-}
-
-function fromDedicated(row: DedicatedRow, project: string): OpenLoopRecord {
-  return {
-    kind: 'dedicated',
-    reason: 'commitment',
-    state: row.state as OpenLoopRecord['state'],
-    version: row.version,
-    itemUid: row.loopUid,
-    title: row.title,
-    project,
-    memoryType: null,
-    subject: row.commitment,
-    summary: row.commitment,
-    priority: row.priority as OpenLoopRecord['priority'],
-    routineType: null,
-    tags: [],
-    nextSteps: cleanStrings([row.immediateNextAction]),
-    snoozedUntil: row.snoozedUntil,
-    // Without a date it waits for something to happen, so it stays snoozed.
-    snoozed: row.state === 'snoozed' && (row.snoozedUntil === null || isInFuture(row.snoozedUntil)),
-    lastAccessedAt: null,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  };
-}
-
-function toLoopFacts(row: MemoryRow): { status: string; nextSteps: string[]; routineType: string | null } {
-  return { status: row.status, nextSteps: parseNextSteps(row.nextStepsJson), routineType: row.routineType };
-}
-
-// ---------------------------------------------------------------------------
-// Selecting and shaping
-// ---------------------------------------------------------------------------
 
 function selectOpenLoops(
   db: DB,
   filters: Omit<ListOpenLoopsInput, 'limit' | 'offset'>,
-): { shown: OpenLoopRecord[]; snoozed: number } {
+): { shown: OpenLoopRecord[]; snoozed: number; quiet: number } {
   const tags = (filters.tags ?? []).map((tag) => tag.toLowerCase());
   const matching = readOpenLoops(db, filters.project).filter((loop) => {
     const loopTags = loop.tags.map((tag) => tag.toLowerCase());
     return (!filters.priority || loop.priority === filters.priority)
       && (!filters.createdFrom || loop.createdAt >= filters.createdFrom)
       && (!filters.createdTo || loop.createdAt <= filters.createdTo)
+      && (!filters.maybeFinished || loop.maybeFinishedBy !== null)
       && tags.every((tag) => loopTags.includes(tag));
   });
+  const wanted = { snoozed: filters.includeSnoozed, quiet: filters.includeQuiet };
 
   return {
-    shown: filters.includeSnoozed ? matching : matching.filter((loop) => !loop.snoozed),
-    snoozed: matching.filter((loop) => loop.snoozed).length,
+    shown: matching.filter(({ rest }) => rest === null || wanted[rest]),
+    snoozed: matching.filter(({ rest }) => rest === 'snoozed').length,
+    quiet: matching.filter(({ rest }) => rest === 'quiet').length,
   };
 }
+
+/** A snooze that has ended counts as a touch: someone wanted to be reminded then. */
+function restOf(item: MemoryItem): OpenLoopRecord['rest'] {
+  if (isSnoozed(item)) return 'snoozed';
+  const lastTouched = Math.max(toTime(item.updatedAt), toTime(item.lastAccessedAt), toTime(item.snoozedUntil));
+  return Date.now() - lastTouched > LOOP_QUIET_DAYS * DAY_MS ? 'quiet' : null;
+}
+
+/** Compared as a moment. An unreadable date is long past, so it hides nothing by itself. */
+function toTime(value: string | null): number {
+  return Date.parse(value ?? '') || 0;
+}
+
+// ---------------------------------------------------------------------------
+// Shaping
+// ---------------------------------------------------------------------------
 
 function countByProject(loops: OpenLoopRecord[]): Record<string, number> {
   const names = [...new Set(loops.map((loop) => loop.project))]
@@ -270,8 +196,15 @@ function countByProject(loops: OpenLoopRecord[]): Record<string, number> {
   return Object.fromEntries(names.map((name) => [name, loops.filter((loop) => loop.project === name).length]));
 }
 
-function toListItem({ summary: _summary, routineType: _routineType, snoozed: _snoozed, ...item }: OpenLoopRecord): OpenLoopListItem {
-  return item;
+function toListItem(loop: OpenLoopRecord): OpenLoopListItem {
+  const {
+    itemUid, title, project, memoryType, subject, priority, tags, nextSteps,
+    snoozedUntil, maybeFinishedBy, lastAccessedAt, createdAt, updatedAt,
+  } = loop;
+  return {
+    itemUid, title, project, memoryType, subject, priority, tags, nextSteps,
+    snoozedUntil, maybeFinishedBy, lastAccessedAt, createdAt, updatedAt,
+  };
 }
 
 function toRankedLoop(loop: OpenLoopRecord, at: number): OpenLoop {
@@ -282,20 +215,24 @@ function toRankedLoop(loop: OpenLoopRecord, at: number): OpenLoop {
     + daysOpen * 2
     + (recentlyReferenced ? OPEN_LOOP_RECENT_REFERENCE_BOOST : 0)
     + (loop.routineType ? OPEN_LOOP_ROUTINE_WEIGHT[loop.routineType] ?? 0 : 0);
-  const { snoozed: _snoozed, createdAt: _createdAt, updatedAt, ...shared } = loop;
+  const { createdAt: _createdAt, updatedAt: lastUpdated, ...shared } = toListItem(loop);
 
-  return { ...shared, lastUpdated: updatedAt, daysOpen, score, bucket: bucketForScore(score), recentlyReferenced };
+  return {
+    ...shared,
+    summary: loop.summary,
+    routineType: loop.routineType,
+    lastUpdated,
+    daysOpen,
+    score,
+    bucket: bucketForScore(score),
+    recentlyReferenced,
+  };
 }
 
 function bucketForScore(score: number): OpenLoopBucket {
   if (score >= OPEN_LOOP_BUCKET_HIGH_THRESHOLD) return 'high';
   if (score >= OPEN_LOOP_BUCKET_MEDIUM_THRESHOLD) return 'medium';
   return 'low';
-}
-
-/** Compared as a moment. An unreadable date hides nothing. */
-function isInFuture(value: string | null): boolean {
-  return value !== null && Date.parse(value) > Date.now();
 }
 
 function compareText(left: string, right: string): number {

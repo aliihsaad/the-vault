@@ -9,6 +9,7 @@ import type {
   UpsertGraphifyProjectStateInput,
 } from '../types/graphify.js';
 import type { GraphifyProjectBuildResult } from './graphify-build.service.js';
+import { isOpenLoop } from './open-loop-reader.service.js';
 
 export interface GraphifyBuildQueueTimers {
   setTimeout(callback: () => void, delayMs: number): unknown;
@@ -553,6 +554,7 @@ export function shouldMarkGraphifyStaleForMemoryChange(
 
   if (updates && (
     updates.nextSteps !== undefined ||
+    updates.openLoop !== undefined ||
     updates.snoozedUntil !== undefined ||
     updates.outcome !== undefined ||
     updates.status !== undefined
@@ -560,7 +562,7 @@ export function shouldMarkGraphifyStaleForMemoryChange(
     return true;
   }
 
-  return item.status === 'active' && item.nextSteps.length > 0;
+  return isOpenLoop(item);
 }
 
 export function markGraphifyProjectStaleForMemoryChange(

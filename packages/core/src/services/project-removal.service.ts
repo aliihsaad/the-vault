@@ -10,11 +10,9 @@ import { and, eq, inArray, or } from 'drizzle-orm';
 import { getSetting, setSetting } from '../config/settings.js';
 import { getRawDatabase } from '../database/connection.js';
 import {
-  gateEvents,
   graphifyBuilds,
   graphifyProjectState,
   memoryItems,
-  openLoops,
   projectEvents,
   projectProposals,
   projectRelationships,
@@ -59,7 +57,6 @@ export function removeEmptyProject(
     db.delete(projects).where(eq(projects.id, project.id)).run();
     if (project.projectUid) {
       db.delete(projectEvents).where(eq(projectEvents.projectUid, project.projectUid)).run();
-      db.delete(gateEvents).where(eq(gateEvents.projectUid, project.projectUid)).run();
     }
     logActivity(db, logsPath, {
       sourceClient: 'user',
@@ -80,13 +77,9 @@ export function getProjectContents(db: DB, name: string): string[] {
   return listContents(db, requireProjectRow(db, name));
 }
 
-function listContents(db: DB, { name, projectUid }: ProjectRow): string[] {
-  return [
-    count(db.select({ id: memoryItems.id }).from(memoryItems).where(eq(memoryItems.project, name)).all(), 'memory', 'memories'),
-    count(projectUid
-      ? db.select({ id: openLoops.id }).from(openLoops).where(eq(openLoops.projectUid, projectUid)).all()
-      : [], 'dedicated loop', 'dedicated loops'),
-  ].flatMap((part) => part ?? []);
+function listContents(db: DB, { name }: ProjectRow): string[] {
+  const memories = db.select({ id: memoryItems.id }).from(memoryItems).where(eq(memoryItems.project, name)).all().length;
+  return memories === 0 ? [] : [`${memories} ${memories === 1 ? 'memory' : 'memories'}`];
 }
 
 function refuseUnlessEmpty(db: DB, project: ProjectRow): void {
@@ -96,10 +89,6 @@ function refuseUnlessEmpty(db: DB, project: ProjectRow): void {
     'PROJECT_NOT_EMPTY',
     `"${project.name}" still holds ${contents.join(', ')}. Merge it into another project instead.`,
   );
-}
-
-function count(rows: unknown[], one: string, many: string): string | null {
-  return rows.length === 0 ? null : `${rows.length} ${rows.length === 1 ? one : many}`;
 }
 
 export function touchesProject(name: string) {

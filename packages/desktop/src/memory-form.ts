@@ -1,6 +1,6 @@
 import type { MemoryUpdates } from '@the-vault/core';
 
-/** The form for changing a memory: every field as text, the way it is typed. */
+/** The form for changing a memory: every field the way it is typed. */
 export interface MemoryDraft {
   title: string;
   subject: string;
@@ -12,6 +12,7 @@ export interface MemoryDraft {
   tagsText: string;
   keywordsText: string;
   nextStepsText: string;
+  openLoop: boolean;
   relatedItemIdsText: string;
   relatedFilesText: string;
 }
@@ -31,6 +32,7 @@ export function buildDraft(memory: EditableMemory): MemoryDraft {
     tagsText: memory.tags.join(', '),
     keywordsText: memory.keywords.join(', '),
     nextStepsText: memory.nextSteps.join('\n'),
+    openLoop: memory.openLoop,
     relatedItemIdsText: memory.relatedItemIds.join('\n'),
     relatedFilesText: memory.relatedFiles.join('\n'),
   };
@@ -61,6 +63,7 @@ function readDraft(draft: MemoryDraft) {
     tags: parseTagLikeList(draft.tagsText),
     keywords: parseTagLikeList(draft.keywordsText),
     nextSteps: parseLineList(draft.nextStepsText),
+    openLoop: draft.openLoop,
     relatedItemIds: parseFlexibleList(draft.relatedItemIdsText),
     relatedFiles: parseFlexibleList(draft.relatedFilesText),
   };

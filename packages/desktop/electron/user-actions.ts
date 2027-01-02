@@ -1,30 +1,22 @@
 import {
   describeProjectMerge,
-  type AddLoopEvidenceInput,
   type AddProjectRelationshipInput,
-  type ApprovalDecision,
   type ClassifyProjectInput,
   type ConvertProjectTypeInput,
-  type CreateOpenLoopInput,
   type DecideProjectProposalInput,
-  type EvaluateProjectGateInput,
   type MemoryUpdates,
   type MergeProjectInput,
   type ProjectMergePlan,
-  type RecoverOpenLoopInput,
-  type RequestLoopSnoozeInput,
+  type ResolveLoopBatchInput,
   type ResolveLoopInput,
-  type ResolveOpenLoopInput,
-  type TransitionProjectLifecycleInput,
   type Vault,
 } from '@the-vault/core';
 
-export interface SnoozeAnswer {
-  requestUid: string;
-  loopUid: string;
-  decision: ApprovalDecision;
-  /** The loop's version in the request the user saw. */
-  expectedVersion: number;
+/** Which open loops the window asks for. */
+export interface OpenLoopFilters {
+  project?: string;
+  /** Also those that nobody touched for a while. */
+  includeQuiet?: boolean;
 }
 
 export type ProjectMergePreview = ProjectMergePlan & { whatHappens: string[] };
@@ -47,25 +39,8 @@ export function userActions(vault: Vault) {
     promoteMemory: (itemUid: string) => vault.promoteMemory(itemUid, BY_USER),
     archiveMemory: (itemUid: string) => vault.archiveMemory(itemUid, BY_USER),
     resolveLoop: (input: ResolveLoopInput) => vault.resolveLoop(input, BY_USER),
+    resolveLoopBatch: (input: ResolveLoopBatchInput) => vault.resolveLoopBatch(input, BY_USER),
 
-    createOpenLoop: (input: Omit<CreateOpenLoopInput, 'creatingActor'>) => vault.createOpenLoop({ ...input, creatingActor: user() }),
-    addLoopEvidence: (input: Omit<AddLoopEvidenceInput, 'actor'>) => vault.addLoopEvidence({ ...input, actor: user() }),
-    resolveOpenLoop: (input: Omit<ResolveOpenLoopInput, 'verifier'>) => vault.resolveOpenLoop({ ...input, verifier: user() }),
-    recoverOpenLoop: (input: Omit<RecoverOpenLoopInput, 'actor'>) => vault.recoverOpenLoop({ ...input, actor: user() }),
-    requestLoopSnooze: (input: Omit<RequestLoopSnoozeInput, 'requester'>) => vault.requestLoopSnooze({ ...input, requester: user() }),
-    decideLoopSnooze: ({ requestUid, loopUid, decision, expectedVersion }: SnoozeAnswer) => vault.decideLoopSnooze({
-      requestUid,
-      loopUid,
-      decision,
-      expectedVersion,
-      reason: 'Answered in desktop',
-      approver: user(),
-      idempotencyKey: `${requestUid}:${decision}`,
-    }),
-
-    evaluateProjectGate: (input: Omit<EvaluateProjectGateInput, 'actor'>) => vault.evaluateProjectGate({ ...input, actor: user() }),
-    transitionProjectLifecycle: (input: Omit<TransitionProjectLifecycleInput, 'actor'>) =>
-      vault.transitionProjectLifecycle({ ...input, actor: user() }),
     classifyProject: (input: Omit<ClassifyProjectInput, 'actor'>) => vault.classifyProject({ ...input, actor: user() }),
     convertProjectType: (input: Omit<ConvertProjectTypeInput, 'actor'>) => vault.convertProjectType({ ...input, actor: user() }),
 

@@ -7,9 +7,7 @@
 import {
   describeProjectMerge,
   quote,
-  type GateBypassPreview,
   type MemoryDeletionPlan,
-  type PendingSnoozeRequest,
   type ProjectMergePlan,
   type ProjectProposal,
 } from '@the-vault/core';
@@ -18,7 +16,6 @@ import type { DecisionQuestion } from './user-decision.js';
 type YesOrNo = DecisionQuestion<'yes' | 'no'>;
 
 const LONGEST_REASON = 300;
-const MOST_LOOPS_NAMED = 10;
 /** Who Vault itself is in its records. */
 const VAULT_ITSELF = ['agent', 'system'];
 
@@ -93,63 +90,18 @@ function describeSuggestion({ project, payload }: ProjectProposal, memoryTitle?:
   }
 }
 
-export function askAboutSnooze(request: PendingSnoozeRequest): DecisionQuestion<'yes' | 'no' | 'later'> {
-  return {
-    message: write('Snooze this dedicated loop?', [
-      `${quote(request.loopTitle)} in ${quote(request.project)}`,
-      request.snoozedUntil && `Until ${showMoment(request.snoozedUntil)}`,
-      request.dependencyTrigger && `Until this happens: ${quote(request.dependencyTrigger, LONGEST_REASON)}`,
-      describeReason(request.requestedBy, request.reason),
-    ], 'While it is snoozed, it is left out of the open loops, and no gate asks for it.'),
-    options: { yes: 'Yes, snooze it', no: 'No, keep it open', later: 'Decide later' },
-    fingerprint: String(request.loopVersion),
-  };
-}
-
-type Blockers = GateBypassPreview['blockers'];
-
-export function askAboutGate(gate: { project: string; blockers: Blockers; reason: string; askedBy: string }): YesOrNo {
-  return {
-    message: write(`Turn off the gate of ${quote(gate.project)}?`, [
-      ...describeBlockers(gate.blockers),
-      describeReason(gate.askedBy, gate.reason),
-    ]),
-    options: { yes: 'Yes, turn it off', no: 'No, keep it on' },
-  };
-}
-
-export function askAboutBypass({ project, blockers }: Pick<GateBypassPreview, 'project' | 'blockers'>): YesOrNo {
-  return {
-    message: write(`Let urgent safety work past the gate of ${quote(project)}?`, describeBlockers(blockers)),
-    options: { yes: 'Yes, let it through', no: 'No, respect the gate' },
-  };
-}
-
-function describeBlockers(blockers: Blockers): string[] {
-  if (blockers.length === 0) return ['It has no open dedicated loop now.'];
-  const named = blockers.slice(0, MOST_LOOPS_NAMED).map(({ title }) => `- ${quote(title)}`);
-  const unnamed = blockers.length - named.length;
-  return [
-    `It asks agents to finish ${blockers.length === 1 ? 'this dedicated loop' : `these ${blockers.length} dedicated loops`} before other work:`,
-    ...named,
-    ...(unnamed > 0 ? [`- and ${unnamed} more`] : []),
-  ];
-}
-
 export interface Conversion {
   project: string;
   targetType: 'work_project' | 'brain_context';
-  gateIsOn: boolean;
   reason: string;
   askedBy: string;
 }
 
-export function askAboutConversion({ project, targetType, gateIsOn, reason, askedBy }: Conversion): YesOrNo {
+export function askAboutConversion({ project, targetType, reason, askedBy }: Conversion): YesOrNo {
   const toBrain = targetType === 'brain_context';
   return {
     message: write(`Turn ${quote(project)} from ${toBrain ? 'a work project into a brain' : 'a brain into a work project'}?`, [
       toBrain ? 'A brain holds lessons and preferences, and takes no open work.' : 'A work project can have open loops.',
-      gateIsOn && 'Its gate is on now and will be off.',
       describeReason(askedBy, reason),
     ]),
     options: { yes: 'Yes, convert it', no: 'No, leave it as it is' },
@@ -157,20 +109,11 @@ export function askAboutConversion({ project, targetType, gateIsOn, reason, aske
 }
 
 /** The reason is the agent's, so it says whose words it is. */
-function describeReason(askedBy: string | null, reason: string): string {
-  return `Reason${askedBy ? ` from ${askedBy}` : ''}: ${quote(reason, LONGEST_REASON)}`;
+function describeReason(askedBy: string, reason: string): string {
+  return `Reason from ${askedBy}: ${quote(reason, LONGEST_REASON)}`;
 }
 
 function write(title: string, lines: Array<string | null | false | undefined>, ending?: string): string {
   const shown = lines.filter(Boolean).map((line) => `  ${line}`).join('\n');
   return [title, shown, ending].filter(Boolean).join('\n\n');
-}
-
-/** In the user's own time zone. A date without a time was given as one. */
-function showMoment(timestamp: string): string {
-  const moment = new Date(timestamp);
-  const pad = (value: number) => String(value).padStart(2, '0');
-  const date = `${moment.getFullYear()}-${pad(moment.getMonth() + 1)}-${pad(moment.getDate())}`;
-  const time = `${pad(moment.getHours())}:${pad(moment.getMinutes())}`;
-  return time === '00:00' ? date : `${date} ${time}`;
 }

@@ -9,6 +9,7 @@ import { now } from '../utils/datetime.js';
 import { refuseNextStepsInBrain } from './brain-guard.js';
 import { normalizeOrderedValues, normalizeRelatedFiles, normalizeTagLikeValues } from './file.service.js';
 import { logActivity } from './log.service.js';
+import { refuseClosedLoop, refuseEmptyLoop } from './loop-mark.js';
 import { getMemoryVersion, listMemoryVersions } from './memory-history.service.js';
 import { mapMemoryRow, type MemoryRow } from './memory-record.js';
 import { setSupersedes } from './memory-replacement.service.js';
@@ -16,7 +17,7 @@ import { changeMemory, VAULT_ITSELF, writeMemory } from './memory-write.service.
 import { parseNextSteps } from '../utils/stored-list.js';
 import { resolvePromotion } from './promotion.service.js';
 import { getProject } from './project.service.js';
-import type { MemoryText, MemoryUpdates, RestoredMemory, WrittenMemory } from '../types/index.js';
+import type { MemoryItem, MemoryText, MemoryUpdates, RestoredMemory, WrittenMemory } from '../types/index.js';
 import type { VaultDB } from '../database/connection.js';
 
 type Values = Parameters<typeof changeMemory>[3]['values'];
@@ -64,6 +65,7 @@ function toValues(db: VaultDB, row: MemoryRow, updates: MemoryUpdates): Values {
     const nextSteps = updates.nextSteps ? normalizeOrderedValues(updates.nextSteps) : parseNextSteps(row.nextStepsJson);
     refuseNextStepsInBrain(getProject(db, row.project), nextSteps);
   }
+  refuseWrongLoop(row, updates, promotion.status);
 
   const values: Values = { updatedAt: now() };
   if (updates.title !== undefined) values.title = updates.title.trim();
@@ -76,6 +78,7 @@ function toValues(db: VaultDB, row: MemoryRow, updates: MemoryUpdates): Values {
   if (updates.keywords !== undefined) values.keywordsJson = JSON.stringify(normalizeTagLikeValues(updates.keywords));
   if (updates.tags !== undefined) values.tagsJson = JSON.stringify(normalizeTagLikeValues(updates.tags));
   if (updates.nextSteps !== undefined) values.nextStepsJson = JSON.stringify(normalizeOrderedValues(updates.nextSteps));
+  if (updates.openLoop !== undefined) values.openLoop = updates.openLoop;
   if (updates.relatedItemIds !== undefined) {
     values.relatedItemIdsJson = JSON.stringify(normalizeOrderedValues(updates.relatedItemIds));
   }
@@ -87,6 +90,19 @@ function toValues(db: VaultDB, row: MemoryRow, updates: MemoryUpdates): Values {
   }
   if (updates.outcome !== undefined) values.outcome = updates.outcome ?? null;
   return values;
+}
+
+/** Only for changes to what makes a loop. A memory that is wrong already can still be edited. */
+function refuseWrongLoop(row: MemoryRow, updates: MemoryUpdates, newStatus: MemoryItem['status'] | undefined): void {
+  if (updates.openLoop === undefined && updates.nextSteps === undefined && newStatus === undefined) return;
+  const item = mapMemoryRow(row);
+  const status = newStatus ?? item.status;
+  if (updates.openLoop && !item.openLoop) refuseClosedLoop({ status });
+  refuseEmptyLoop({
+    openLoop: updates.openLoop ?? item.openLoop,
+    status,
+    nextSteps: updates.nextSteps ? normalizeOrderedValues(updates.nextSteps) : item.nextSteps,
+  });
 }
 
 /**

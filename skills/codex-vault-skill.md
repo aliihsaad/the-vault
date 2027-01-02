@@ -21,24 +21,16 @@ You have these Vault MCP tools:
 - `vault_list_projects` — Check known projects before you use a name for the first time, or set up your brain
 - `vault_create_project` — Create a project the user agreed to, or your missing brain (see Projects)
 - `vault_classify_project` — Give a project from an older Vault the type the user told you
-- `vault_update_memory` — Correct existing items (see Correcting a Memory), snooze a loop with `snoozed_until`, or undo a promotion with `promoted: false`
+- `vault_update_memory` — Correct existing items (see Correcting a Memory), make one an open loop with `open_loop`, snooze a loop with `snoozed_until`, or undo a promotion with `promoted: false`
 - `vault_get_memory_history` — What an item said before, and who changed it
 - `vault_restore_memory_version` — Put older text back when a change was wrong
 - `vault_promote_memory` — Mark a memory as important long-term, when the user agrees (see Promoting Memories)
 - `vault_archive_memory` — Archive outdated items
-- `vault_resolve_loop` — Close a memory loop when the user confirms it's done
-- `vault_list_open_loops` — Every open loop of both kinds, page by page (use it instead of recall's short list for audits)
-- `vault_count_open_loops` — Number of open and snoozed loops, optionally by project
-- `vault_resolve_loop_batch` — Close many confirmed memory loops in one call (up to 100; the reply says which ones failed)
+- `vault_resolve_loop` — Close an open loop when the user confirms it's done
+- `vault_list_open_loops` — Every open loop, page by page, or only those that look finished (use it instead of recall's short list for audits)
+- `vault_count_open_loops` — Number of open, snoozed and quiet loops, optionally by project
+- `vault_resolve_loop_batch` — Close many confirmed loops in one call (up to 100; the reply says which ones failed)
 - `vault_suggest_save_path` — See where a file would be stored
-
-Dedicated loops, for commitments that are closed with evidence (see Dedicated Loops):
-- `vault_create_open_loop` — Open one, when the user asks for it or the work needs proof
-- `vault_get_open_loop` — Read one, with its evidence and current `version`
-- `vault_request_loop_snooze` / `vault_decide_loop_snooze` — Request a snooze, or ask again about one that is still waiting. Vault asks the user
-- `vault_add_loop_evidence` — Record proof, before closing
-- `vault_resolve_open_loop` — Close one, when the evidence is there and the user confirms
-- `vault_recover_open_loop` — Open a closed one again
 
 Project & lifecycle review tools:
 - `vault_list_project_proposals` — See the suggestions that wait for the user (description / relationship / merge / promotion)
@@ -164,8 +156,6 @@ vault_recall_context({
 
 Vault looks for words, not for meanings. Without the extra words, this question misses a memory about an expired session token. Think of the words the memory would use. For a name from the code, such as `recallContext`, add its words too. At the start of a session, give only the project: you get what matters most in it.
 
-**Read `gate_note` first, if the reply has one.** The user turned on this project's gate: the dedicated loops it names come before other work. If the user asks for something else, tell them about the gate before you start, and then do what they say. Only they can turn it off.
-
 **Look at `match` before you use the results:**
 
 | `match` | What to do |
@@ -194,98 +184,33 @@ If the reply has `unknown_project`, no project has that name and nothing in it w
 
 ## Closing Open Loops
 
-A recall with only the project, as at the start of a session, has `open_loops`: unfinished work the user has committed to, most urgent first. There are two kinds, and `close_with` names the tool that closes each:
+A recall with only the project, as at the start of a session, has `open_loops`: work that someone said has to be finished, most urgent first.
 
-| `kind` | What it is |
-|---|---|
-| `memory` | A memory with next steps, or a debugging entry that isn't closed. A promoted memory can be one too: `promoted` says it matters, not that it is done |
-| `dedicated` | A commitment with its own record that is closed with evidence. See Dedicated Loops |
-
-> `open_loops` shows only the most urgent few. `open_loops_total` says how many there are, also next to the answer to a question, and `snoozed_loops` how many are hidden until later. For an audit or a cleanup use `vault_list_open_loops({ project: "<project name>", include_snoozed: true })`, `vault_count_open_loops({ by_project: true })`, and `vault_resolve_loop_batch({ items: [{ item_uid: "<loop ID>", outcome: "obsolete" }] })` for up to 100 confirmed memory loops at once.
+> `open_loops` shows only the most urgent few. `open_loops_total` says how many there are, also next to the answer to a question. `snoozed_loops` are hidden until their date, and `quiet_loops` because nobody touched them for 30 days. To see them too, use `vault_list_open_loops({ project: "<project name>", include_snoozed: true, include_quiet: true })`. `vault_count_open_loops({ by_project: true })` counts them by project.
 
 **When `open_loops` is there and not empty, surface them to the user before you start.** The loops only close if you bring them back into view.
 
 **For each loop:**
 
-1. State it briefly: title, how many days it has been open, the first next step.
+1. State it briefly: title, how many days it has been open, the first next step. Is there a `maybe_finished_by`? Then a later memory may have finished it: read that one first, and say what it says.
 2. Ask: still pending, done, or come back later?
-3. Act on the answer. The loop's ID is its `item_uid`. For a memory loop:
+3. Act on the answer. The loop's ID is its `item_uid`.
    - **Done** → `vault_resolve_loop({ item_uid: "<loop ID>", outcome: "fixed", resolution_note: "<what settled it>" })`. The outcome is one of:
      - `fixed` — the work was completed
      - `wont_fix` — explicitly decided not to do it
      - `obsolete` — context changed; no longer needed
      - `duplicate` — covered by another memory (name its ID in `resolution_note`)
    - **Later** → `vault_update_memory({ item_uid: "<loop ID>", snoozed_until: "<future date>" })`, for example a week from now, written like `2027-01-15`. The loop stays out of the lists until then. `snoozed_until: null` brings it back.
+   - **Never had to be finished** → `vault_update_memory({ item_uid: "<loop ID>", open_loop: false })`. The memory and its next steps stay.
    - **Still pending** → acknowledge it and go on to the user's query. Don't nag.
+
+**When you save finished work,** name the loop it belongs to in `related_item_ids`. Vault doesn't guess it. The reply repeats the open ones in `may_close`: ask the user, then close those that are done.
+
+**To clean up,** list what looks finished: `vault_list_open_loops({ maybe_finished: true, include_quiet: true })`. Show the user the loops with what may have finished them, and close the confirmed ones together, up to 100 per call: `vault_resolve_loop_batch({ items: [{ item_uid: "<loop ID>", outcome: "fixed" }] })`. They can also do this themselves in the desktop app, under Loops.
 
 **Don't close a loop without the user's confirmation.** Inferring "fixed" from context is wrong: closing too early loses an open thread.
 
 **Don't surface loops on every small recall.** The answer to a question only counts them.
-
----
-
-## Dedicated Loops
-
-For most follow-ups, save a memory with `next_steps`. Open a dedicated loop when the user asks for one, or when work must not count as finished without proof. A project's gate can ask for its dedicated loops to be finished before other work: see `gate_note` under When to Recall.
-
-```js
-vault_create_open_loop({
-  project_uid: "<project_uid>",
-  title: "Switch on card payments",
-  commitment: "Customers can pay by card.",
-  deferred_reason: "Waiting for the payment provider's keys.",
-  owner_kind: "user",
-  owner_reference: "owner",
-  immediate_next_action: "Ask the provider for the live keys.",
-  trigger_kind: "dependency",
-  trigger_value: "The live keys arrive.",
-  current_evidence_summary: "Works with test keys.",
-  closure_criteria: "One real card payment went through.",
-  priority: "high",
-  dedupe_key: "card-payments",
-  source_context: { origin: "conversation" },
-  idempotency_key: "<new unique text>"
-})
-```
-
-Each change raises the loop's `version`, so read it before every call: `vault_get_open_loop({ loop_uid: "<loop ID>" })`.
-
-**Later:** request a snooze. Vault asks the user, and the loop stays open until they say yes.
-
-```js
-vault_request_loop_snooze({
-  loop_uid: "<loop ID>",
-  reason: "The provider needs two weeks.",
-  snoozed_until: "<future date>",
-  expected_version: "<version>",
-  idempotency_key: "<new unique text>"
-})
-```
-
-Did they pick "later", or could the client not ask? Then the request keeps waiting. Bring it up again with `vault_decide_loop_snooze({ request_uid: "<request ID>", loop_uid: "<loop ID>" })`.
-
-**Done:** add the evidence, then close the loop once the user confirms.
-
-```js
-vault_add_loop_evidence({
-  loop_uid: "<loop ID>",
-  evidence: [{ kind: "test", reference: "Order 1042", description: "A real card payment went through." }],
-  current_evidence_summary: "A real card payment went through.",
-  expected_version: "<version>",
-  transition_to_verification: true,
-  idempotency_key: "<new unique text>"
-})
-
-vault_resolve_open_loop({
-  loop_uid: "<loop ID>",
-  outcome: "fixed",
-  resolution_note: "Card payments are live.",
-  expected_version: "<version>",
-  idempotency_key: "<new unique text>"
-})
-```
-
-**Closed by mistake?** `vault_recover_open_loop({ loop_uid: "<loop ID>", reason: "<why it isn't done>", expected_version: "<version>", idempotency_key: "<new unique text>" })` opens it again.
 
 ---
 
@@ -296,15 +221,13 @@ Some changes can't be undone, or loosen a rule the user set. For these, Vault as
 - deleting a memory for good
 - merging two projects
 - accepting or rejecting a suggestion
-- snoozing a dedicated loop
-- turning a project's gate off, or letting urgent work past it
 - turning a work project into a brain, or back
 
 How to work with it:
 
 1. Say in one line what you are about to do and why, then call the tool. Don't ask for a yes first, or the user has to answer twice.
 2. Read the reply before you say that it's done. With `success: false` nothing changed, and `message` says why.
-3. `waiting_for_user: true` means that this client can't show questions. Tell the user that it waits for them in the Vault desktop app, under Reviews. A gate or a project's type can't wait there: the error says where to do it instead.
+3. `waiting_for_user: true` means that this client can't show questions. Tell the user that it waits for them in the Vault desktop app, under Reviews. A project's type can't wait there: the error says where to do it instead.
 4. After a no, leave it. Don't ask again unless the user brings it up, and don't look for another way to do it.
 
 ---
@@ -332,8 +255,24 @@ How to work with it:
 Vault keeps memories and does no work of its own. When something has to be done:
 
 - **Now:** do it yourself, for example a summary of several memories. Save the result if it is worth reusing.
-- **Later:** save a memory with `next_steps`. It is an open loop until it is closed.
-- **By another session:** save a `handoff` that says where the work stands, which files matter and what comes next.
+- **Later:** save a memory with `next_steps`, and with `open_loop: true` if it has to be finished.
+- **By another session:** save a `handoff` that says where the work stands, which files matter and what comes next, with `open_loop: true`.
+
+An open loop comes up at the start of every session until it is closed. Open one when the user says that something must be done later, or when you stop before the work is done:
+
+```js
+vault_save_memory({
+  title: "Switch on card payments",
+  project: "<project name>",
+  memory_type: "handoff",
+  subject: "Card payments",
+  summary: "Card payments work with test keys. They go live when the provider sends the live keys.",
+  next_steps: ["Ask the provider for the live keys", "Make one real payment"],
+  open_loop: true
+})
+```
+
+Ideas, nice-to-haves and what someone could do next are not loops: write them in `next_steps` and leave `open_loop` out. Then they stay with the memory, and nobody is asked about them.
 
 ---
 
@@ -347,7 +286,7 @@ For Codex, the most important fields are:
 4. **summary** — Concise outcome: what was done, what changed, what matters
 5. **keywords** — Words someone may search with. Put in the ones your text doesn't have, and file, function and module names
 6. **related_files** — List the key files you touched or read
-7. **next_steps** — Critical for incomplete work
+7. **next_steps** — What is left, or what could be done next. Add `open_loop: true` only when it has to be finished later (see Work for Later)
 8. **content** — The details: names, numbers, error messages, commands. Recall searches it too, and later questions often use exactly these words
 
 **Always set `source_app` to `"codex"`.**
@@ -357,13 +296,14 @@ For Codex, the most important fields are:
 - `already_saved: true` — this memory was there already, for example because a call was repeated. Nothing was added twice. If `not_applied` names fields, the saved memory has other values there: change them with `vault_update_memory` if yours are right.
 - `file_pending: true` — the memory is saved, and only its Markdown copy has to wait. Vault writes it later. Don't repeat the call.
 - `may_replace` — older memories that the new one may take the place of. Look at them (see When a Decision Changes).
+- `may_close` — open loops that this memory names in `related_item_ids` or `supersedes`. If one is done and the user agrees, close it (see Closing Open Loops). `open_loop` says whether the memory itself is a loop.
 - An error means that nothing was saved. Trying again is safe.
 
 ---
 
 ## Saving a Finished Fix
 
-A debugging entry counts as open work until it is closed. When the fix is finished, save it as `resolved` and without next steps:
+When a fix is finished, save it as `resolved`:
 
 ```js
 vault_save_memory({
@@ -382,7 +322,7 @@ vault_save_memory({
 })
 ```
 
-Is something still to do? Leave `status` out and put it in `next_steps`, so it shows up as an open loop.
+Did it finish an open loop? Name the loop in `related_item_ids`, and see `may_close` in the reply. Is something still to do? Leave `status` out, and see Work for Later.
 
 `source_session_id` links a memory to the conversation it came from. It is the environment variable `CODEX_THREAD_ID`: read it in your shell. When there is none, leave the field out. Never make one up.
 
@@ -453,7 +393,8 @@ vault_save_memory({
   source_app: "codex",
   source_session_id: "<session ID>",
   related_files: ["src/components/Onboarding/Step1.tsx"],
-  next_steps: ["Build Step2 (workspace creation)", "Add progress indicator"]
+  next_steps: ["Build Step2 (workspace creation)", "Add progress indicator"],
+  open_loop: true
 })
 ```
 
@@ -509,6 +450,6 @@ A memory that is no longer useful usually only needs `vault_archive_memory`. Del
 ## Quality Rules
 
 - **Always include `related_files`** when saving implementation work
-- **Always include `next_steps`** when work is incomplete
+- **Always include `next_steps` and `open_loop: true`** when work is incomplete
 - **Use specific keywords** — include actual file names and function names
 - **Save at natural breakpoints** — end of a task, end of a debugging session, before switching context

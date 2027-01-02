@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import { formatDistanceToNow } from 'date-fns';
-import type { PendingSnoozeRequest } from '@the-vault/core';
 import {
   AlertTriangle,
   Check,
@@ -18,7 +17,6 @@ import {
   describeProjectReviewResult,
 } from '../agent-review-query.js';
 import { MergePreview, useMergePreview } from './MergePreview.js';
-import { SnoozeRequestsList } from './SnoozeRequestsList.js';
 
 export type AgentReviewTab = 'proposals' | 'pending-deletes';
 
@@ -50,7 +48,6 @@ const DEFAULT_ACTION_STATE: ProposalActionState = {
 export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: AgentReviewPaneProps) {
   const [activeTab, setActiveTab] = useState<AgentReviewTab>(initialTab);
   const [proposals, setProposals] = useState<VaultProjectProposal[]>([]);
-  const [snoozeRequests, setSnoozeRequests] = useState<PendingSnoozeRequest[]>([]);
   const [pendingDeletes, setPendingDeletes] = useState<VaultMemory[]>([]);
   const [loadingProposals, setLoadingProposals] = useState(false);
   const [loadingPendingDeletes, setLoadingPendingDeletes] = useState(false);
@@ -64,7 +61,7 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
   const [deletingUid, setDeletingUid] = useState<string | null>(null);
   const [restoringUid, setRestoringUid] = useState<string | null>(null);
 
-  const proposalCount = proposals.length + snoozeRequests.length;
+  const proposalCount = proposals.length;
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -102,16 +99,6 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
     }
   }
 
-  async function refreshSnoozeRequests() {
-    try {
-      const response = await window.vaultAPI.listSnoozeRequests();
-      if (!response.success) throw new Error(response.error);
-      setSnoozeRequests(response.data ?? []);
-    } catch (err) {
-      setGlobalError(err instanceof Error && err.message ? err.message : 'Failed to load snooze requests');
-    }
-  }
-
   async function refreshPendingDeletes() {
     setLoadingPendingDeletes(true);
     try {
@@ -133,7 +120,7 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
   }
 
   async function refreshAll() {
-    await Promise.all([refreshProposals(), refreshSnoozeRequests(), refreshPendingDeletes(), refreshReviewProjects()]);
+    await Promise.all([refreshProposals(), refreshPendingDeletes(), refreshReviewProjects()]);
   }
 
   async function refreshReviewProjects() {
@@ -398,12 +385,10 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
         {activeTab === 'proposals' ? (
           <ProposalsList
             proposals={proposals}
-            snoozeRequests={snoozeRequests}
             loading={loadingProposals}
             getActionState={getActionState}
             onToggleEvidence={(proposal) => void toggleEvidence(proposal)}
             onAccept={(proposal, expected) => void acceptProposal(proposal, expected)}
-            onSnoozeDecided={refreshSnoozeRequests}
             onShowMergePreview={(uid, show) => patchActionState(uid, { showMergePreview: show, showRejectInput: false, errorMessage: null })}
             onReject={(proposal) => void rejectProposal(proposal)}
             onRejectingNoteChange={(uid, value) => patchActionState(uid, { rejectingNote: value })}
@@ -429,12 +414,10 @@ export function AgentReviewPane({ initialTab = 'proposals', onCountsChanged }: A
 
 interface ProposalsListProps {
   proposals: VaultProjectProposal[];
-  snoozeRequests: PendingSnoozeRequest[];
   loading: boolean;
   getActionState: (uid: string) => ProposalActionState;
   onToggleEvidence: (proposal: VaultProjectProposal) => void;
   onAccept: (proposal: VaultProjectProposal, expected?: string) => void;
-  onSnoozeDecided: () => Promise<void>;
   onShowMergePreview: (uid: string, show: boolean) => void;
   onReject: (proposal: VaultProjectProposal) => void;
   onRejectingNoteChange: (uid: string, value: string) => void;
@@ -444,18 +427,16 @@ interface ProposalsListProps {
 function ProposalsList(props: ProposalsListProps) {
   const {
     proposals,
-    snoozeRequests,
     loading,
     getActionState,
     onToggleEvidence,
     onAccept,
-    onSnoozeDecided,
     onShowMergePreview,
     onReject,
     onRejectingNoteChange,
     onShowRejectInput,
   } = props;
-  const isEmpty = proposals.length + snoozeRequests.length === 0;
+  const isEmpty = proposals.length === 0;
 
   if (loading && isEmpty) {
     return <div className="empty-state">Loading proposals...</div>;
@@ -467,7 +448,6 @@ function ProposalsList(props: ProposalsListProps) {
 
   return (
     <div className="agent-review-list">
-      <SnoozeRequestsList requests={snoozeRequests} onDecided={onSnoozeDecided} />
       {proposals.map((proposal) => {
         const state = getActionState(proposal.proposalUid);
         return (

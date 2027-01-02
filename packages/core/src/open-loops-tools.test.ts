@@ -83,7 +83,7 @@ describe('open loop tools', () => {
         project: 'PaginationProject',
         nextSteps: [`Do item ${index}`],
       });
-      setMemoryTimes(item.item.itemUid, `2026-01-0${index + 1}T00:00:00.000Z`);
+      setMemoryTimes(item.item.itemUid, daysAgo(7 - index));
       saved.push(item);
     }
 
@@ -141,8 +141,8 @@ describe('open loop tools', () => {
       tags: ['backend', 'loop'],
       nextSteps: ['Wrong project step'],
     });
-    setMemoryTimes(first.item.itemUid, '2026-01-01T00:00:00.000Z');
-    setMemoryTimes(second.item.itemUid, '2026-01-02T00:00:00.000Z');
+    setMemoryTimes(first.item.itemUid, daysAgo(2));
+    setMemoryTimes(second.item.itemUid, daysAgo(1));
 
     const result = vault.listOpenLoops({
       project: 'FilterProject',
@@ -158,7 +158,7 @@ describe('open loop tools', () => {
     ]);
   });
 
-  it('treats active work with next steps, or active debugging, as open', () => {
+  it('treats active work that someone marked as open, and nothing else', () => {
     const active = saveMemory({
       title: 'Active explicit loop',
       project: 'PredicateProject',
@@ -203,12 +203,18 @@ describe('open loop tools', () => {
       nextSteps: [],
     });
     const blank = saveMemory({
-      title: 'Blank raw next steps loop',
+      title: 'Loop whose steps an older process emptied',
       project: 'PredicateProject',
       nextSteps: ['Will be blanked'],
     });
     setRawNextSteps(blank.item.itemUid, '   ');
-    const debugging = saveMemory({
+    saveMemory({
+      title: 'Next steps that nobody marked',
+      project: 'PredicateProject',
+      nextSteps: ['Maybe one day'],
+      openLoop: false,
+    });
+    saveMemory({
       title: 'Debugging without explicit next steps',
       project: 'PredicateProject',
       routineType: 'debugging',
@@ -221,7 +227,7 @@ describe('open loop tools', () => {
     expect(result.items.map((item) => item.itemUid)).toEqual([
       active.item.itemUid,
       legacy.item.itemUid,
-      debugging.item.itemUid,
+      blank.item.itemUid,
     ]);
     expect(result.items[1].nextSteps).toEqual(['legacy plain text step']);
   });
@@ -437,9 +443,14 @@ describe('open loop tools', () => {
       sourceApp: overrides.sourceApp ?? 'codex',
       sourceSessionId: overrides.sourceSessionId,
       nextSteps: overrides.nextSteps,
+      openLoop: overrides.openLoop ?? (overrides.nextSteps ?? []).length > 0,
       relatedItemIds: overrides.relatedItemIds,
       relatedFiles: overrides.relatedFiles,
     });
+  }
+
+  function daysAgo(days: number): string {
+    return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
   }
 
   function setMemoryTimes(itemUid: string, timestamp: string): void {

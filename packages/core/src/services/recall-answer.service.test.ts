@@ -185,7 +185,7 @@ describe('a replaced memory', () => {
   });
 
   it('keeps its open loop in the list', async () => {
-    vault.updateMemory(old, { nextSteps: ['Buy a server'] });
+    vault.updateMemory(old, { nextSteps: ['Buy a server'], openLoop: true });
     expect((await ask('postgres')).openLoops.map(({ itemUid }) => itemUid)).toEqual([old]);
   });
 });

@@ -233,6 +233,7 @@ function saveLoops(db: VaultDB, { vaultRoot, logsPath }: Paths, tasks: OldTask[]
       content: waiting.map(({ title, prompt }) => `## ${title}\n\n${prompt}`).join('\n\n').slice(0, MEMORY_CONTENT_MAX_CHARS),
       sourceApp: 'other',
       nextSteps,
+      openLoop: true,
     });
   }
 }

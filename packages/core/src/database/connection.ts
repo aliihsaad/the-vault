@@ -389,6 +389,13 @@ function applyAdditiveMigrations(raw: Database.Database): void {
 
   ensureColumn('memory_items', 'use_count', 'use_count INTEGER NOT NULL DEFAULT 0');
 
+  ensureColumn(
+    'memory_items',
+    'open_loop',
+    'open_loop INTEGER NOT NULL DEFAULT 0',
+    'CREATE INDEX IF NOT EXISTS idx_memory_items_open_loop ON memory_items(open_loop);',
+  );
+
   ensureColumn('projects', 'project_uid', 'project_uid TEXT');
   ensureColumn('projects', 'project_type', 'project_type TEXT');
   ensureColumn('projects', 'lifecycle_state', 'lifecycle_state TEXT');
@@ -493,76 +500,6 @@ function createOpenLoopsSchema(raw: Database.Database): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
-
-    CREATE TABLE IF NOT EXISTS open_loops (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      loop_uid TEXT UNIQUE NOT NULL,
-      project_uid TEXT NOT NULL REFERENCES projects(project_uid),
-      title TEXT NOT NULL,
-      commitment TEXT NOT NULL,
-      deferred_reason TEXT NOT NULL,
-      owner_kind TEXT NOT NULL,
-      owner_reference TEXT NOT NULL,
-      immediate_next_action TEXT NOT NULL,
-      trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('deadline', 'review_date', 'dependency', 'checkpoint')),
-      trigger_value TEXT NOT NULL,
-      current_evidence_summary TEXT NOT NULL,
-      closure_criteria TEXT NOT NULL,
-      evidence_json TEXT NOT NULL DEFAULT '[]',
-      state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'verification_needed', 'awaiting_approval', 'awaiting_user', 'externally_blocked', 'snoozed', 'resolved')),
-      terminal_outcome TEXT CHECK (terminal_outcome IS NULL OR terminal_outcome IN ('fixed', 'obsolete', 'duplicate', 'wont_fix')),
-      priority TEXT NOT NULL CHECK (priority IN ('low', 'normal', 'high', 'critical')),
-      blocking_scope TEXT NOT NULL DEFAULT 'project' CHECK (blocking_scope = 'project'),
-      dedupe_key TEXT NOT NULL,
-      source_memory_uid TEXT,
-      source_task_uid TEXT,
-      source_session_uid TEXT,
-      source_handoff_uid TEXT,
-      external_reference TEXT,
-      source_context_json TEXT NOT NULL,
-      creating_actor_uid TEXT NOT NULL,
-      creating_actor_kind TEXT NOT NULL,
-      resume_state TEXT,
-      snoozed_until TEXT,
-      dependency_trigger TEXT,
-      resolution_note TEXT,
-      resolved_at TEXT,
-      version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      CHECK ((state = 'resolved' AND terminal_outcome IS NOT NULL) OR (state <> 'resolved' AND terminal_outcome IS NULL)),
-      CHECK (state = 'snoozed' OR (snoozed_until IS NULL AND dependency_trigger IS NULL))
-    );
-
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_open_loops_active_dedupe
-      ON open_loops(project_uid, dedupe_key) WHERE state <> 'resolved';
-    CREATE INDEX IF NOT EXISTS idx_open_loops_project_state ON open_loops(project_uid, state);
-    CREATE INDEX IF NOT EXISTS idx_open_loops_snooze_expiry ON open_loops(snoozed_until);
-    CREATE INDEX IF NOT EXISTS idx_open_loops_owner ON open_loops(owner_kind, owner_reference);
-    CREATE INDEX IF NOT EXISTS idx_open_loops_priority ON open_loops(priority);
-    CREATE INDEX IF NOT EXISTS idx_open_loops_trigger ON open_loops(trigger_kind, trigger_value);
-
-    CREATE TABLE IF NOT EXISTS loop_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      event_uid TEXT UNIQUE NOT NULL,
-      loop_uid TEXT NOT NULL REFERENCES open_loops(loop_uid),
-      idempotency_key TEXT UNIQUE NOT NULL,
-      event_type TEXT NOT NULL,
-      actor_uid TEXT NOT NULL,
-      actor_kind TEXT NOT NULL,
-      authorization_policy_uid TEXT,
-      authorization_policy_version INTEGER,
-      previous_state TEXT,
-      next_state TEXT,
-      payload_json TEXT NOT NULL DEFAULT '{}',
-      evidence_references_json TEXT NOT NULL DEFAULT '[]',
-      result_json TEXT NOT NULL,
-      correlation_uid TEXT,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_loop_events_loop ON loop_events(loop_uid, created_at);
-    CREATE INDEX IF NOT EXISTS idx_loop_events_type ON loop_events(event_type);
   `);
 
   createOpenLoopsGovernanceSchema(raw);
@@ -634,25 +571,6 @@ function createOpenLoopsGovernanceSchema(raw: Database.Database): void {
 
     CREATE INDEX IF NOT EXISTS idx_project_events_project ON project_events(project_uid, created_at);
     CREATE INDEX IF NOT EXISTS idx_project_events_type ON project_events(event_type);
-
-    CREATE TABLE IF NOT EXISTS gate_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      event_uid TEXT UNIQUE NOT NULL,
-      project_uid TEXT NOT NULL REFERENCES projects(project_uid),
-      related_loop_uid TEXT,
-      idempotency_key TEXT UNIQUE NOT NULL,
-      work_intent TEXT NOT NULL,
-      actor_uid TEXT NOT NULL,
-      actor_kind TEXT NOT NULL,
-      decision TEXT NOT NULL CHECK (decision IN ('allow', 'deny')),
-      reason_code TEXT NOT NULL,
-      blocker_uids_json TEXT NOT NULL DEFAULT '[]',
-      result_json TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_gate_events_project ON gate_events(project_uid, created_at);
-    CREATE INDEX IF NOT EXISTS idx_gate_events_decision ON gate_events(decision);
 
     CREATE TABLE IF NOT EXISTS migration_ledger (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -731,41 +649,6 @@ function createOpenLoopsTriggers(raw: Database.Database): void {
     -- And these kept a project with any history from being merged or removed.
     DROP TRIGGER IF EXISTS trg_project_events_append_only_update;
     DROP TRIGGER IF EXISTS trg_project_events_append_only_delete;
-    DROP TRIGGER IF EXISTS trg_gate_events_append_only_update;
-    DROP TRIGGER IF EXISTS trg_gate_events_append_only_delete;
-
-    CREATE TRIGGER IF NOT EXISTS trg_open_loops_work_project_insert
-    BEFORE INSERT ON open_loops
-    WHEN COALESCE((SELECT project_type FROM projects WHERE project_uid = NEW.project_uid), 'invalid') <> 'work_project'
-    BEGIN
-      SELECT RAISE(ABORT, 'OPEN_LOOPS_BRAIN_OR_UNCLASSIFIED_PROJECT');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS trg_open_loops_work_project_update
-    BEFORE UPDATE OF project_uid ON open_loops
-    WHEN COALESCE((SELECT project_type FROM projects WHERE project_uid = NEW.project_uid), 'invalid') <> 'work_project'
-    BEGIN
-      SELECT RAISE(ABORT, 'OPEN_LOOPS_BRAIN_OR_UNCLASSIFIED_PROJECT');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS trg_projects_brain_zero_loops
-    BEFORE UPDATE OF project_type ON projects
-    WHEN NEW.project_type = 'brain_context'
-      AND EXISTS (
-        SELECT 1 FROM open_loops
-        WHERE project_uid = NEW.project_uid AND state <> 'resolved'
-      )
-    BEGIN
-      SELECT RAISE(ABORT, 'BRAIN_CONTEXT_HAS_OPEN_LOOPS');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS trg_projects_brain_zero_loop_rows
-    BEFORE UPDATE OF project_type ON projects
-    WHEN NEW.project_type = 'brain_context'
-      AND EXISTS (SELECT 1 FROM open_loops WHERE project_uid = NEW.project_uid)
-    BEGIN
-      SELECT RAISE(ABORT, 'BRAIN_CONTEXT_HAS_LOOP_HISTORY');
-    END;
 
     CREATE TRIGGER IF NOT EXISTS trg_memory_items_brain_next_steps_insert
     BEFORE INSERT ON memory_items
@@ -838,18 +721,6 @@ function createOpenLoopsTriggers(raw: Database.Database): void {
         AND created_by = 'system'
         AND json_extract(context_json, '$.dutyType') IS NOT NULL;
 
-    CREATE TRIGGER IF NOT EXISTS trg_loop_events_append_only_update
-    BEFORE UPDATE ON loop_events
-    BEGIN
-      SELECT RAISE(ABORT, 'LOOP_EVENTS_APPEND_ONLY');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS trg_loop_events_append_only_delete
-    BEFORE DELETE ON loop_events
-    BEGIN
-      SELECT RAISE(ABORT, 'LOOP_EVENTS_APPEND_ONLY');
-    END;
-
     CREATE TRIGGER IF NOT EXISTS trg_approval_records_append_only_update
     BEFORE UPDATE ON approval_records
     BEGIN
@@ -877,21 +748,6 @@ function createOpenLoopsTriggers(raw: Database.Database): void {
     WHEN EXISTS (SELECT 1 FROM projects WHERE project_uid = OLD.project_uid)
     BEGIN
       SELECT RAISE(ABORT, 'PROJECT_EVENTS_APPEND_ONLY');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS trg_gate_events_append_only
-    BEFORE UPDATE OF id, event_uid, related_loop_uid, idempotency_key, work_intent, actor_uid, actor_kind,
-      decision, reason_code, blocker_uids_json, result_json, created_at
-    ON gate_events
-    BEGIN
-      SELECT RAISE(ABORT, 'GATE_EVENTS_APPEND_ONLY');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS trg_gate_events_kept_with_project
-    BEFORE DELETE ON gate_events
-    WHEN EXISTS (SELECT 1 FROM projects WHERE project_uid = OLD.project_uid)
-    BEGIN
-      SELECT RAISE(ABORT, 'GATE_EVENTS_APPEND_ONLY');
     END;
 
     CREATE TRIGGER IF NOT EXISTS trg_migration_ledger_append_only_update

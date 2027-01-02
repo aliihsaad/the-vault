@@ -7,7 +7,7 @@
 import { createRequire } from 'node:module';
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { Vault, describeActiveGate, describeFileCheck, MEMORY_TYPES, STATUS_VALUES, PRIORITY_VALUES, SOURCE_APPS, type RecallCheck, type RecallMatch } from '@the-vault/core';
+import { Vault, describeFileCheck, isOpenLoop, MEMORY_TYPES, STATUS_VALUES, PRIORITY_VALUES, SOURCE_APPS, type RecallCheck, type RecallMatch } from '@the-vault/core';
 
 const program = new Command();
 const vault = new Vault();
@@ -91,6 +91,7 @@ program
   .option('--source <source>', `Source app: ${SOURCE_APPS.join(', ')}`)
   .option('--content <content>', 'Full content')
   .option('--next-steps <steps>', 'Comma-separated next steps')
+  .option('--open-loop', 'Has to be finished later: keep it on the list of open loops until it is closed')
   .action((opts) => {
     try {
       vault.initialize();
@@ -107,12 +108,14 @@ program
         priority: opts.priority,
         sourceApp: opts.source,
         nextSteps: opts.nextSteps ? opts.nextSteps.split(',').map((s: string) => s.trim()) : [],
+        openLoop: opts.openLoop,
       });
 
       console.log(chalk.green('✓ Memory saved'));
       console.log(chalk.dim(`  UID:  ${result.item.itemUid}`));
       console.log(chalk.dim(`  Path: ${result.vaultPath}`));
       console.log(chalk.dim(`  ${result.message}`));
+      if (isOpenLoop(result.item)) console.log(chalk.dim('  It is an open loop until you close it.'));
 
       vault.close();
     } catch (error) {
@@ -191,7 +194,6 @@ program
         limit: parseInt(opts.limit),
       });
 
-      if (pack.activeGate) console.log(chalk.yellow(`${describeActiveGate(pack.activeGate)}\n`));
       if (pack.unknownProject) {
         const { name, closest } = pack.unknownProject;
         const suggestion = closest.length > 0 ? ` Did you mean ${closest.join(' or ')}?` : '';

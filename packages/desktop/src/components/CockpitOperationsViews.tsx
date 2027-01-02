@@ -69,13 +69,13 @@ import {
 } from '../cockpit-metrics.js';
 import {
   buildLoopControlModel,
-  describeGate,
-  describeLoopSource,
+  describeFinisher,
   type LoopControlRow,
   type LoopControlRoutineFilter,
 } from '../open-loop-ui.js';
 import { requestGraphifyArtifactUrl } from '../graphify-artifact-url.js';
 import { buildGraphifyProjectGraphViewModel } from '../graphify-view-model.js';
+import { FinishedLoopsReview } from './FinishedLoopsReview.js';
 import { MemoryGraphCanvas } from './MemoryGraphCanvas.js';
 import type {
   GraphifyArtifactDiscoveryResult,
@@ -453,14 +453,13 @@ export function FilteredMemoryWorkspaceView({
 }
 
 export function LoopsOperationsView({
-  projects,
   onOpenMemory,
 }: {
-  projects: VaultProject[];
   onOpenMemory?: (itemUid: string) => void;
 }) {
   const [loops, setLoops] = useState<VaultOpenLoop[]>([]);
-  const [snoozedCount, setSnoozedCount] = useState(0);
+  const [hidden, setHidden] = useState({ snoozed: 0, quiet: 0 });
+  const [showQuiet, setShowQuiet] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [projectFilter, setProjectFilter] = useState('all');
   const [bucketFilter, setBucketFilter] = useState<'all' | VaultOpenLoopBucket>('all');
@@ -471,17 +470,18 @@ export function LoopsOperationsView({
 
   useEffect(() => {
     void hydrate();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showQuiet]);
 
   async function hydrate() {
     setLoading(true);
     try {
       const [response, countResponse] = await Promise.all([
-        window.vaultAPI.getOpenLoops(),
+        window.vaultAPI.getOpenLoops({ includeQuiet: showQuiet }),
         window.vaultAPI.countOpenLoops(),
       ]);
       if (response.success) setLoops(response.data || []);
-      if (countResponse.success) setSnoozedCount(countResponse.data?.snoozed ?? 0);
+      if (countResponse.success && countResponse.data) setHidden(countResponse.data);
     } finally {
       setLoading(false);
     }
@@ -530,15 +530,13 @@ export function LoopsOperationsView({
       <OpsIntro
         label="Loops"
         title="Open-loop control"
-        text="Every open loop in this vault: memories with next steps, open debugging entries, and dedicated loops."
-        chips={[`${model.metrics.total} open`, `${snoozedCount} snoozed`, `${model.metrics.high} high-priority`, `${model.metrics.stale} stale`]}
+        text="Work that you or an agent marked as unfinished. A loop that nobody touches for 30 days goes quiet: it leaves this list, and nothing is lost."
+        chips={[`${model.metrics.total} open`, `${hidden.snoozed} snoozed`, `${hidden.quiet} quiet`, `${model.metrics.high} high-priority`, `${model.metrics.stale} stale`]}
         onRefresh={() => void hydrate()}
         loading={loading}
       />
 
-      <div className="note-card" role="status">
-        <p>{describeGate(projects, projectFilter)}</p>
-      </div>
+      <FinishedLoopsReview onClosed={() => void hydrate()} onOpenMemory={onOpenMemory} />
 
       <section className="ops-loop-kpi-grid" aria-label="Loop pressure metrics">
         <LoopKpiCard icon={<Gauge size={18} />} label="Visible queue" value={model.metrics.visible} detail={`${model.metrics.total} active loops loaded`} tone="cyan" />
@@ -563,6 +561,16 @@ export function LoopsOperationsView({
                   {bucket === 'all' ? 'All' : bucket}
                 </button>
               ))}
+              {hidden.quiet > 0 ? (
+                <button
+                  type="button"
+                  className={`ops-loop-filter-chip ${showQuiet ? 'active' : ''}`}
+                  aria-pressed={showQuiet}
+                  onClick={() => setShowQuiet((shown) => !shown)}
+                >
+                  {hidden.quiet} quiet
+                </button>
+              ) : null}
             </div>
 
             <div className="ops-loop-filter-row">
@@ -675,10 +683,11 @@ function LoopTicket({
           {nextAction}
         </span>
         <span className="ops-loop-ticket-meta">
-          {loop.kind === 'memory' ? <span><RoutineGlyph routineType={loop.routineType} />{loop.routineType || 'general'}</span> : null}
-          <span>{describeLoopSource(loop).label}</span>
+          <span><RoutineGlyph routineType={loop.routineType} />{loop.routineType || 'general'}</span>
+          <span>{loop.memoryType}</span>
           <span>score {Math.round(loop.score)}</span>
           {loop.recentlyReferenced ? <span>recent</span> : null}
+          {loop.maybeFinishedBy ? <span>maybe finished</span> : null}
           {loop.tags.slice(0, 2).map((tag) => <span key={tag}>#{tag}</span>)}
         </span>
       </span>
@@ -709,7 +718,7 @@ function LoopInspector({
   }
 
   const { loop, staleness, nextAction, signals, pressure } = row;
-  const source = describeLoopSource(loop);
+  const finisher = describeFinisher(loop);
 
   return (
     <aside className={`panel ops-loop-inspector ops-loop-inspector-${loop.bucket}`}>
@@ -732,31 +741,27 @@ function LoopInspector({
         </div>
       </div>
 
-      {source.closesInOneClick ? (
-        <div className="ops-loop-inspector-actions">
-          <button type="button" className="header-button" onClick={() => onOpenMemory?.(loop.itemUid)}>
-            <Eye size={15} />
-            <span>Open</span>
-          </button>
-          <button type="button" className="header-button" onClick={() => void onSnooze(loop)}>
-            <Clock3 size={15} />
-            <span>Snooze 1d</span>
-          </button>
-          <button type="button" className="primary-button" onClick={() => void onResolve(loop)}>
-            <CheckCircle2 size={15} />
-            <span>Resolve fixed</span>
-          </button>
-        </div>
-      ) : null}
-      {source.note ? <div className="note-card"><p>{source.note}</p></div> : null}
+      <div className="ops-loop-inspector-actions">
+        <button type="button" className="header-button" onClick={() => onOpenMemory?.(loop.itemUid)}>
+          <Eye size={15} />
+          <span>Open</span>
+        </button>
+        <button type="button" className="header-button" onClick={() => void onSnooze(loop)}>
+          <Clock3 size={15} />
+          <span>Snooze 1d</span>
+        </button>
+        <button type="button" className="primary-button" onClick={() => void onResolve(loop)}>
+          <CheckCircle2 size={15} />
+          <span>Resolve fixed</span>
+        </button>
+      </div>
+      {finisher ? <div className="note-card"><p>{finisher}</p></div> : null}
       {error ? <p className="error-text" role="alert">{error}</p> : null}
 
       <div className="ops-loop-inspector-grid">
         <LoopInspectorMetric label="Project" value={loop.project} />
-        <LoopInspectorMetric label="Kind" value={source.label} />
-        {loop.kind === 'dedicated'
-          ? <LoopInspectorMetric label="State" value={loop.state.replace(/_/g, ' ')} />
-          : <LoopInspectorMetric label="Routine" value={loop.routineType || 'general'} />}
+        <LoopInspectorMetric label="Memory" value={loop.memoryType} />
+        <LoopInspectorMetric label="Routine" value={loop.routineType || 'general'} />
         <LoopInspectorMetric label="Score" value={String(Math.round(loop.score))} />
       </div>
 

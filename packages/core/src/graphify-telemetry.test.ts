@@ -466,6 +466,7 @@ function memoryPack(): MemoryPack {
     openLoops: [],
     openLoopTotal: 0,
     snoozedLoops: 0,
+    quietLoops: 0,
   };
 }
 
@@ -488,6 +489,7 @@ function memoryItem(overrides: Partial<MemoryItem> = {}): MemoryItem {
     priority: 'normal',
     promoted: false,
     nextSteps: [],
+    openLoop: false,
     relatedItemIds: [],
     relatedFiles: [
       'packages/core/src/vault.ts',

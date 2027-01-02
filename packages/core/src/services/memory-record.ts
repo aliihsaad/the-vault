@@ -31,6 +31,7 @@ export function mapMemoryRow(row: MemoryRow): MemoryItem {
     priority: row.priority as MemoryItem['priority'],
     promoted: row.promoted,
     nextSteps: parseNextSteps(row.nextStepsJson),
+    openLoop: row.openLoop,
     relatedItemIds: parseList(row.relatedItemIdsJson),
     relatedFiles: parseList(row.relatedFilesJson),
     vaultPath: row.vaultPath && locateMemoryFile(row.vaultPath),

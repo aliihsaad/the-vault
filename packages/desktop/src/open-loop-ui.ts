@@ -1,3 +1,8 @@
+import type { OpenLoopListItem, ResolveLoopBatchInput } from '@the-vault/core';
+
+/** Core closes at most this many loops in one call. */
+const LARGEST_BATCH = 100;
+
 export type OpenLoopStalenessTone = 'fresh' | 'watch' | 'stale' | 'critical';
 export type LoopControlRoutineFilter = 'all' | VaultRoutineType | 'none';
 
@@ -73,11 +78,11 @@ export function getOpenLoopStaleness(daysOpen: number): {
 }
 
 export function describeOpenLoopSignals(
-  loop: Pick<VaultOpenLoop, 'kind' | 'routineType' | 'daysOpen' | 'score' | 'recentlyReferenced'>,
+  loop: Pick<VaultOpenLoop, 'routineType' | 'daysOpen' | 'score' | 'recentlyReferenced'>,
 ): string {
   const staleness = getOpenLoopStaleness(loop.daysOpen);
   const signals = [
-    loop.kind === 'dedicated' ? 'dedicated' : loop.routineType || 'general',
+    loop.routineType || 'general',
     staleness.tone === 'fresh' ? 'fresh' : staleness.label.toLowerCase(),
     `score ${loop.score}`,
   ];
@@ -89,47 +94,32 @@ export function describeOpenLoopSignals(
   return signals.join(' - ');
 }
 
-/** Where a loop comes from, and whether the app can close or snooze it with one click. */
-export function describeLoopSource(
-  loop: Pick<VaultOpenLoop, 'kind' | 'reason' | 'memoryType' | 'itemUid'>,
-): { label: string; closesInOneClick: boolean; note: string | null } {
-  if (loop.kind === 'dedicated') {
-    return {
-      label: 'dedicated',
-      closesInOneClick: false,
-      note: `This is a dedicated loop. Closing it takes evidence and snoozing it takes approval, so ask your agent to do it. Its ID is ${loop.itemUid}.`,
-    };
-  }
-
-  return {
-    label: loop.memoryType ?? 'memory',
-    closesInOneClick: true,
-    note: loop.reason === 'debugging'
-      ? 'This debugging entry has no next step. If the fix is finished, resolve it.'
-      : null,
-  };
+/** Only a hint: a later memory links to the loop, and nobody checked whether it finished it. */
+export function describeFinisher({ maybeFinishedBy }: Pick<VaultOpenLoop, 'maybeFinishedBy'>): string | null {
+  return maybeFinishedBy && `"${maybeFinishedBy.title}" may have finished this.`;
 }
 
-/** What the project gate does right now for the projects on screen. */
-export function describeGate(
-  projects: Array<Pick<VaultProject, 'name' | 'lifecycleState'>>,
-  projectFilter: string,
-): string {
-  const inView = projectFilter === 'all' ? projects : projects.filter((project) => project.name === projectFilter);
-  const gated = inView.filter((project) => project.lifecycleState === 'gate_active').map((project) => project.name);
+/** Closes these loops as fixed, and records in each one which memory finished it. */
+export function closingBatches(loops: Array<Pick<OpenLoopListItem, 'itemUid' | 'maybeFinishedBy'>>): ResolveLoopBatchInput[] {
+  const items = loops.map(({ itemUid, maybeFinishedBy }) => ({
+    itemUid,
+    outcome: 'fixed' as const,
+    ...(maybeFinishedBy ? { resolutionNote: `Finished by "${maybeFinishedBy.title}" (${maybeFinishedBy.itemUid}).` } : {}),
+  }));
+  const batches: ResolveLoopBatchInput[] = [];
+  for (let start = 0; start < items.length; start += LARGEST_BATCH) batches.push({ items: items.slice(start, start + LARGEST_BATCH) });
+  return batches;
+}
 
-  if (gated.length > 0) {
-    return `The project gate is on in ${gated.join(', ')}: agents are asked to finish ${gated.length === 1 ? 'its' : 'their'} dedicated loops before other work.`;
-  }
-  return projectFilter === 'all'
-    ? 'The project gate is off in every project.'
-    : `The project gate is off in ${projectFilter}.`;
+export function describeClosing({ closed, problems }: { closed: number; problems: string[] }): string {
+  const done = `${closed} ${closed === 1 ? 'loop is' : 'loops are'} closed.`;
+  if (problems.length === 0) return done;
+  return `${done} ${problems.length} ${problems.length === 1 ? 'is' : 'are'} not: ${[...new Set(problems)].join(' ')}`;
 }
 
 export function buildOpenLoopFocusList(loops: VaultOpenLoop[], limit = 3): VaultOpenLoop[] {
   return loops
-    .filter((loop) => loop.bucket === 'high')
-    .slice()
+    .filter((loop) => loop.bucket === 'high' && loop.maybeFinishedBy === null)
     .sort((left, right) => {
       if (right.score !== left.score) return right.score - left.score;
       return right.daysOpen - left.daysOpen;
@@ -137,16 +127,8 @@ export function buildOpenLoopFocusList(loops: VaultOpenLoop[], limit = 3): Vault
     .slice(0, limit);
 }
 
-export function getOpenLoopNextAction(loop: Pick<VaultOpenLoop, 'nextSteps' | 'routineType'>): string {
-  if (loop.nextSteps.length > 0) {
-    return loop.nextSteps[0];
-  }
-
-  if (loop.routineType === 'debugging') {
-    return 'Reproduce or resolve this debugging thread';
-  }
-
-  return 'Decide whether this loop is still active';
+export function getOpenLoopNextAction(loop: Pick<VaultOpenLoop, 'nextSteps'>): string {
+  return loop.nextSteps[0] ?? 'Decide whether this loop is still active';
 }
 
 export function getOpenLoopPressure(loop: Pick<VaultOpenLoop, 'bucket' | 'daysOpen' | 'score'>): number {
@@ -184,6 +166,11 @@ export function buildLoopControlModel(
       pressure: getOpenLoopPressure(loop),
     }))
     .sort((left, right) => {
+      const looksFinished = Number(left.loop.maybeFinishedBy !== null) - Number(right.loop.maybeFinishedBy !== null);
+      if (looksFinished !== 0) {
+        return looksFinished;
+      }
+
       const bucketOrder: Record<VaultOpenLoopBucket, number> = { high: 0, medium: 1, low: 2 };
       if (bucketOrder[left.loop.bucket] !== bucketOrder[right.loop.bucket]) {
         return bucketOrder[left.loop.bucket] - bucketOrder[right.loop.bucket];

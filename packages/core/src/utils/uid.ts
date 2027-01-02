@@ -32,18 +32,6 @@ export function generateProjectUid(): string {
   return `vpr_${nanoid(16)}`;
 }
 
-export function generateLoopUid(): string {
-  return `vl_${nanoid(16)}`;
-}
-
-export function generateLoopEventUid(): string {
-  return `vle_${nanoid(16)}`;
-}
-
-export function generateEvidenceUid(): string {
-  return `ve_${nanoid(16)}`;
-}
-
 export function generateProjectEventUid(): string {
   return `vpe_${nanoid(16)}`;
 }
@@ -54,10 +42,6 @@ export function generateApprovalRequestUid(): string {
 
 export function generateApprovalUid(): string {
   return `va_${nanoid(16)}`;
-}
-
-export function generateGateEventUid(): string {
-  return `vge_${nanoid(16)}`;
 }
 
 export function generateInstallationActorUid(): string {

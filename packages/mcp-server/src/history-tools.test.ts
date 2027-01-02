@@ -125,7 +125,7 @@ it('shows the text of a memory once', async () => {
 
 it('logs every change under the name of the client', async () => {
   const uids: string[] = [];
-  for (const title of ['A', 'B', 'C', 'D', 'E']) uids.push((await server.save(title, { next_steps: ['Ship it'] })).item_uid);
+  for (const title of ['A', 'B', 'C', 'D', 'E']) uids.push((await server.openLoop(title)).item_uid);
   const [a, b, c, d, e] = uids;
   await update(a!, { priority: 'high' });
   await server.call('vault_promote_memory', { item_uid: b });

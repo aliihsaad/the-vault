@@ -43,12 +43,13 @@ export const memoryItems = sqliteTable(
     accessCount: integer('access_count').notNull().default(0),
     // Times the memory was opened or really matched a question.
     useCount: integer('use_count').notNull().default(0),
-    // Open-loops snooze: if set and in the future, the item is hidden from
-    // the open-loops panel. Filter-only — no schema impact on recall.
+    // Until then an open loop is left out of the lists.
     snoozedUntil: text('snoozed_until'),
     // Resolution outcome: set by vault_resolve_loop. One of fixed, won't_fix,
     // obsolete, duplicate. Null until the loop is closed.
     outcome: text('outcome'),
+    // Someone said that this must be finished later.
+    openLoop: integer('open_loop', { mode: 'boolean' }).notNull().default(false),
   },
   (table) => [
     index('idx_memory_items_project').on(table.project),
@@ -61,6 +62,7 @@ export const memoryItems = sqliteTable(
     index('idx_memory_items_updated_at').on(table.updatedAt),
     index('idx_memory_items_snoozed_until').on(table.snoozedUntil),
     index('idx_memory_items_outcome').on(table.outcome),
+    index('idx_memory_items_open_loop').on(table.openLoop),
   ],
 );
 
@@ -361,80 +363,6 @@ export const evidencePolicies = sqliteTable('evidence_policies', {
   updatedAt: text('updated_at').notNull(),
 });
 
-export const openLoops = sqliteTable(
-  'open_loops',
-  {
-    id: integer('id').primaryKey({ autoIncrement: true }),
-    loopUid: text('loop_uid').unique().notNull(),
-    projectUid: text('project_uid').notNull(),
-    title: text('title').notNull(),
-    commitment: text('commitment').notNull(),
-    deferredReason: text('deferred_reason').notNull(),
-    ownerKind: text('owner_kind').notNull(),
-    ownerReference: text('owner_reference').notNull(),
-    immediateNextAction: text('immediate_next_action').notNull(),
-    triggerKind: text('trigger_kind').notNull(),
-    triggerValue: text('trigger_value').notNull(),
-    currentEvidenceSummary: text('current_evidence_summary').notNull(),
-    closureCriteria: text('closure_criteria').notNull(),
-    evidenceJson: text('evidence_json').notNull().default('[]'),
-    state: text('state').notNull().default('open'),
-    terminalOutcome: text('terminal_outcome'),
-    priority: text('priority').notNull(),
-    blockingScope: text('blocking_scope').notNull().default('project'),
-    dedupeKey: text('dedupe_key').notNull(),
-    sourceMemoryUid: text('source_memory_uid'),
-    sourceTaskUid: text('source_task_uid'),
-    sourceSessionUid: text('source_session_uid'),
-    sourceHandoffUid: text('source_handoff_uid'),
-    externalReference: text('external_reference'),
-    sourceContextJson: text('source_context_json').notNull(),
-    creatingActorUid: text('creating_actor_uid').notNull(),
-    creatingActorKind: text('creating_actor_kind').notNull(),
-    resumeState: text('resume_state'),
-    snoozedUntil: text('snoozed_until'),
-    dependencyTrigger: text('dependency_trigger'),
-    resolutionNote: text('resolution_note'),
-    resolvedAt: text('resolved_at'),
-    version: integer('version').notNull().default(1),
-    createdAt: text('created_at').notNull(),
-    updatedAt: text('updated_at').notNull(),
-  },
-  (table) => [
-    index('idx_open_loops_project_state').on(table.projectUid, table.state),
-    index('idx_open_loops_snooze_expiry').on(table.snoozedUntil),
-    index('idx_open_loops_owner').on(table.ownerKind, table.ownerReference),
-    index('idx_open_loops_priority').on(table.priority),
-    index('idx_open_loops_trigger').on(table.triggerKind, table.triggerValue),
-  ],
-);
-
-export const loopEvents = sqliteTable(
-  'loop_events',
-  {
-    id: integer('id').primaryKey({ autoIncrement: true }),
-    eventUid: text('event_uid').unique().notNull(),
-    loopUid: text('loop_uid').notNull(),
-    idempotencyKey: text('idempotency_key').unique().notNull(),
-    eventType: text('event_type').notNull(),
-    actorUid: text('actor_uid').notNull(),
-    actorKind: text('actor_kind').notNull(),
-    authorizationPolicyUid: text('authorization_policy_uid'),
-    authorizationPolicyVersion: integer('authorization_policy_version'),
-    previousState: text('previous_state'),
-    nextState: text('next_state'),
-    payloadJson: text('payload_json').notNull().default('{}'),
-    evidenceReferencesJson: text('evidence_references_json').notNull().default('[]'),
-    resultJson: text('result_json').notNull(),
-    correlationUid: text('correlation_uid'),
-    createdAt: text('created_at').notNull(),
-  },
-  (table) => [
-    index('idx_loop_events_loop').on(table.loopUid, table.createdAt),
-    index('idx_loop_events_type').on(table.eventType),
-  ],
-);
-
 export const approvalRequests = sqliteTable(
   'approval_requests',
   {
@@ -510,29 +438,6 @@ export const projectEvents = sqliteTable(
   (table) => [
     index('idx_project_events_project').on(table.projectUid, table.createdAt),
     index('idx_project_events_type').on(table.eventType),
-  ],
-);
-
-export const gateEvents = sqliteTable(
-  'gate_events',
-  {
-    id: integer('id').primaryKey({ autoIncrement: true }),
-    eventUid: text('event_uid').unique().notNull(),
-    projectUid: text('project_uid').notNull(),
-    relatedLoopUid: text('related_loop_uid'),
-    idempotencyKey: text('idempotency_key').unique().notNull(),
-    workIntent: text('work_intent').notNull(),
-    actorUid: text('actor_uid').notNull(),
-    actorKind: text('actor_kind').notNull(),
-    decision: text('decision').notNull(),
-    reasonCode: text('reason_code').notNull(),
-    blockerUidsJson: text('blocker_uids_json').notNull().default('[]'),
-    resultJson: text('result_json').notNull(),
-    createdAt: text('created_at').notNull(),
-  },
-  (table) => [
-    index('idx_gate_events_project').on(table.projectUid, table.createdAt),
-    index('idx_gate_events_decision').on(table.decision),
   ],
 );
 

@@ -59,5 +59,5 @@ it('sends nothing to a provider, whatever older versions were told', async () =>
 it('offers no tools for work that Vault no longer does', async () => {
   const names = (await server.client.listTools()).tools.map(({ name }) => name);
   expect(names.filter((name) => /task|summary|provider|model|image/.test(name))).toEqual([]);
-  expect(names).toHaveLength(47);
+  expect(names).toHaveLength(34);
 });

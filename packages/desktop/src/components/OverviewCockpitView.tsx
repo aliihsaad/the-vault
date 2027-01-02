@@ -95,7 +95,6 @@ export function OverviewCockpitView({
         logsResponse,
         recallLogsResponse,
         proposalsResponse,
-        snoozesResponse,
         pendingDeleteResponse,
         momentumResponse,
         openLoopsResponse,
@@ -105,7 +104,6 @@ export function OverviewCockpitView({
         window.vaultAPI.getRecentLogs(OVERVIEW_TELEMETRY_LOG_LIMIT, { dateFrom: getOverviewTelemetryDateFrom() }),
         window.vaultAPI.getRecentLogs(RECALL_ANALYTICS_LOG_LIMIT, { actionType: 'recall', dateFrom: getRecallAnalyticsDateFrom() }),
         window.vaultAPI.listProjectProposals({ status: 'pending' }),
-        window.vaultAPI.listSnoozeRequests(),
         window.vaultAPI.findMemory(buildPendingDeleteReviewQuery()),
         window.vaultAPI.getProjectsMomentum(),
         window.vaultAPI.getOpenLoops(),
@@ -115,7 +113,7 @@ export function OverviewCockpitView({
       if (latestResponse.success) setLatest(latestResponse.data || []);
       if (logsResponse.success) setLogs(logsResponse.data || []);
       if (recallLogsResponse.success) setRecallLogs(recallLogsResponse.data || []);
-      if (proposalsResponse.success) setPendingProposalCount((proposalsResponse.data?.length ?? 0) + (snoozesResponse.data?.length ?? 0));
+      if (proposalsResponse.success) setPendingProposalCount(proposalsResponse.data?.length ?? 0);
       if (pendingDeleteResponse.success) setPendingDeleteCount(pendingDeleteResponse.data?.length || 0);
       if (momentumResponse.success) setMomentum(momentumResponse.data || []);
       if (openLoopsResponse.success) setOpenLoops(openLoopsResponse.data || []);
@@ -286,7 +284,7 @@ export function OverviewCockpitView({
           <PanelTitle
             icon={<ListChecks size={18} />}
             title="Open loop control"
-            subtitle="Next actions from memories and dedicated loops"
+            subtitle="What to do next"
             actionLabel="Open Loops"
             onAction={() => onNavigate?.('loops')}
           />
@@ -299,7 +297,7 @@ export function OverviewCockpitView({
                   key={loop.itemUid}
                   type="button"
                   className={`cockpit-loop-row cockpit-loop-${loop.bucket}`}
-                  onClick={() => (loop.kind === 'memory' ? onOpenMemory?.(loop.itemUid) : onNavigate?.('loops'))}
+                  onClick={() => onOpenMemory?.(loop.itemUid)}
                 >
                   <span className="cockpit-loop-pressure">{loop.bucket}</span>
                   <span className="cockpit-loop-copy">

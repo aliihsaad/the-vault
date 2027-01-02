@@ -7,16 +7,16 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { Vault, slugify, MEMORY_TYPES, ROUTINE_TYPES, STATUS_INPUT_VALUES, PRIORITY_VALUES, SOURCE_APPS, PROPOSAL_STATUSES, PROPOSAL_TYPES, PROJECT_LINK_TYPES, OUTCOME_VALUES, MEMORY_CONTENT_MAX_CHARS, type MemoryItem } from '@the-vault/core';
+import { Vault, isOpenLoop, slugify, LOOP_QUIET_DAYS, MEMORY_TYPES, ROUTINE_TYPES, STATUS_INPUT_VALUES, PRIORITY_VALUES, SOURCE_APPS, PROPOSAL_STATUSES, PROPOSAL_TYPES, PROJECT_LINK_TYPES, OUTCOME_VALUES, MEMORY_CONTENT_MAX_CHARS, type MemoryItem } from '@the-vault/core';
 import { clientName } from './actor.js';
 import { registerConfirmedTools } from './confirmed-tools.js';
 import { registerHistoryTools } from './history-tools.js';
 import { fileState, memoryNotFound, repeatedSave } from './memory-replies.js';
 import { registerGraphifyMcpTools } from './graphify-tools.js';
 import { briefMemory, briefSteps, LEFT_OUT, memoryLine, nameMemory, otherProject, shorten } from './memory-rows.js';
-import { describeRecall, gateNote, OTHER_WORDS, possiblyReplaced } from './recall-replies.js';
-import { registerOpenLoopsV2McpTools } from './open-loops-v2-tools.js';
-import { closingStepsFrom, describeSavedLoop, howToCloseDedicatedLoop, loopIdentity } from './loop-replies.js';
+import { describeRecall, OTHER_WORDS, possiblyReplaced } from './recall-replies.js';
+import { loopState, possiblyClosed } from './loop-replies.js';
+import { registerProjectTypeTools } from './project-type-tools.js';
 import { requireTypedProjectForAgentWrite } from './project-admission.js';
 import { registerStrictly } from './register-tool.js';
 import { RETIRED_FIELDS } from './retired-fields.js';
@@ -60,6 +60,8 @@ registerStrictly(server, openVault, RETIRED_FIELDS);
 const LOOPS_PER_PAGE = 20;
 /** Said once for saving and once for updating. */
 const SUPERSEDES = 'IDs of older memories of the same project that this one takes the place of. Recall then shows this one instead of them, and names them. They keep their text and status';
+const OPEN_LOOP = 'true only when this has to be finished later: the user said so, or work stops here and is not done. '
+  + 'It needs next_steps that say what is left, and shows up at every session start until it is closed. Leave it out for ideas and nice-to-haves';
 const CREATED_FROM = 'Only include items created from this date (2026-12-31, local time) or timestamp on';
 const CREATED_TO = 'Only include items created up to and including this date (2026-12-31, local time) or timestamp';
 
@@ -68,7 +70,7 @@ const CREATED_TO = 'Only include items created up to and including this date (20
 // ============================================================================
 server.tool(
   'vault_save_memory',
-  'Save a structured memory item to an existing, classified Vault project. If the project does not exist, ask the user, then call vault_create_project. The reply says when the memory now counts as an open loop, and which older memories it may_replace: ones that say nearly the same, or older decisions about the same thing. Saving the same memory again is safe: the reply says already_saved and nothing is added twice.',
+  'Save a structured memory item to an existing, classified Vault project. If the project does not exist, ask the user, then call vault_create_project. The reply says which older memories it may_replace (ones that say nearly the same, or older decisions about the same thing) and which open loops, among those it links to, it may_close. Saving the same memory again is safe: the reply says already_saved and nothing is added twice.',
   {
     title: z.string().describe('Human-readable title for the memory item'),
     project: z.string().describe('Project name this memory belongs to (always honoured; project_suggestion flags related files that point elsewhere)'),
@@ -79,18 +81,19 @@ server.tool(
     keywords: z.array(z.string()).optional().describe('3-8 search-friendly terms'),
     tags: z.array(z.string()).optional().describe('Classification labels'),
     routine_type: z.enum(ROUTINE_TYPES).optional().describe('Type of work: debugging, planning, implementation, etc.'),
-    status: z.enum(STATUS_INPUT_VALUES).optional().describe('Lifecycle state (default: active). Save finished debugging work as "resolved", or it counts as an open loop. "promoted" saves an active memory with the promoted flag set; use it only when the user asked for that'),
+    status: z.enum(STATUS_INPUT_VALUES).optional().describe('Lifecycle state (default: active). "promoted" saves an active memory with the promoted flag set; use it only when the user asked for that'),
     priority: z.enum(PRIORITY_VALUES).optional().describe('Importance level (default: normal)'),
     source_app: z.enum(SOURCE_APPS).optional().describe('Which client created this (auto-detected if omitted)'),
     source_session_id: z.string().optional().describe('ID of the client session this comes from (CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID). Leave it out when there is none; never invent one'),
-    next_steps: z.array(z.string()).optional().describe('Outstanding follow-up actions. They make this memory an open loop until it is closed with vault_resolve_loop'),
+    next_steps: z.array(z.string()).optional().describe('What could be done next. This is only text, unless open_loop is set'),
+    open_loop: z.boolean().optional().describe(OPEN_LOOP),
     related_item_ids: z.array(z.string()).optional().describe('UIDs of related memory items'),
     related_files: z.array(z.string()).optional().describe('File paths related to this memory'),
     supersedes: z.array(z.string()).optional().describe(SUPERSEDES),
   },
   async (args) => {
     try {
-      const project = requireTypedProjectForAgentWrite(vault, args.project);
+      requireTypedProjectForAgentWrite(vault, args.project);
       const result = vault.saveMemory({
         title: args.title,
         project: args.project,
@@ -107,6 +110,7 @@ server.tool(
         sourceApp: args.source_app ?? detectSourceApp(server.server.getClientVersion()?.name),
         sourceSessionId: args.source_session_id,
         nextSteps: args.next_steps,
+        openLoop: args.open_loop,
         relatedItemIds: args.related_item_ids,
         relatedFiles: args.related_files,
         supersedes: args.supersedes,
@@ -126,9 +130,9 @@ server.tool(
             message: result.message,
             ...repeatedSave(result),
             ...fileState(result),
+            open_loop: isOpenLoop(result.item),
             ...possiblyReplaced(result),
-            open_loop: result.openLoop,
-            ...(result.openLoop ? { open_loop_note: describeSavedLoop(result.openLoop, project) } : {}),
+            ...possiblyClosed(result),
             ...(result.projectSuggestion ? { project_suggestion: result.projectSuggestion } : {}),
           }),
         }],
@@ -201,7 +205,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_recall_context',
-  'Find the memories that answer a question, or with only a project, what to start a session with. gate_note, if it is there, says what the user wants finished before other work. Vault looks for words, in every part of a memory, so put other words for the same thing in keywords. '
+  'Find the memories that answer a question, or with only a project, what to start a session with. Vault looks for words, in every part of a memory, so put other words for the same thing in keywords. '
   + 'match says whether there is an answer. strong: the first result most likely answers it and comes in full, with a summary, and with a passage where its full text says more, word for word. weak: nothing clearly answers it, match_note says what is missing, and left_out counts results with next to nothing of the question. none: no memory has any of the words. '
   + 'An excerpt only helps you judge whether a result is worth opening, and the others are one line each. full_text_chars is how long the full text is. replaces names older memories that a result took the place of. cross_project_matches are clear matches from other projects. open_loops_total counts the open loops, and a recall with only a project names the most urgent ones. '
   + LEFT_OUT,
@@ -227,7 +231,7 @@ server.tool(
       return {
         content: [{
           type: 'text' as const,
-          text: JSON.stringify({ ...gateNote(pack), ...describeRecall(pack, args.project) }),
+          text: JSON.stringify(describeRecall(pack, args.project)),
         }],
       };
     } catch (error) {
@@ -300,7 +304,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_update_memory',
-  'Change an existing memory item, or snooze its open loop. Send only what changes; a list replaces the whole list. Vault keeps the version before (vault_get_memory_history).',
+  'Change an existing memory item, make it an open loop, or snooze its loop. Send only what changes; a list replaces the whole list. Vault keeps the version before (vault_get_memory_history).',
   {
     item_uid: z.string().describe('The unique ID of the memory item to update'),
     title: z.string().min(1).optional().describe('New title'),
@@ -313,6 +317,7 @@ server.tool(
     tags: z.array(z.string()).optional().describe('New tags'),
     keywords: z.array(z.string()).optional().describe('New keywords'),
     next_steps: z.array(z.string()).optional().describe('New next steps'),
+    open_loop: z.boolean().optional().describe(`${OPEN_LOOP}. false takes it off the list without closing it`),
     routine_type: z.enum(ROUTINE_TYPES).optional().describe('New type of work'),
     related_item_ids: z.array(z.string()).optional().describe('New list of related memory UIDs'),
     related_files: z.array(z.string()).optional().describe('New list of related file paths'),
@@ -332,6 +337,7 @@ server.tool(
         tags: args.tags,
         keywords: args.keywords,
         nextSteps: args.next_steps,
+        openLoop: args.open_loop,
         routineType: args.routine_type,
         relatedItemIds: args.related_item_ids,
         relatedFiles: args.related_files,
@@ -347,6 +353,7 @@ server.tool(
             item_uid: updated.itemUid,
             status: updated.status,
             promoted: updated.promoted,
+            open_loop: isOpenLoop(updated),
             snoozed_until: updated.snoozedUntil,
             older_versions: vault.getMemoryHistory(updated.itemUid)?.versions.length ?? 0,
             message: `Updated: ${updated.title}`,
@@ -427,7 +434,8 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_list_open_loops',
-  'List every open loop, of both kinds: memories with next steps or unfinished debugging work, and dedicated loops. Each entry says which tool closes it. Snoozed loops are counted but left out unless include_snoozed is set. total says how many there are, and has_more whether offset brings more of them.',
+  'List open loops: memories that someone marked as work to finish later. Close one with vault_resolve_loop. maybe_finished_by names a later memory that may have finished it: check before you suggest closing it. '
+  + `Snoozed loops and quiet ones (untouched for ${LOOP_QUIET_DAYS} days) are counted but left out. total says how many there are, and has_more whether offset brings more of them.`,
   {
     project: z.string().optional().describe('Filter by project'),
     tags: z.array(z.string()).optional().describe('Require all listed tags, case-insensitive'),
@@ -435,6 +443,8 @@ server.tool(
     created_from: z.string().optional().describe(CREATED_FROM),
     created_to: z.string().optional().describe(CREATED_TO),
     include_snoozed: z.boolean().optional().describe('Also list snoozed loops (default: false)'),
+    include_quiet: z.boolean().optional().describe('Also list quiet loops (default: false)'),
+    maybe_finished: z.boolean().optional().describe('Only loops that a later memory may have finished (default: false)'),
     limit: z.number().int().min(1).max(1000).optional().describe(`Max results (default: ${LOOPS_PER_PAGE}, max: 1000)`),
     offset: z.number().int().min(0).optional().describe('Pagination offset (default: 0)'),
   },
@@ -447,6 +457,8 @@ server.tool(
         createdFrom: args.created_from,
         createdTo: args.created_to,
         includeSnoozed: args.include_snoozed,
+        includeQuiet: args.include_quiet,
+        maybeFinished: args.maybe_finished,
         limit: args.limit ?? LOOPS_PER_PAGE,
         offset: args.offset,
       });
@@ -455,9 +467,9 @@ server.tool(
         content: [{
           type: 'text' as const,
           text: JSON.stringify({
-            source: result.source,
             total: result.total,
             snoozed: result.snoozed,
+            quiet: result.quiet,
             limit: result.limit,
             offset: result.offset,
             has_more: result.hasMore,
@@ -466,7 +478,7 @@ server.tool(
               item_uid: item.itemUid,
               title: item.title,
               ...otherProject(item.project, args.project),
-              ...loopIdentity(item),
+              ...loopState(item),
               ...(item.priority === 'normal' ? {} : { priority: item.priority }),
               next_steps: briefSteps(item.nextSteps),
               created_at: item.createdAt,
@@ -485,7 +497,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_count_open_loops',
-  'Count every open loop, of both kinds, exactly as vault_list_open_loops lists them. Also says how many are snoozed.',
+  'Count open loops as vault_list_open_loops lists them, and how many are snoozed or quiet.',
   {
     project: z.string().optional().describe('Filter by project'),
     tags: z.array(z.string()).optional().describe('Require all listed tags, case-insensitive'),
@@ -493,6 +505,8 @@ server.tool(
     created_from: z.string().optional().describe(CREATED_FROM),
     created_to: z.string().optional().describe(CREATED_TO),
     include_snoozed: z.boolean().optional().describe('Also count snoozed loops in the totals (default: false)'),
+    include_quiet: z.boolean().optional().describe('Also count quiet loops in the totals (default: false)'),
+    maybe_finished: z.boolean().optional().describe('Only loops that a later memory may have finished (default: false)'),
     by_project: z.boolean().optional().describe('Include counts grouped by project'),
   },
   async (args) => {
@@ -504,6 +518,8 @@ server.tool(
         createdFrom: args.created_from,
         createdTo: args.created_to,
         includeSnoozed: args.include_snoozed,
+        includeQuiet: args.include_quiet,
+        maybeFinished: args.maybe_finished,
         byProject: args.by_project,
       });
 
@@ -511,10 +527,9 @@ server.tool(
         content: [{
           type: 'text' as const,
           text: JSON.stringify({
-            source: result.source,
             total: result.total,
             snoozed: result.snoozed,
-            by_kind: result.byKind,
+            quiet: result.quiet,
             by_project: result.byProject,
             generated_at: result.generatedAt,
           }),
@@ -531,7 +546,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_resolve_loop_batch',
-  'Close several memory loops at once, after the user confirmed them. Those that cannot be closed are listed with the reason. Dedicated loops are refused with the steps that close them.',
+  'Close several open loops at once, after the user confirmed them. Those that cannot be closed are listed with the reason.',
   {
     items: z.array(z.object({
       item_uid: z.string().min(1).max(200).describe('Memory item UID to resolve'),
@@ -553,14 +568,12 @@ server.tool(
         content: [{
           type: 'text' as const,
           text: JSON.stringify({
-            source: 'legacy_memory_items',
             requested: result.requested,
             resolved: result.resolved,
             failed: result.failed.map((failure) => ({
               item_uid: failure.itemUid,
               reason: failure.reason,
               message: failure.message,
-              ...(failure.closure ? howToCloseDedicatedLoop(failure.closure) : {}),
             })),
             generated_at: result.generatedAt,
           }),
@@ -580,7 +593,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_resolve_loop',
-  'Close a memory loop after the user confirmed it is done: sets the status to resolved and records the outcome. A dedicated loop (vl_...) is refused with the steps that close it.',
+  'Close an open loop after the user confirmed it is done: sets the status to resolved and records the outcome.',
   {
     item_uid: z.string().describe('The unique ID of the memory item to resolve'),
     outcome: z.enum(OUTCOME_VALUES).describe('Resolution outcome: fixed, wont_fix, obsolete, or duplicate'),
@@ -599,7 +612,6 @@ server.tool(
           type: 'text' as const,
           text: JSON.stringify({
             success: true,
-            source: 'legacy_memory_items',
             item_uid: resolved.itemUid,
             status: resolved.status,
             outcome: resolved.outcome,
@@ -609,8 +621,7 @@ server.tool(
         }],
       };
     } catch (error) {
-      const steps = closingStepsFrom(error);
-      return toolError(steps ?? error);
+      return toolError(error);
     }
   },
 );
@@ -646,7 +657,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_list_projects',
-  'List all known Vault projects with slug, description, type, version, ID, gate state and memory count. Call this BEFORE creating a memory under a new project name to verify the canonical name and avoid casing/slug drift (e.g. "Whisphry" vs "whisphry").',
+  'List all known Vault projects with slug, description, type, version, ID and memory count. Call this BEFORE creating a memory under a new project name to verify the canonical name and avoid casing/slug drift (e.g. "Whisphry" vs "whisphry").',
   {},
   async () => {
     try {
@@ -662,8 +673,6 @@ server.tool(
               description: p.description && shorten(p.description, 160),
               project_uid: p.projectUid,
               project_type: p.projectType,
-              lifecycle_state: p.lifecycleState,
-              gate_active: p.lifecycleState === 'gate_active',
               version: p.version,
               memory_count: p.memoryCount ?? 0,
               ...(p.relationships?.length ? {
@@ -690,7 +699,7 @@ server.tool(
 // ============================================================================
 server.tool(
   'vault_get_project_briefing',
-  'Get a curated briefing for a project: gate_note if its gate is on, key knowledge (promoted and canonical memories, and for a brain its other memories too), promoted decisions, active plans, recent summaries and handoffs, and proactive context. totals says how many each section holds in all. Memories that were replaced by a newer one are left out, and replaced_left_out says how many. A memory that is in several sections is described in the first and only named in the others. Ideal for session start. ' + LEFT_OUT,
+  'Get a curated briefing for a project: key knowledge (promoted and canonical memories, and for a brain its other memories too), promoted decisions, active plans, recent summaries and handoffs, and proactive context. totals says how many each section holds in all. Memories that were replaced by a newer one are left out, and replaced_left_out says how many. A memory that is in several sections is described in the first and only named in the others. Ideal for session start. ' + LEFT_OUT,
   {
     project: z.string().describe('Project name'),
     keywords: z.array(z.string()).optional().describe('Session keywords for proactive context surfacing'),
@@ -715,7 +724,6 @@ server.tool(
         content: [{
           type: 'text' as const,
           text: JSON.stringify({
-            ...gateNote(briefing),
             project: briefing.project,
             key_knowledge: briefing.keyKnowledge.map(once),
             promoted_decisions: briefing.promotedDecisions.map(once),
@@ -858,7 +866,7 @@ server.tool(
 
 registerConfirmedTools(server, vault, briefProposal);
 registerHistoryTools(server, vault);
-registerOpenLoopsV2McpTools(server, vault);
+registerProjectTypeTools(server, vault);
 registerGraphifyMcpTools(server, vault);
 
 // ============================================================================

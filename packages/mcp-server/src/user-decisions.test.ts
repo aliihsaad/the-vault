@@ -58,41 +58,6 @@ async function memory(projectName: string, title: string): Promise<string> {
   return item_uid;
 }
 
-async function loop(projectUid: string, title: string): Promise<{ loopUid: string; version: number }> {
-  const created = await server.call('vault_create_open_loop', {
-    project_uid: projectUid,
-    title,
-    commitment: 'Ship it.',
-    deferred_reason: 'Waiting for the keys.',
-    owner_kind: 'user',
-    owner_reference: 'owner',
-    immediate_next_action: 'Ask for the keys',
-    trigger_kind: 'dependency',
-    trigger_value: 'Keys arrive',
-    current_evidence_summary: 'Built, not live.',
-    closure_criteria: 'A paid test order.',
-    priority: 'high',
-    dedupe_key: title,
-    source_context: { origin: 'test' },
-    idempotency_key: `create ${title}`,
-  });
-  return created.loop;
-}
-
-async function gatedProject(name: string): Promise<{ uid: string; version: number }> {
-  const { uid, version } = await project(name);
-  await server.call('vault_transition_project_lifecycle', {
-    project: name,
-    next_state: 'gate_active',
-    reason: 'Finish open work first.',
-    evidence: [{ kind: 'read_back', reference: 'vault', description: 'Checked.' }],
-    expected_version: version,
-    idempotency_key: `gate on ${name}`,
-  });
-  await loop(uid, `${name} checkout`);
-  return find(name);
-}
-
 function suggest(projectName: string, uid: string): void {
   server.sql(
     `INSERT INTO project_proposals (proposal_uid, project, proposal_type, payload_json, rationale, status, evidence_item_uids_json, created_by, created_at, updated_at)
@@ -149,58 +114,6 @@ const ACTIONS: Action[] = [
         args: { proposal_uid: `prop_${name}` },
         isDone: async () => (await find(name)).description === 'Takes payments.',
         change: async () => server.sql('UPDATE project_proposals SET status = ? WHERE proposal_uid = ?', 'superseded', `prop_${name}`),
-      };
-    },
-  },
-  {
-    name: 'snoozing a dedicated loop',
-    tool: 'vault_request_loop_snooze',
-    yes: 'Yes, snooze it',
-    no: 'No, keep it open',
-    unchanged: 'The loop was not snoozed.',
-    async prepare(name) {
-      const { uid } = await project(name);
-      const { loopUid, version } = await loop(uid, `${name} checkout`);
-      return {
-        args: { loop_uid: loopUid, reason: 'The bank is closed.', snoozed_until: '2099-01-01', expected_version: version, idempotency_key: `snooze ${name}` },
-        isDone: async () => (await server.call('vault_get_open_loop', { loop_uid: loopUid })).item.state === 'snoozed',
-        change: async () => server.call('vault_add_loop_evidence', {
-          loop_uid: loopUid,
-          evidence: [{ kind: 'read_back', reference: 'vault', description: 'Checked.' }],
-          current_evidence_summary: 'The keys arrived.',
-          expected_version: (await server.call('vault_get_open_loop', { loop_uid: loopUid })).item.version,
-          idempotency_key: `evidence ${name}`,
-        }),
-      };
-    },
-  },
-  {
-    name: 'turning a gate off',
-    tool: 'vault_transition_project_lifecycle',
-    yes: 'Yes, turn it off',
-    no: 'No, keep it on',
-    unchanged: 'The gate is still on.',
-    async prepare(name) {
-      const { uid, version } = await gatedProject(name);
-      return {
-        args: { project: name, next_state: 'shadow', reason: 'In the way.', expected_version: version, idempotency_key: `gate off ${name}` },
-        isDone: async () => (await find(name)).lifecycle_state !== 'gate_active',
-        change: () => loop(uid, `${name} refunds`),
-      };
-    },
-  },
-  {
-    name: 'bypassing a gate',
-    tool: 'vault_evaluate_project_gate',
-    yes: 'Yes, let it through',
-    no: 'No, respect the gate',
-    unchanged: 'The gate still applies.',
-    async prepare(name) {
-      const { uid } = await gatedProject(name);
-      return {
-        args: { project_uid: uid, work_intent: 'urgent_safety', idempotency_key: `bypass ${name}` },
-        isDone: async () => server.rows('SELECT 1 FROM gate_events WHERE project_uid = ? AND work_intent = ?', uid, 'urgent_safety').length > 0,
-        change: () => loop(uid, `${name} refunds`),
       };
     },
   },
@@ -314,13 +227,7 @@ describe('a client that cannot ask', () => {
       .toMatchObject({ status: 'pending', created_by: 'claude-code' });
   });
 
-  it('leaves a snooze waiting', async () => {
-    const { args } = await ACTIONS[3]!.prepare(fresh());
-    const reply = await silent.call('vault_request_loop_snooze', args);
-    expect(reply).toMatchObject({ success: false, waiting_for_user: true, request_uid: expect.any(String), message: expect.stringContaining('Reviews, Proposals') });
-  });
-
-  it.each(ACTIONS.slice(4))('names the clients that can ask, for $name', async (action) => {
+  it.each(ACTIONS.slice(3))('names the clients that can ask, for $name', async (action) => {
     const { args } = await action.prepare(fresh());
     const reply = await silent.ask(action.tool, args);
     expect(reply.isError).toBe(true);
@@ -376,26 +283,6 @@ describe('the details', () => {
       .toContain(`Did you mean "${name} target"`);
   });
 
-  it('asks again about a snooze that was put off', async () => {
-    const { args, isDone } = await ACTIONS[3]!.prepare(fresh());
-    server.answer('Decide later');
-    const later = await server.call('vault_request_loop_snooze', args);
-    expect(later).toMatchObject({ success: false, message: expect.stringContaining('under Reviews, Proposals') });
-
-    const again = { request_uid: later.request_uid, loop_uid: args.loop_uid };
-    server.answer('Yes, snooze it');
-    await server.call('vault_decide_loop_snooze', again);
-    expect(await isDone()).toBe(true);
-    expect(await server.refusal('vault_decide_loop_snooze', again)).toContain("isn't waiting any more");
-  });
-
-  it('records a no to a snooze, so that nobody is asked again', async () => {
-    const { args } = await ACTIONS[3]!.prepare(fresh());
-    server.answer('No, keep it open');
-    await server.call('vault_request_loop_snooze', args);
-    expect(server.rows("SELECT status FROM approval_requests WHERE action = 'decide_loop_snooze' AND target_uid = ?", args.loop_uid)).toEqual([{ status: 'denied' }]);
-  });
-
   it('lets the user reject a suggestion', async () => {
     const { args, isDone } = await ACTIONS[2]!.prepare(fresh());
     server.answer('Reject it');
@@ -446,9 +333,11 @@ describe('who did it', () => {
   });
 
   it('records the agent for what it does itself', async () => {
-    const { uid } = await project(fresh());
-    const { loopUid } = await loop(uid, 'Agent work');
-    expect(server.rows('SELECT actor_uid, actor_kind FROM loop_events WHERE loop_uid = ?', loopUid))
-      .toEqual([{ actor_uid: 'claude-code', actor_kind: 'agent' }]);
+    const name = fresh();
+    await project(name);
+    const itemUid = await memory(name, 'Agent work');
+    await server.call('vault_archive_memory', { item_uid: itemUid });
+    expect(server.rows("SELECT source_client FROM activity_logs WHERE target_item_id = ? AND action_type = 'archive'", itemUid))
+      .toEqual([{ source_client: 'claude-code' }]);
   });
 });

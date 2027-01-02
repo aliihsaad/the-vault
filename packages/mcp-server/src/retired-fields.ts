@@ -20,17 +20,8 @@ export const RETIRED_FIELDS: RetiredFields = {
     decided_by: RECORDED,
     decision_note: ASKED_DIRECTLY,
   },
-  vault_decide_loop_snooze: {
-    decision: ASKED_DIRECTLY,
-    reason: ASKED_DIRECTLY,
-    expected_version: 'Vault checks this itself.',
-    idempotency_key: 'A request can only be decided once.',
-  },
   vault_add_project_relationship: {
     created_by: RECORDED,
-  },
-  vault_create_open_loop: {
-    source_task_uid: 'Vault has no task list any more, so leave it out.',
   },
   vault_graphify_build_project_graph: {
     graphify_command: 'The program set in the desktop app is used.',

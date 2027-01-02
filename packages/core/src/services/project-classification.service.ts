@@ -1,11 +1,10 @@
 // ============================================================================
-// Open-Loops v2 — governed project classification and type conversion
+// Vault — Project Types
+// Gives an old project a type, or changes it. Who may do that is checked here.
 // ============================================================================
 
-import { and, eq, ne, or, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
-  memoryItems,
-  openLoops,
   projectEvents,
   projects,
 } from '../database/schema.js';
@@ -168,12 +167,6 @@ export function convertProjectType(
     if (current.projectType === validated.targetType) {
       throw new OpenLoopServiceError('PROJECT_TYPE_UNCHANGED', `Project is already ${validated.targetType}`);
     }
-    if (validated.targetType === 'brain_context' && countDedicatedLoops(transactionalDb, current.projectUid) > 0) {
-      throw new OpenLoopServiceError(
-        'LOOPS_PREVENT_BRAIN_CONVERSION',
-        'Migrate every dedicated loop row to an owning Work Project before converting to Brain',
-      );
-    }
     assertBrainNextStepsInvariant(transactionalDb, validated.targetType, current.name);
 
     const authorization = assertAuthorized(authorizeProjectAction(
@@ -265,9 +258,6 @@ function buildClassificationReport(
   if (input.targetType === 'brain_context' && countUnclosedNextSteps(db, project.name) > 0) {
     reasonCodes.push('BRAIN_CONTEXT_NEXT_STEPS_FORBIDDEN');
   }
-  if (conversion && input.targetType === 'brain_context' && report.dedicatedLoopCount > 0) {
-    reasonCodes.push('LOOPS_PREVENT_BRAIN_CONVERSION');
-  }
   const defaults = getOpenLoopInstallationDefaults(db);
   const effective = withDefaultGovernance(project, defaults);
   try {
@@ -297,10 +287,6 @@ function buildClassificationReportForProject(
     dryRun,
     allowed: true,
     reasonCodes: [],
-    legacyCandidateCount: countLegacyCandidates(db, project.name),
-    dedicatedNonterminalLoopCount: countDedicatedNonterminalLoops(db, project.projectUid),
-    dedicatedLoopCount: countDedicatedLoops(db, project.projectUid),
-    resultingLifecycleState: 'shadow',
   };
 }
 
@@ -328,19 +314,6 @@ function projectTypeValues(
   };
 }
 
-function countLegacyCandidates(db: DB, projectName: string): number {
-  const row = db.select({ count: sql<number>`count(*)` }).from(memoryItems).where(and(
-    eq(memoryItems.project, projectName),
-    or(
-      ne(memoryItems.nextStepsJson, '[]'),
-      eq(memoryItems.routineType, 'debugging'),
-      sql`${memoryItems.snoozedUntil} IS NOT NULL`,
-      eq(memoryItems.status, 'resolved'),
-    ),
-  )).get();
-  return Number(row?.count || 0);
-}
-
 function assertBrainNextStepsInvariant(
   db: DB,
   targetType: 'work_project' | 'brain_context',
@@ -351,22 +324,6 @@ function assertBrainNextStepsInvariant(
     'BRAIN_CONTEXT_NEXT_STEPS_FORBIDDEN',
     'A brain cannot hold open next steps. Close them first.',
   );
-}
-
-function countDedicatedNonterminalLoops(db: DB, projectUid: string | null): number {
-  if (!projectUid) return 0;
-  const row = db.select({ count: sql<number>`count(*)` }).from(openLoops).where(and(
-    eq(openLoops.projectUid, projectUid),
-    ne(openLoops.state, 'resolved'),
-  )).get();
-  return Number(row?.count || 0);
-}
-
-function countDedicatedLoops(db: DB, projectUid: string | null): number {
-  if (!projectUid) return 0;
-  const row = db.select({ count: sql<number>`count(*)` }).from(openLoops)
-    .where(eq(openLoops.projectUid, projectUid)).get();
-  return Number(row?.count || 0);
 }
 
 function withDefaultGovernance(

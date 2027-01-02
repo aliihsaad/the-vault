@@ -35,8 +35,10 @@ export function fullVersion(itemUid: string, version: MemoryVersion): object {
 }
 
 export function memoryNotFound(vault: Vault, itemUid: string) {
-  return toolError(vault.getDedicatedOpenLoop(itemUid)
-    ? `${itemUid} is a dedicated loop, not a memory. Read it with vault_get_open_loop, snooze it with vault_request_loop_snooze, and close it with vault_resolve_open_loop.`
+  // Up to v0.7 some loops were not memories. Older memories can still name one.
+  const movedTo = itemUid.startsWith('vl_') ? itemUid.replace('vl_', 'vm_') : null;
+  return toolError(movedTo && vault.getMemoryDetail(movedTo, { countUse: false })
+    ? `${itemUid} was a dedicated loop. It is a normal memory now: ${movedTo}`
     : `Memory item not found: ${itemUid}`);
 }
 

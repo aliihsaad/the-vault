@@ -95,7 +95,6 @@ describe.sequential('Open-Loops v2 Phase A migration and safeguards', () => {
       description: 'Keep me unchanged',
       projectUid: null,
       projectType: 'unclassified',
-      lifecycleState: null,
       version: 0,
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-02T00:00:00.000Z',
@@ -108,15 +107,12 @@ describe.sequential('Open-Loops v2 Phase A migration and safeguards', () => {
     expect(tableNames).toEqual(expect.arrayContaining([
       'authorization_policies',
       'evidence_policies',
-      'open_loops',
-      'loop_events',
       'approval_requests',
       'approval_records',
       'project_events',
-      'gate_events',
       'migration_ledger',
     ]));
-    expect(raw.prepare('SELECT COUNT(*) AS count FROM migration_ledger').get()).toEqual({ count: 1 });
+    expect(raw.prepare('SELECT COUNT(*) AS count FROM migration_ledger').get()).toEqual({ count: 2 });
     expect(existsSync(`${dbPath}.open-loops-v2.pre-migration.bak`)).toBe(true);
     const memoryBackupPath = join(root, 'migration-backups', 'open-loops-v2-phase-a-files', 'projects', 'legacy-project', 'memories', 'legacy.md');
     expect(readFileSync(memoryBackupPath, 'utf8')).toBe('# Legacy evidence\n\nPreserve this file.\n');
@@ -124,7 +120,7 @@ describe.sequential('Open-Loops v2 Phase A migration and safeguards', () => {
     vault.reset();
     vault = new Vault(root);
     vault.initialize();
-    expect(getRawDatabase()!.prepare('SELECT COUNT(*) AS count FROM migration_ledger').get()).toEqual({ count: 1 });
+    expect(getRawDatabase()!.prepare('SELECT COUNT(*) AS count FROM migration_ledger').get()).toEqual({ count: 2 });
   });
 
   it('does not scan memory files on later starts once the migration is recorded', () => {
@@ -140,7 +136,7 @@ describe.sequential('Open-Loops v2 Phase A migration and safeguards', () => {
 
     vault = new Vault(root);
     expect(() => vault!.initialize()).not.toThrow();
-    expect(getRawDatabase()!.prepare('SELECT COUNT(*) AS count FROM migration_ledger').get()).toEqual({ count: 1 });
+    expect(getRawDatabase()!.prepare('SELECT COUNT(*) AS count FROM migration_ledger').get()).toEqual({ count: 2 });
   });
 
   it('seeds stable neutral installation-owner and evidence defaults', () => {
@@ -192,35 +188,6 @@ describe.sequential('Open-Loops v2 Phase A migration and safeguards', () => {
       nextSteps: ['Turn this into a task'],
     })).toThrow(/is a brain and cannot hold open next steps/);
     expect(vault.findMemory({ project: brain.name })).toEqual([]);
-  });
-
-  it('blocks a dedicated loop row from referencing a Brain project at the SQLite boundary', () => {
-    root = mkdtempSync(join(tmpdir(), 'vault-open-loops-brain-trigger-'));
-    vault = new Vault(root);
-    vault.initialize();
-    const brain = vault.createProject({
-      name: 'Decision Brain',
-      projectType: 'brain_context',
-      memoryPurpose: 'Keep decisions.',
-    });
-    const raw = getRawDatabase()!;
-
-    expect(() => raw.prepare(`
-      INSERT INTO open_loops (
-        loop_uid, project_uid, title, commitment, deferred_reason,
-        owner_kind, owner_reference, immediate_next_action,
-        trigger_kind, trigger_value, current_evidence_summary,
-        closure_criteria, priority, dedupe_key, source_context_json,
-        creating_actor_uid, creating_actor_kind, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      'vl_forbidden', brain.projectUid, 'Forbidden', 'Do work', 'Deferred',
-      'user', 'owner', 'Start', 'checkpoint', 'next review', 'No evidence',
-      'Verified result', 'normal', 'forbidden', '{"kind":"test"}',
-      'actor_test', 'user', new Date().toISOString(), new Date().toISOString(),
-    )).toThrow(/OPEN_LOOPS_BRAIN_OR_UNCLASSIFIED_PROJECT/);
-    expect(raw.prepare('SELECT COUNT(*) AS count FROM open_loops').get()).toEqual({ count: 0 });
-    expect(raw.prepare('SELECT COUNT(*) AS count FROM loop_events').get()).toEqual({ count: 0 });
   });
 
   it('upgrades a v0.6.2 tasks table lacking idempotency_key and keeps its tasks in a file', () => {

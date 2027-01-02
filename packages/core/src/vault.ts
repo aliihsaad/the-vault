@@ -19,29 +19,10 @@ import {
   classifyProject,
   convertProjectType,
 } from './services/project-classification.service.js';
-import {
-  addLoopEvidence,
-  countDedicatedOpenLoops,
-  createOpenLoop,
-  expireDueSnoozes,
-  getOpenLoop as getDedicatedOpenLoop,
-  listDedicatedOpenLoops,
-  recoverOpenLoop,
-  resolveOpenLoop,
-  resumeDependencySnooze,
-  transitionOpenLoop,
-} from './services/open-loop.service.js';
 import { countOpenLoops, listOpenLoops, rankOpenLoops } from './services/open-loop-reader.service.js';
 import { findCopies } from './services/memory-replacement.service.js';
 import { closestProjectNames, findProjectRow, requireProjectRow } from './services/project-lookup.service.js';
 import { agentActor, userActor } from './services/actor.service.js';
-import { decideLoopSnooze, listSnoozeRequests, requestLoopSnooze } from './services/loop-snooze.service.js';
-import { evaluateProjectGate, previewGateBypass } from './services/project-gate.service.js';
-import { transitionProjectLifecycle } from './services/project-lifecycle.service.js';
-import {
-  getOpenLoopShadowTelemetry,
-  inventoryLegacyLoopCandidates,
-} from './services/open-loop-migration.service.js';
 import {
   initializeVaultRoot,
   getDatabasePath,
@@ -66,6 +47,7 @@ import {
 } from './services/memory-update.service.js';
 import { getMemoryHistory, getMemoryVersion } from './services/memory-history.service.js';
 import { resolveLoop, resolveLoopBatch } from './services/loop-resolution.service.js';
+import { markOldLoops, moveDedicatedLoops } from './services/loop-upgrade.service.js';
 import { getRecentLogs, isBehindLogFile, logActivity } from './services/log.service.js';
 import { backupDatabaseIfDue } from './services/backup.service.js';
 import { promoteMemory } from './services/promotion.service.js';
@@ -199,32 +181,7 @@ import type {
   ConvertProjectTypeInput,
   ProjectClassificationReport,
   ProjectClassificationResult,
-  TransitionProjectLifecycleInput,
-  ProjectLifecycleTransitionResult,
-  CreateOpenLoopInput,
-  CreateOpenLoopResult,
-  DedicatedOpenLoop,
-  ListDedicatedOpenLoopsInput,
-  ListDedicatedOpenLoopsResult,
-  CountDedicatedOpenLoopsInput,
-  CountDedicatedOpenLoopsResult,
-  TransitionOpenLoopInput,
-  AddLoopEvidenceInput,
-  OpenLoopMutationResult,
-  ResolveOpenLoopInput,
-  ResolveOpenLoopResult,
-  RecoverOpenLoopInput,
-  RequestLoopSnoozeInput,
-  RequestLoopSnoozeResult,
-  DecideLoopSnoozeInput,
-  SnoozeDecisionResult,
-  PendingSnoozeRequest,
   ActorContext,
-  EvaluateProjectGateInput,
-  GateBypassPreview,
-  ProjectGateResult,
-  LegacyLoopCandidateReport,
-  OpenLoopShadowTelemetry,
   ProjectMomentum,
   ProjectWorkspaceConfig,
   ProjectWorkspaceRegistry,
@@ -355,14 +312,24 @@ export class Vault {
     // 4. See whether an older database was put back, before anything is logged
     if (isBehindLogFile(this.db, this.logsPath)) requestFileCheck(this.db);
 
-    // 5. Repair what older versions promoted, take out the AI they used, and then
-    // write the files that are behind, such as those of the memories this changed
-    this.attemptAtStart('Repairing promotions', () => repairPromotions(this.db, this.dbPath, this.logsPath));
+    // 5. Bring what older versions wrote up to date, and then write the files that
+    // are behind, such as those of the memories this changed. Loops get their mark
+    // first: after the repair nobody could tell which memories were loops.
+    this.attemptAtStart('Marking open loops and repairing promotions', () => {
+      markOldLoops(this.db, this.logsPath);
+      repairPromotions(this.db, this.dbPath, this.logsPath);
+    });
+    this.attemptAtStart('Moving dedicated loops', () => this.moveDedicatedLoops());
     this.attemptAtStart('Taking AI out', () => removeAi(this.db, { dbPath: this.dbPath, vaultRoot: this.vaultRoot, logsPath: this.logsPath }));
     this.attemptAtStart('Wiping removed API keys from the database file', () => wipeRemovedKeys(this.db));
     this.finishFileJobs();
 
     this.initialized = true;
+  }
+
+  /** Also before a project goes: a Vault process of v0.7 may have added some since the start. */
+  private moveDedicatedLoops(): void {
+    moveDedicatedLoops(this.db, { dbPath: this.dbPath, vaultRoot: this.vaultRoot, logsPath: this.logsPath });
   }
 
   /** What fails here must not keep the vault from opening. The next start tries again. */
@@ -700,15 +667,15 @@ export class Vault {
     return deleteMemories(this.db, this.logsPath, input);
   }
 
-  /** Open loops of both kinds, most urgent first. Leaves out snoozed ones. */
-  getOpenLoops(project?: string): OpenLoop[] {
+  /** Open loops, the most urgent first. Leaves out snoozed ones, and quiet ones unless asked for. */
+  getOpenLoops(project?: string, { includeQuiet }: Pick<ListOpenLoopsInput, 'includeQuiet'> = {}): OpenLoop[] {
     this.ensureInitialized();
-    return rankOpenLoops(this.db, this.knownProjectName(project)).loops;
+    return rankOpenLoops(this.db, { project: this.knownProjectName(project), includeQuiet }).loops;
   }
 
   /**
-   * Every open loop of both kinds, oldest change first, in pages. Snoozed
-   * ones are counted and left out unless asked for.
+   * Open loops in pages, oldest change first. Snoozed and quiet ones are
+   * counted, and left out unless asked for.
    */
   listOpenLoops(input?: ListOpenLoopsInput): ListOpenLoopsResult {
     this.ensureInitialized();
@@ -1251,105 +1218,6 @@ export class Vault {
     return convertProjectType(this.db, input);
   }
 
-  transitionProjectLifecycle(
-    input: TransitionProjectLifecycleInput,
-  ): ProjectLifecycleTransitionResult {
-    this.ensureInitialized();
-    return transitionProjectLifecycle(this.db, input);
-  }
-
-  inventoryLegacyLoopCandidates(project?: string): LegacyLoopCandidateReport {
-    this.ensureInitialized();
-    return inventoryLegacyLoopCandidates(this.db, project);
-  }
-
-  getOpenLoopShadowTelemetry(project?: string): OpenLoopShadowTelemetry {
-    this.ensureInitialized();
-    return getOpenLoopShadowTelemetry(this.db, project);
-  }
-
-  createOpenLoop(input: CreateOpenLoopInput): CreateOpenLoopResult {
-    this.ensureInitialized();
-    return createOpenLoop(this.db, input);
-  }
-
-  getDedicatedOpenLoop(loopUid: string): DedicatedOpenLoop | null {
-    this.ensureInitialized();
-    return getDedicatedOpenLoop(this.db, loopUid);
-  }
-
-  listDedicatedOpenLoops(input?: ListDedicatedOpenLoopsInput): ListDedicatedOpenLoopsResult {
-    this.ensureInitialized();
-    return listDedicatedOpenLoops(this.db, input);
-  }
-
-  countDedicatedOpenLoops(input?: CountDedicatedOpenLoopsInput): CountDedicatedOpenLoopsResult {
-    this.ensureInitialized();
-    return countDedicatedOpenLoops(this.db, input);
-  }
-
-  transitionOpenLoop(input: TransitionOpenLoopInput): OpenLoopMutationResult {
-    this.ensureInitialized();
-    return transitionOpenLoop(this.db, input);
-  }
-
-  addLoopEvidence(input: AddLoopEvidenceInput): OpenLoopMutationResult {
-    this.ensureInitialized();
-    return addLoopEvidence(this.db, input);
-  }
-
-  evaluateProjectGate(input: EvaluateProjectGateInput): ProjectGateResult {
-    this.ensureInitialized();
-    return evaluateProjectGate(this.db, input);
-  }
-
-  /** What bypassing a project's gate for an urgent safety fix would skip. */
-  previewGateBypass(projectUid: string): GateBypassPreview {
-    this.ensureInitialized();
-    return previewGateBypass(this.db, projectUid);
-  }
-
-  requestLoopSnooze(input: RequestLoopSnoozeInput): RequestLoopSnoozeResult {
-    this.ensureInitialized();
-    return requestLoopSnooze(this.db, input);
-  }
-
-  /** Snoozes of dedicated loops that wait for the user's answer. */
-  listSnoozeRequests(): PendingSnoozeRequest[] {
-    this.ensureInitialized();
-    return listSnoozeRequests(this.db);
-  }
-
-  decideLoopSnooze(input: DecideLoopSnoozeInput): SnoozeDecisionResult {
-    this.ensureInitialized();
-    return decideLoopSnooze(this.db, input);
-  }
-
-  expireDueSnoozes(referenceTime?: string): number {
-    this.ensureInitialized();
-    return expireDueSnoozes(this.db, referenceTime);
-  }
-
-  resumeDependencySnooze(
-    loopUid: string,
-    dependencyTrigger: string,
-    actorUid: string,
-    idempotencyKey: string,
-  ): OpenLoopMutationResult {
-    this.ensureInitialized();
-    return resumeDependencySnooze(this.db, loopUid, dependencyTrigger, actorUid, idempotencyKey);
-  }
-
-  resolveOpenLoop(input: ResolveOpenLoopInput): ResolveOpenLoopResult {
-    this.ensureInitialized();
-    return resolveOpenLoop(this.db, input);
-  }
-
-  recoverOpenLoop(input: RecoverOpenLoopInput): OpenLoopMutationResult {
-    this.ensureInitialized();
-    return recoverOpenLoop(this.db, input);
-  }
-
   getProject(name: string): Project | null {
     this.ensureInitialized();
     return getProject(this.db, name);
@@ -1403,24 +1271,28 @@ export class Vault {
   /** What merging would do, for asking the user. Throws when it isn't possible. */
   previewProjectMerge(sourceProject: string, targetProject: string): ProjectMergePlan {
     this.ensureInitialized();
+    this.moveDedicatedLoops();
     return planProjectMerge(this.db, sourceProject, targetProject);
   }
 
   /** Move everything from one project into another and remove the first. */
   mergeProject(input: MergeProjectInput): MergeProjectResult {
     this.ensureInitialized();
+    this.moveDedicatedLoops();
     return mergeProject(this.db, this.vaultRoot, this.logsPath, input);
   }
 
   /** What keeps a project from being removed, such as "3 memories". Empty for an empty project. */
   getProjectContents(name: string): string[] {
     this.ensureInitialized();
+    this.moveDedicatedLoops();
     return getProjectContents(this.db, name);
   }
 
-  /** Remove a project without memories and dedicated loops. */
+  /** Remove a project without memories. */
   removeEmptyProject(name: string, actor: ActorContext): void {
     this.ensureInitialized();
+    this.moveDedicatedLoops();
     removeEmptyProject(this.db, this.vaultRoot, this.logsPath, name, actor);
   }
 

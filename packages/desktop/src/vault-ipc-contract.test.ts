@@ -1,36 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type {
-  ProjectLifecycleTransitionResult,
-  TransitionProjectLifecycleInput,
-} from '@the-vault/core';
-
-type PublicLifecycleTypesCompile =
-  TransitionProjectLifecycleInput['nextState'] extends ProjectLifecycleTransitionResult['project']['lifecycleState']
-    ? true
-    : false;
-
-const publicLifecycleTypesCompile: PublicLifecycleTypesCompile = true;
-
 const operationChannels = [
   ['getOpenLoops', 'vault:getOpenLoops'],
   ['countOpenLoops', 'vault:countOpenLoops'],
-  ['createOpenLoop', 'vault:createOpenLoop'],
-  ['getDedicatedOpenLoop', 'vault:getDedicatedOpenLoop'],
-  ['listDedicatedOpenLoops', 'vault:listDedicatedOpenLoops'],
-  ['countDedicatedOpenLoops', 'vault:countDedicatedOpenLoops'],
-  ['addLoopEvidence', 'vault:addLoopEvidence'],
-  ['evaluateProjectGate', 'vault:evaluateProjectGate'],
-  ['transitionProjectLifecycle', 'vault:transitionProjectLifecycle'],
-  ['requestLoopSnooze', 'vault:requestLoopSnooze'],
-  ['listSnoozeRequests', 'vault:listSnoozeRequests'],
-  ['decideLoopSnooze', 'vault:decideLoopSnooze'],
-  ['resolveOpenLoop', 'vault:resolveOpenLoop'],
-  ['recoverOpenLoop', 'vault:recoverOpenLoop'],
+  ['listOpenLoops', 'vault:listOpenLoops'],
+  ['resolveLoopBatch', 'vault:resolveLoopBatch'],
   ['classifyProject', 'vault:classifyProject'],
   ['convertProjectType', 'vault:convertProjectType'],
-  ['inventoryLegacyLoopCandidates', 'vault:inventoryLegacyLoopCandidates'],
-  ['getOpenLoopShadowTelemetry', 'vault:getOpenLoopShadowTelemetry'],
   ['decideProjectProposal', 'vault:decideProjectProposal'],
   ['previewProjectMerge', 'vault:previewProjectMerge'],
   ['mergeProject', 'vault:mergeProject'],
@@ -43,11 +19,7 @@ function readSource(relativeUrl: string): string {
   return readFileSync(new URL(relativeUrl, import.meta.url), 'utf8');
 }
 
-describe('Open-Loops v2 desktop IPC contract', () => {
-  it('imports lifecycle contracts from the public Core entry point', () => {
-    expect(publicLifecycleTypesCompile).toBe(true);
-  });
-
+describe('the bridge between the window and the vault', () => {
   it('keeps preload, renderer types, and main-process handlers aligned', () => {
     const preloadSource = readSource('../electron/preload.ts');
     const typesSource = readSource('./types.d.ts');
@@ -59,6 +31,14 @@ describe('Open-Loops v2 desktop IPC contract', () => {
       expect(typesSource).toContain(`${method}: (`);
       expect(mainSource).toContain(`ipcMain.handle('${channel}'`);
     }
+  });
+
+  it('has no channel that only one side knows', () => {
+    const channels = (source: string, call: RegExp) => [...source.matchAll(call)].map(([, channel]) => channel!).sort();
+    const asked = channels(readSource('../electron/preload.ts'), /ipcRenderer\.invoke\(\s*'(vault:\w+)'/g);
+    const answered = channels(readSource('../electron/main.ts'), /ipcMain\.handle\(\s*'(vault:\w+)'/g);
+    expect(asked.length).toBeGreaterThan(40);
+    expect(asked).toEqual(answered);
   });
 
   it('never lets the window say who acts', () => {

@@ -520,6 +520,7 @@ export function MemoryView({
         tags: parseTagLikeList(composerDraft.tagsText),
         keywords: parseTagLikeList(composerDraft.keywordsText),
         nextSteps: parseLineList(composerDraft.nextStepsText),
+        openLoop: composerDraft.openLoop,
         relatedItemIds: parseFlexibleList(composerDraft.relatedItemIdsText),
         relatedFiles: parseFlexibleList(composerDraft.relatedFilesText),
         sourceApp: 'manual',
@@ -800,6 +801,7 @@ export function MemoryView({
               />
               <span className="field-help">One follow-up action per line.</span>
             </label>
+            <OpenLoopChoice checked={composerDraft.openLoop} onChange={(openLoop) => setComposerDraft((current) => ({ ...current, openLoop }))} />
 
             <label className="field-row">
               <span className="field-label">Related memory UIDs</span>
@@ -1232,6 +1234,7 @@ export function MemoryView({
                           />
                           <span className="field-help">One next step per line.</span>
                         </label>
+                        <OpenLoopChoice checked={draft.openLoop} onChange={(openLoop) => setDraft((current) => current ? { ...current, openLoop } : current)} />
                       </div>
                     </div>
 
@@ -1364,7 +1367,7 @@ export function MemoryView({
 
                     {selectedDetail.nextSteps && selectedDetail.nextSteps.length > 0 ? (
                       <div className="mb-detail-section">
-                        <span className="mb-detail-section-title"><Clock3 size={12} />Next steps</span>
+                        <span className="mb-detail-section-title"><Clock3 size={12} />{selectedDetail.openLoop && ['active', 'stale'].includes(selectedDetail.status) ? 'Next steps (open loop)' : 'Next steps'}</span>
                         <ul className="mb-next-steps">
                           {selectedDetail.nextSteps.map((step, index) => (
                             <li key={`step-${index}`} className="mb-next-step">{step}</li>
@@ -1471,6 +1474,15 @@ export function MemoryView({
   );
 }
 
+function OpenLoopChoice({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="field-check">
+      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />
+      <span>Open loop: this has to be finished later. It needs a next step, and stays on the list until it is closed.</span>
+    </label>
+  );
+}
+
 function buildInitialComposerDraft(project = ''): SaveComposerDraft {
   return {
     project,
@@ -1485,6 +1497,7 @@ function buildInitialComposerDraft(project = ''): SaveComposerDraft {
     tagsText: '',
     keywordsText: '',
     nextStepsText: '',
+    openLoop: false,
     relatedItemIdsText: '',
     relatedFilesText: '',
   };

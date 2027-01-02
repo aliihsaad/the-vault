@@ -14,28 +14,6 @@ beforeEach(async () => {
 
 afterEach(() => server.stop());
 
-describe('saving', () => {
-  it('says when the memory became an open loop, and how it ends', async () => {
-    const steps = await server.save('Login fix', { next_steps: ['Ship it'] });
-    expect(steps).toMatchObject({ open_loop: 'next_steps' });
-    expect(steps.open_loop_note).toContain('vault_resolve_loop');
-
-    const bug = await server.save('Bug found', { routine_type: 'debugging' });
-    expect(bug).toMatchObject({ open_loop: 'debugging' });
-    expect(bug.open_loop_note).toContain('vault_resolve_loop');
-    expect(bug.open_loop_note).toContain('status: "resolved"');
-
-    expect(await server.save('Bug fixed', { routine_type: 'debugging', status: 'resolved' })).toMatchObject({ open_loop: null });
-  });
-
-  it("says that next steps don't hold a gate", async () => {
-    await server.activateGate();
-    const saved = await server.save('Login fix', { next_steps: ['Ship it'] });
-    expect(saved.open_loop_note).toContain('The project gate is on, but it only asks for dedicated loops');
-    expect(saved.open_loop_note).toContain('vault_create_open_loop');
-  });
-});
-
 it('finds memories by date and page', async () => {
   for (const title of ['A', 'B', 'C']) await server.save(title);
   const today = new Date();

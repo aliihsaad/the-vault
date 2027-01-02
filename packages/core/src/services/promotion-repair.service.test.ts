@@ -94,6 +94,7 @@ describe('repairing old promotions', () => {
       subject: 'login',
       summary: 'Finish the login fix.',
       nextSteps: ['Deploy the fix'],
+      openLoop: true,
       ...input,
     }).item.itemUid;
   }
@@ -361,7 +362,7 @@ describe('repairing old promotions', () => {
 
       expect(getRawDatabase()!.prepare('SELECT status FROM memory_items WHERE item_uid = ?').get(uid))
         .toEqual({ status: 'promoted' });
-      expect(vault.getRecentLogs(10, { actionType: 'error' })[0].message).toMatch(/^Repairing promotions failed: /);
+      expect(vault.getRecentLogs(10, { actionType: 'error' })[0].message).toMatch(/^Marking open loops and repairing promotions failed: /);
 
       rmSync(partial, { recursive: true });
       restart();
@@ -385,6 +386,20 @@ describe('repairing old promotions', () => {
       restart();
       expect(statuses()).toEqual(['active', 'active']);
     });
+  });
+
+  it('does not speak of loops when nobody marked one', () => {
+    const note = saveClosed();
+    old.update(note, { status: 'active' }, 'status');
+    old.promote(note);
+    set(note, { open_loop: 0 });
+
+    restart();
+
+    expect(read(note)).toMatchObject({ status: 'active', promoted: true });
+    expect(repairLogs()).toMatchObject([{
+      message: 'Repaired promotions: 1 memory got its status back.', metadata: { openLoops: [], reopened: [] },
+    }]);
   });
 
   it('sums up what it did in one log entry', () => {

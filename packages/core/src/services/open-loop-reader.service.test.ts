@@ -1,6 +1,6 @@
 // ============================================================================
 // Vault — Open Loop Reader Tests
-// Every reader must agree on what is open, for every kind of loop.
+// A loop is what someone marked as one. Every reader must agree on what is open.
 // ============================================================================
 
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -8,30 +8,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getRawDatabase } from '../database/connection.js';
-import type { ActorContext, CreateOpenLoopInput, Project, SaveMemoryInput } from '../types/index.js';
+import type { ListOpenLoopsInput, SaveMemoryInput } from '../types/index.js';
 import { Vault } from '../vault.js';
-import { openLoopReason } from './open-loop-reader.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const TOMORROW = new Date(Date.now() + DAY_MS).toISOString();
-const YESTERDAY = new Date(Date.now() - DAY_MS).toISOString();
+const inDays = (days: number) => new Date(Date.now() + days * DAY_MS).toISOString();
+const TOMORROW = inDays(1);
+const YESTERDAY = inDays(-1);
 
 let root: string;
 let vault: Vault;
-let actor: ActorContext;
-let shop: Project;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'vault-open-loop-reader-'));
   vault = new Vault(root);
   vault.initialize();
-  actor = vault.userActor('desktop');
-  shop = vault.createProject({
-    name: 'Shop',
-    projectType: 'work_project',
-    description: 'Online shop.',
-    canonicalRoot: root,
-  });
+  vault.createProject({ name: 'Shop', projectType: 'work_project', description: 'Online shop.', canonicalRoot: root });
 });
 
 afterEach(() => {
@@ -50,6 +42,10 @@ function save(title: string, overrides: Partial<SaveMemoryInput> = {}): string {
   }).item.itemUid;
 }
 
+function saveLoop(title: string, overrides: Partial<SaveMemoryInput> = {}): string {
+  return save(title, { nextSteps: ['Ship it'], openLoop: true, ...overrides });
+}
+
 function setColumns(itemUid: string, columns: Record<string, unknown>): void {
   const names = Object.keys(columns);
   getRawDatabase()!
@@ -57,176 +53,64 @@ function setColumns(itemUid: string, columns: Record<string, unknown>): void {
     .run(...names.map((name) => columns[name]), itemUid);
 }
 
-function createDedicated(key: string, overrides: Partial<CreateOpenLoopInput> = {}) {
-  return vault.createOpenLoop({
-    projectUid: shop.projectUid!,
-    title: `Dedicated ${key}`,
-    commitment: 'Deliver a verified checkout.',
-    deferredReason: 'Needs a later check.',
-    ownerKind: 'user',
-    ownerReference: actor.actorUid,
-    immediateNextAction: 'Run the checkout test.',
-    triggerKind: 'checkpoint',
-    triggerValue: 'next session',
-    currentEvidenceSummary: 'Not checked yet.',
-    closureCriteria: 'The checkout test passes.',
-    priority: 'high',
-    dedupeKey: key,
-    sourceContext: { source: 'test' },
-    creatingActor: actor,
-    idempotencyKey: `create-${key}`,
-    ...overrides,
-  }).loop;
-}
-
-function snoozeDedicated(loopUid: string, version: number, snoozedUntil: string): void {
-  const requested = vault.requestLoopSnooze({
-    loopUid,
-    snoozedUntil,
-    reason: 'Waiting.',
-    requester: actor,
-    expectedVersion: version,
-    idempotencyKey: `snooze-${loopUid}`,
-  });
-  vault.decideLoopSnooze({
-    requestUid: requested.request.requestUid,
-    loopUid,
-    decision: 'approved',
-    reason: 'Fine.',
-    approver: actor,
-    expectedVersion: requested.loop.version,
-    idempotencyKey: `approve-${loopUid}`,
-  });
-}
+const list = (input: ListOpenLoopsInput = {}) => vault.listOpenLoops({ project: 'Shop', ...input });
+const listed = (input: ListOpenLoopsInput = {}) => list(input).items.map((item) => item.itemUid).sort();
 
 /** What each reader shows as open, as sorted IDs. */
 async function shownByEveryReader(project?: string): Promise<Record<string, string[]>> {
-  const listed = vault.listOpenLoops({ project, limit: 1000 });
+  const all = vault.listOpenLoops({ project, limit: 1000 });
   const pack = await vault.recallContext({ project, queryText: 'checkout' });
-  expect(vault.countOpenLoops({ project }).total).toBe(listed.total);
-  expect(pack.openLoopTotal).toBe(listed.total);
-  expect(pack.snoozedLoops).toBe(listed.snoozed);
+  expect(vault.countOpenLoops({ project })).toMatchObject({ total: all.total, snoozed: all.snoozed, quiet: all.quiet });
+  expect(pack).toMatchObject({ openLoopTotal: all.total, snoozedLoops: all.snoozed, quietLoops: all.quiet });
   return {
-    list: listed.items.map((item) => item.itemUid).sort(),
+    list: all.items.map((item) => item.itemUid).sort(),
     ranked: vault.getOpenLoops(project).map((loop) => loop.itemUid).sort(),
   };
 }
 
 describe('one definition of an open loop', () => {
-  it('gives every reader the same open loops, whatever their kind', async () => {
-    const active = save('Active steps', { nextSteps: ['Ship it'] });
-    const stale = save('Stale steps', { nextSteps: ['Still promised'] });
+  it('gives every reader the loops that were marked and are still open', async () => {
+    const active = saveLoop('Active');
+    const stale = saveLoop('Stale');
     setColumns(stale, { status: 'stale' });
-    const debugging = save('Active debugging', { routineType: 'debugging' });
-    const staleDebugging = save('Old debugging', { routineType: 'debugging' });
-    setColumns(staleDebugging, { status: 'stale' });
-    const snoozed = save('Snoozed steps', { nextSteps: ['Later'] });
-    setColumns(snoozed, { snoozed_until: TOMORROW });
-    const woken = save('Snooze is over', { nextSteps: ['Now'] });
+    setColumns(saveLoop('Snoozed'), { snoozed_until: TOMORROW });
+    const woken = saveLoop('Snooze is over');
     setColumns(woken, { snoozed_until: YESTERDAY });
-    const closed = save('Closed steps', { nextSteps: ['Done'] });
-    vault.resolveLoop({ itemUid: closed, outcome: 'fixed' });
-    const archived = save('Archived steps', { nextSteps: ['Gone'] });
-    vault.archiveMemory(archived);
-    save('Nothing to do');
-    const dedicated = createDedicated('open');
-    const dedicatedSnoozed = createDedicated('snoozed');
-    snoozeDedicated(dedicatedSnoozed.loopUid, dedicatedSnoozed.version, TOMORROW);
+    vault.resolveLoop({ itemUid: saveLoop('Closed'), outcome: 'fixed' });
+    vault.archiveMemory(saveLoop('Archived'));
 
-    const expected = [active, stale, debugging, woken, dedicated.loopUid].sort();
+    const expected = [active, stale, woken].sort();
     for (const project of ['Shop', undefined]) {
-      const shown = await shownByEveryReader(project);
-      expect(shown.list).toEqual(expected);
-      expect(shown.ranked).toEqual(expected);
+      expect(await shownByEveryReader(project)).toEqual({ list: expected, ranked: expected });
     }
-    expect(vault.listOpenLoops({ project: 'Shop' }).snoozed).toBe(2);
-    expect(vault.listOpenLoops({ project: 'Shop', includeSnoozed: true }).total).toBe(expected.length + 2);
-    expect(vault.countOpenLoops({ project: 'Shop' })).toMatchObject({
-      total: expected.length,
-      snoozed: 2,
-      byKind: { memory: 4, dedicated: 1 },
-    });
-    expect(vault.countOpenLoops({ project: 'Shop', includeSnoozed: true }).total).toBe(expected.length + 2);
+    expect(list().snoozed).toBe(1);
+    expect(list({ includeSnoozed: true }).total).toBe(4);
   });
 
-  it('says why each loop is open and what it needs next', () => {
-    const steps = save('Steps', { nextSteps: ['Ship it'], routineType: 'debugging' });
-    const debugging = save('Debugging', { routineType: 'debugging' });
-    const dedicated = createDedicated('described');
-
-    const items = new Map(vault.listOpenLoops({ project: 'Shop' }).items.map((item) => [item.itemUid, item]));
-    expect(items.get(steps)).toMatchObject({ kind: 'memory', reason: 'next_steps', state: 'active', version: null });
-    expect(items.get(debugging)).toMatchObject({ kind: 'memory', reason: 'debugging', nextSteps: [] });
-    expect(items.get(dedicated.loopUid)).toMatchObject({
-      kind: 'dedicated',
-      reason: 'commitment',
-      state: 'open',
-      version: 1,
-      memoryType: null,
-      title: 'Dedicated described',
-      subject: 'Deliver a verified checkout.',
-      nextSteps: ['Run the checkout test.'],
-      priority: 'high',
-    });
-    expect(vault.getOpenLoops('Shop').find((loop) => loop.kind === 'dedicated')).toMatchObject({
-      itemUid: dedicated.loopUid,
-      summary: 'Deliver a verified checkout.',
-      memoryType: null,
-      routineType: null,
-    });
-  });
-
-  it('keeps dedicated loops out once they are resolved, and back in once their snooze is over', () => {
-    const resolved = createDedicated('resolved');
-    getRawDatabase()!
-      .prepare("UPDATE open_loops SET state = 'resolved', terminal_outcome = 'obsolete' WHERE loop_uid = ?")
-      .run(resolved.loopUid);
-    const woken = createDedicated('woken');
-    snoozeDedicated(woken.loopUid, woken.version, TOMORROW);
-    getRawDatabase()!.prepare('UPDATE open_loops SET snoozed_until = ? WHERE loop_uid = ?').run(YESTERDAY, woken.loopUid);
-    const waiting = createDedicated('waiting');
-    getRawDatabase()!
-      .prepare("UPDATE open_loops SET state = 'snoozed', dependency_trigger = 'supplier replies' WHERE loop_uid = ?")
-      .run(waiting.loopUid);
-
-    const result = vault.listOpenLoops({ project: 'Shop' });
-    expect(result.items.map((item) => item.itemUid)).toEqual([woken.loopUid]);
-    expect(result.snoozed).toBe(1);
+  it('leaves next steps and debugging notes that nobody marked as plain text', () => {
+    const steps = save('Idea', { nextSteps: ['Maybe try another color'] });
+    save('Strange timeout', { routineType: 'debugging' });
+    expect(list().total).toBe(0);
+    expect(vault.getMemoryDetail(steps)?.nextSteps).toEqual(['Maybe try another color']);
   });
 
   it('compares a stored snooze as a moment, and shows a loop whose snooze is unreadable', () => {
-    const over = save('Other time zone', { nextSteps: ['Now'] });
-    // 13 hours ago, written so that it looks later than now when compared as text.
-    const local = new Date(Date.now() + DAY_MS / 24).toISOString().replace('Z', '+14:00');
-    setColumns(over, { snoozed_until: local });
-    const unreadable = save('Broken snooze', { nextSteps: ['Now'] });
+    const over = saveLoop('Other time zone');
+    // An hour ago, written so that it looks later than now when compared as text.
+    setColumns(over, { snoozed_until: new Date(Date.now() + 13 * DAY_MS / 24).toISOString().replace('Z', '+14:00') });
+    const unreadable = saveLoop('Broken snooze');
     setColumns(unreadable, { snoozed_until: 'zzz next week' });
-
-    expect(vault.listOpenLoops({ project: 'Shop' }).items.map((item) => item.itemUid).sort())
-      .toEqual([over, unreadable].sort());
-    expect(vault.getOpenLoops('Shop')).toHaveLength(2);
+    expect(listed()).toEqual([over, unreadable].sort());
   });
 
-  it('counts no debugging notes in a brain, but would never hide next steps left in one', () => {
-    vault.createProject({ name: 'claude-code-brain', projectType: 'brain_context', memoryPurpose: 'Lessons.' });
-    save('Tool quirk', { project: 'claude-code-brain', memoryType: 'reference', routineType: 'debugging' });
-    expect(vault.listOpenLoops({ project: 'claude-code-brain' }).total).toBe(0);
-    expect(vault.getOpenLoops()).toEqual([]);
-
-    const leftOver = { status: 'active', nextSteps: ['Left over'], routineType: null };
-    expect(openLoopReason(leftOver, 'brain_context')).toBe('next_steps');
-  });
-
-  it('filters, groups and pages over both kinds', () => {
-    const tagged = save('Tagged', { nextSteps: ['A'], tags: ['release'], priority: 'high' });
-    const plain = save('Plain', { nextSteps: ['B'] });
-    const elsewhere = save('Elsewhere', { nextSteps: ['C'], project: 'Blog' });
-    const dedicated = createDedicated('paged');
+  it('filters, groups and pages', () => {
+    const tagged = saveLoop('Tagged', { tags: ['release'], priority: 'high' });
+    const plain = saveLoop('Plain');
+    const elsewhere = saveLoop('Elsewhere', { project: 'Blog' });
 
     expect(vault.listOpenLoops({ tags: ['Release'] }).items.map((item) => item.itemUid)).toEqual([tagged]);
-    expect(vault.listOpenLoops({ priority: 'high' }).items.map((item) => item.itemUid).sort())
-      .toEqual([tagged, dedicated.loopUid].sort());
-    expect(vault.countOpenLoops({ byProject: true }).byProject).toEqual({ Blog: 1, Shop: 3 });
+    expect(vault.listOpenLoops({ priority: 'high' }).items.map((item) => item.itemUid)).toEqual([tagged]);
+    expect(vault.countOpenLoops({ byProject: true }).byProject).toEqual({ Blog: 1, Shop: 2 });
 
     const seen: string[] = [];
     for (let offset = 0; ; offset += 1) {
@@ -234,29 +118,95 @@ describe('one definition of an open loop', () => {
       seen.push(...page.items.map((item) => item.itemUid));
       if (!page.hasMore) break;
     }
-    expect(seen.sort()).toEqual([tagged, plain, elsewhere, dedicated.loopUid].sort());
+    expect(seen.sort()).toEqual([tagged, plain, elsewhere].sort());
+  });
+});
+
+describe('loops that nobody touches', () => {
+  it('leave the lists after 30 days, are counted, and can be shown', async () => {
+    const quiet = saveLoop('Forgotten');
+    setColumns(quiet, { updated_at: inDays(-31) });
+    const recent = saveLoop('Recent');
+    setColumns(recent, { updated_at: inDays(-29) });
+
+    expect(await shownByEveryReader('Shop')).toEqual({ list: [recent], ranked: [recent] });
+    expect(list()).toMatchObject({ total: 1, quiet: 1 });
+    expect(listed({ includeQuiet: true })).toEqual([quiet, recent].sort());
+    expect(vault.countOpenLoops({ project: 'Shop', includeQuiet: true }).total).toBe(2);
+    expect(vault.getOpenLoops('Shop', { includeQuiet: true }).map((loop) => loop.itemUid).sort()).toEqual([quiet, recent].sort());
+  });
+
+  it('come back when they are opened, changed, or when their snooze ends', () => {
+    const opened = saveLoop('Opened');
+    setColumns(opened, { updated_at: inDays(-90), last_accessed_at: YESTERDAY });
+    const woken = saveLoop('Woken');
+    setColumns(woken, { updated_at: inDays(-90), snoozed_until: YESTERDAY });
+    const changed = saveLoop('Changed');
+    setColumns(changed, { updated_at: inDays(-90) });
+    expect(listed()).toEqual([opened, woken].sort());
+
+    vault.updateMemory(changed, { nextSteps: ['Ship it on Monday'] });
+    expect(listed()).toEqual([opened, woken, changed].sort());
+  });
+
+  it('count as snoozed while they are, not as quiet', () => {
+    setColumns(saveLoop('Long snooze'), { updated_at: inDays(-90), snoozed_until: TOMORROW });
+    expect(list()).toMatchObject({ total: 0, snoozed: 1, quiet: 0 });
+  });
+});
+
+describe('loops that look finished', () => {
+  it('name the latest later memory that links to them or replaces them', () => {
+    const linked = saveLoop('Checkout fails');
+    const replaced = saveLoop('Old plan');
+    const open = saveLoop('Untouched');
+    setColumns(linked, { created_at: inDays(-5) });
+    setColumns(replaced, { created_at: inDays(-5) });
+    const first = save('Checkout looked at', { relatedItemIds: [linked] });
+    setColumns(first, { created_at: inDays(-3) });
+    const second = save('Checkout repaired', { relatedItemIds: [linked] });
+    const plan = save('New plan', { supersedes: [replaced] });
+
+    const byUid = new Map(list().items.map((item) => [item.itemUid, item.maybeFinishedBy]));
+    expect(byUid.get(linked)).toMatchObject({ itemUid: second, title: 'Checkout repaired' });
+    expect(byUid.get(replaced)).toMatchObject({ itemUid: plan });
+    expect(byUid.get(open)).toBeNull();
+    expect(listed({ maybeFinished: true })).toEqual([linked, replaced].sort());
+    expect(vault.countOpenLoops({ project: 'Shop', maybeFinished: true }).total).toBe(2);
+  });
+
+  it('are not judged by an earlier memory, another project, or one that was thrown away', () => {
+    const loop = saveLoop('Checkout fails');
+    setColumns(loop, { created_at: inDays(-5) });
+    setColumns(save('Earlier', { relatedItemIds: [loop] }), { created_at: inDays(-9) });
+    save('Elsewhere', { project: 'Blog', relatedItemIds: [loop] });
+    vault.archiveMemory(save('Thrown away', { relatedItemIds: [loop] }));
+    setColumns(save('Damaged', { relatedItemIds: [loop] }), { related_item_ids_json: '["oops' });
+    expect(list().items[0]!.maybeFinishedBy).toBeNull();
+  });
+
+  it('come last in what a session starts with', () => {
+    const finished = saveLoop('Urgent but done', { priority: 'high' });
+    setColumns(finished, { created_at: inDays(-20), updated_at: inDays(-20) });
+    save('It is done', { relatedItemIds: [finished] });
+    const open = saveLoop('Small but open', { priority: 'low' });
+    expect(vault.getOpenLoops('Shop').map((loop) => loop.itemUid)).toEqual([open, finished]);
   });
 });
 
 describe('what else relies on the definition', () => {
-  it('lets the clean-up age everything except open loops', () => {
-    const longAgo = new Date(Date.now() - 90 * DAY_MS).toISOString();
+  it('lets the clean-up age everything except open loops, quiet and snoozed ones too', () => {
+    const longAgo = inDays(-90);
     const old = { created_at: longAgo, updated_at: longAgo, last_accessed_at: null };
-    const steps = save('Old steps', { nextSteps: ['Still promised'] });
-    const staleSteps = save('Old stale steps', { nextSteps: ['Still promised'] });
-    const debugging = save('Old debugging', { routineType: 'debugging' });
-    const snoozed = save('Old snoozed', { nextSteps: ['Later'] });
+    const loop = saveLoop('Old loop');
+    const snoozed = saveLoop('Old snoozed');
+    const unmarked = save('Old idea', { nextSteps: ['Maybe'] });
     const finished = save('Old session');
-    const closed = save('Old closed', { nextSteps: ['Done'] });
-    for (const itemUid of [steps, staleSteps, debugging, snoozed, finished, closed]) setColumns(itemUid, old);
-    setColumns(staleSteps, { status: 'stale' });
+    for (const itemUid of [loop, snoozed, unmarked, finished]) setColumns(itemUid, old);
     setColumns(snoozed, { snoozed_until: TOMORROW });
-    setColumns(closed, { status: 'resolved' });
 
-    const result = vault.executeStaleArchival(30);
-    expect(result.staledItemUids).toEqual([finished]);
-    expect(result.archivedItemUids).toEqual([]);
-    expect(vault.countOpenLoops({ project: 'Shop', includeSnoozed: true }).total).toBe(4);
+    expect(vault.executeStaleArchival(30).staledItemUids!.sort()).toEqual([unmarked, finished].sort());
+    expect(list({ includeSnoozed: true, includeQuiet: true }).total).toBe(2);
   });
 
   it('lets a brain be classified once its next steps are closed, and keeps them closed', () => {
@@ -265,7 +215,7 @@ describe('what else relies on the definition', () => {
       project: 'old-brain',
       targetType: 'brain_context',
       config: { memoryPurpose: 'Lessons.' },
-      actor,
+      actor: vault.userActor('desktop'),
       expectedVersion: 0,
       idempotencyKey,
     });
@@ -302,17 +252,5 @@ describe('what else relies on the definition', () => {
       'trg_memory_items_brain_open_next_steps_update',
       'trg_projects_brain_zero_open_next_steps',
     ]);
-  });
-
-  it('keeps the shadow telemetry counting memory loops on one side and dedicated ones on the other', () => {
-    save('Steps', { nextSteps: ['Ship it'] });
-    save('Debugging', { routineType: 'debugging' });
-    createDedicated('telemetry');
-    createDedicated('telemetry-two');
-    expect(vault.getOpenLoopShadowTelemetry('Shop')).toMatchObject({
-      legacyCount: 1,
-      dedicatedCount: 2,
-      divergence: 1,
-    });
   });
 });

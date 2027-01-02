@@ -9,9 +9,7 @@ import { createHash } from 'node:crypto';
 import { and, eq, ne } from 'drizzle-orm';
 import { getRawDatabase } from '../database/connection.js';
 import {
-  gateEvents,
   memoryItems,
-  openLoops,
   projectEvents,
   projectProposals,
   projectRelationships,
@@ -82,7 +80,6 @@ export function mergeProject(
     ...merge.plan,
     ...moved,
     movedItemUids: merge.itemUids,
-    movedLoopUids: merge.loops.map(({ loopUid }) => loopUid),
     filesRelocated: files.moved,
     filesMissing: files.missing,
     filesWaiting: files.waiting,
@@ -106,7 +103,6 @@ interface Merge {
   source: ProjectRow;
   target: ProjectRow;
   itemUids: string[];
-  loops: Array<Pick<typeof openLoops.$inferSelect, 'loopUid' | 'title' | 'state' | 'dedupeKey' | 'version'>>;
   plan: ProjectMergePlan;
 }
 
@@ -119,31 +115,23 @@ function readMerge(db: DB, sourceProject: string, targetProject: string): Merge 
 
   const itemUids = db.select({ uid: memoryItems.itemUid }).from(memoryItems)
     .where(eq(memoryItems.project, source.name)).all().map(({ uid }) => uid);
-  const loops = listLoops(db, source);
-  const openLoopsOfSource = loops.filter(({ state }) => state !== 'resolved');
-  refuseDuplicateLoops(openLoopsOfSource, listLoops(db, target));
   const relationships = db.select({ id: projectRelationships.id }).from(projectRelationships)
     .where(touchesProject(source.name)).all();
 
-  const [sourceHasGate, targetHasGate] = [source, target].map((row) => row.lifecycleState === 'gate_active');
   const shown = {
     sourceProject: source.name,
     targetProject: target.name,
     projectType,
     memories: itemUids.length,
-    dedicatedLoops: loops.length,
-    openDedicatedLoops: openLoopsOfSource.length,
     relationships: relationships.length,
-    losesGate: Boolean(sourceHasGate && !targetHasGate),
-    blocksTarget: Boolean(targetHasGate && openLoopsOfSource.some(({ state }) => state !== 'snoozed')),
     folders: compareFolders(foldersOf(db, source), foldersOf(db, target)),
   };
   const versions = [source, target].map(({ projectUid, version }) => [projectUid, version]);
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify([shown, versions, itemUids, loops, relationships]))
+    .update(JSON.stringify([shown, versions, itemUids, relationships]))
     .digest('hex');
 
-  return { source, target, itemUids, loops, plan: { ...shown, fingerprint } };
+  return { source, target, itemUids, plan: { ...shown, fingerprint } };
 }
 
 function refuse(message: string): never {
@@ -177,25 +165,6 @@ function refuseOpenWork(db: DB, source: ProjectRow): void {
 
 function count(amount: number, one: string, many: string): string {
   return `${amount} ${amount === 1 ? one : many}`;
-}
-
-function listLoops(db: DB, { projectUid }: ProjectRow): Merge['loops'] {
-  if (!projectUid) return [];
-  return db.select({
-    loopUid: openLoops.loopUid,
-    title: openLoops.title,
-    state: openLoops.state,
-    dedupeKey: openLoops.dedupeKey,
-    version: openLoops.version,
-  }).from(openLoops).where(eq(openLoops.projectUid, projectUid)).all();
-}
-
-function refuseDuplicateLoops(open: Merge['loops'], ofTarget: Merge['loops']): void {
-  const taken = new Set(ofTarget.filter(({ state }) => state !== 'resolved').map(({ dedupeKey }) => dedupeKey));
-  const duplicate = open.find(({ dedupeKey }) => taken.has(dedupeKey));
-  if (duplicate) {
-    refuse(`Both projects have the same open loop: "${duplicate.title}" (${duplicate.dedupeKey}). Close one of them first.`);
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -266,9 +235,7 @@ function moveRecords(db: DB, merge: Merge): MovedRecords {
 
   db.update(memoryItems).set({ project: target.name }).where(eq(memoryItems.project, source.name)).run();
   if (source.projectUid) {
-    for (const table of [openLoops, projectEvents, gateEvents]) {
-      db.update(table).set({ projectUid: target.projectUid! }).where(eq(table.projectUid, source.projectUid)).run();
-    }
+    db.update(projectEvents).set({ projectUid: target.projectUid! }).where(eq(projectEvents.projectUid, source.projectUid)).run();
   }
   return { ...proposals, ...relationships };
 }

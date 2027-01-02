@@ -179,7 +179,7 @@ describe('promotion suggestions', () => {
 
   describe('deciding', () => {
     it('promotes on accept and leaves the open loop open', () => {
-      const uid = saveUsed('Use Postgres', 10, { nextSteps: ['Migrate the old tables'] });
+      const uid = saveUsed('Use Postgres', 10, { nextSteps: ['Migrate the old tables'], openLoop: true });
       const [{ proposalUid }] = vault.suggestPromotions();
 
       expect(vault.decideProjectProposal({ proposalUid, decision: 'accept', actor: vault.userActor('desktop') })).toMatchObject({ applied: true });

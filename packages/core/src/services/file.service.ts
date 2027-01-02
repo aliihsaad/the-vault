@@ -9,7 +9,7 @@ import { dirname } from 'node:path';
 import matter from 'gray-matter';
 import { z } from 'zod';
 import {
-  LoopOutcomeSchema,
+  OutcomeSchema,
   MemoryTypeSchema,
   PrioritySchema,
   SourceAppSchema,
@@ -92,6 +92,9 @@ export function renderMemoryFile(item: MemoryItem, supersedes: string[] = []): s
   if (item.sourceSessionId) {
     frontmatterData.source_session_id = item.sourceSessionId;
   }
+  if (item.openLoop) {
+    frontmatterData.open_loop = true;
+  }
   if (item.nextSteps.length > 0) {
     frontmatterData.next_steps = item.nextSteps;
   }
@@ -149,10 +152,11 @@ const FileHeaderSchema = z.object({
   source_app: SourceAppSchema,
   created_at: DateSchema,
   updated_at: DateSchema,
-  outcome: LoopOutcomeSchema.optional(),
+  outcome: OutcomeSchema.optional(),
   snoozed_until: DateSchema.optional(),
   routine_type: z.string().optional(),
   source_session_id: z.string().optional(),
+  open_loop: z.boolean().default(false),
   next_steps: ListSchema,
   related_items: ListSchema,
   related_files: ListSchema,
@@ -187,6 +191,7 @@ export function parseMemoryFile(text: string): { memory: MemoryInFile; isIntact:
     priority: header.priority,
     promoted: header.promoted || header.status === 'promoted',
     nextSteps: header.next_steps,
+    openLoop: header.open_loop,
     relatedItemIds: header.related_items,
     relatedFiles: header.related_files,
     supersedes: header.supersedes,

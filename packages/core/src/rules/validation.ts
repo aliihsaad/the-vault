@@ -13,16 +13,7 @@ import {
   SourceAppSchema,
   OutcomeSchema,
   ProjectTypeSchema,
-  ProjectLifecycleStateSchema,
   ActorKindSchema,
-  LoopPrioritySchema,
-  LoopBlockingScopeSchema,
-  LoopTriggerKindSchema,
-  LoopStateSchema,
-  LoopOutcomeSchema,
-  WorkIntentSchema,
-  EvidenceKindSchema,
-  ApprovalDecisionSchema,
 } from './controlled-values.js';
 
 export const MEMORY_CONTENT_MAX_CHARS = 2 * 1024 * 1024;
@@ -32,7 +23,6 @@ export const MEMORY_CONTENT_MAX_CHARS = 2 * 1024 * 1024;
 // ---------------------------------------------------------------------------
 const RangeStartSchema = dateSchema(startOfInput);
 const RangeEndSchema = dateSchema(endOfInput);
-const MomentSchema = dateSchema(startOfInput);
 
 function dateSchema(read: (value: string, field: string) => string) {
   return z.string().transform((value, context) => {
@@ -64,6 +54,7 @@ export const SaveMemoryInputSchema = z.object({
   sourceApp: SourceAppSchema.optional().default('manual'),
   sourceSessionId: z.string().max(200).optional(),
   nextSteps: z.array(z.string().max(500)).max(20).optional().default([]),
+  openLoop: z.boolean().optional().default(false),
   relatedItemIds: z.array(z.string()).max(50).optional().default([]),
   relatedFiles: z.array(z.string()).max(50).optional().default([]),
   supersedes: z.array(z.string()).max(50).optional().default([]),
@@ -121,6 +112,7 @@ export const UpdateMemoryInputSchema = z.object({
   promoted: z.boolean().optional(),
   priority: PrioritySchema.optional(),
   nextSteps: z.array(z.string().max(500)).max(20).optional(),
+  openLoop: z.boolean().optional(),
   relatedItemIds: z.array(z.string()).max(50).optional(),
   relatedFiles: z.array(z.string()).max(50).optional(),
   supersedes: z.array(z.string()).max(50).optional(),
@@ -149,6 +141,8 @@ export const ListOpenLoopsInputSchema = z.object({
   createdFrom: RangeStartSchema.optional(),
   createdTo: RangeEndSchema.optional(),
   includeSnoozed: z.boolean().optional().default(false),
+  includeQuiet: z.boolean().optional().default(false),
+  maybeFinished: z.boolean().optional().default(false),
   limit: z.number().int().min(1).max(1000).optional().default(50),
   offset: z.number().int().min(0).optional().default(0),
 });
@@ -162,6 +156,8 @@ export const CountOpenLoopsInputSchema = z.object({
   createdFrom: RangeStartSchema.optional(),
   createdTo: RangeEndSchema.optional(),
   includeSnoozed: z.boolean().optional().default(false),
+  includeQuiet: z.boolean().optional().default(false),
+  maybeFinished: z.boolean().optional().default(false),
   byProject: z.boolean().optional().default(false),
 });
 
@@ -178,7 +174,7 @@ export const ResolveLoopBatchInputSchema = z.object({
 export type ValidatedResolveLoopBatchInput = z.infer<typeof ResolveLoopBatchInputSchema>;
 
 // ---------------------------------------------------------------------------
-// Open-Loops v2 shared inputs
+// Projects and who decides
 // ---------------------------------------------------------------------------
 const NonEmptyTrimmedString = z.string().trim().min(1);
 
@@ -250,156 +246,3 @@ export const ClassifyProjectInputSchema = z.object({
 export const ConvertProjectTypeInputSchema = ClassifyProjectInputSchema.and(z.object({
   reason: NonEmptyTrimmedString.max(2000),
 }));
-
-export const TransitionProjectLifecycleInputSchema = z.object({
-  project: NonEmptyTrimmedString.max(200),
-  nextState: ProjectLifecycleStateSchema,
-  reason: NonEmptyTrimmedString.max(2000),
-  evidence: z.array(z.object({
-    kind: EvidenceKindSchema,
-    reference: NonEmptyTrimmedString.max(4000),
-    description: NonEmptyTrimmedString.max(2000),
-    immutableHash: z.string().trim().min(1).max(500).optional(),
-  })).max(50).optional().default([]),
-  actor: ActorContextSchema,
-  expectedVersion: z.number().int().min(0),
-  idempotencyKey: IdempotencyKeySchema,
-  authorizationRequestUid: z.string().trim().min(1).max(200).optional(),
-}).superRefine((input, context) => {
-  if (input.nextState === 'gate_active' && input.evidence.length === 0) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['evidence'],
-      message: 'Gate activation requires structured evidence',
-    });
-  }
-});
-
-export const CreateOpenLoopInputSchema = z.object({
-  projectUid: NonEmptyTrimmedString.max(200),
-  title: NonEmptyTrimmedString.max(200),
-  commitment: NonEmptyTrimmedString.max(5000),
-  deferredReason: NonEmptyTrimmedString.max(2000),
-  ownerKind: ActorKindSchema,
-  ownerReference: NonEmptyTrimmedString.max(200),
-  immediateNextAction: NonEmptyTrimmedString.max(2000),
-  triggerKind: LoopTriggerKindSchema,
-  triggerValue: NonEmptyTrimmedString.max(2000),
-  currentEvidenceSummary: NonEmptyTrimmedString.max(5000),
-  closureCriteria: NonEmptyTrimmedString.max(5000),
-  priority: LoopPrioritySchema,
-  blockingScope: LoopBlockingScopeSchema.optional().default('project'),
-  dedupeKey: NonEmptyTrimmedString.max(300),
-  sourceMemoryUid: z.string().trim().min(1).max(200).optional(),
-  sourceSessionUid: z.string().trim().min(1).max(200).optional(),
-  sourceHandoffUid: z.string().trim().min(1).max(200).optional(),
-  externalReference: z.string().trim().min(1).max(2000).optional(),
-  sourceContext: z.record(z.string(), z.unknown()).refine((value) => Object.keys(value).length > 0, 'Source context must not be empty'),
-  creatingActor: ActorContextSchema,
-  idempotencyKey: IdempotencyKeySchema,
-  authorizationRequestUid: z.string().trim().min(1).max(200).optional(),
-  correlationUid: z.string().trim().min(1).max(200).optional(),
-});
-
-export const ListDedicatedOpenLoopsInputSchema = z.object({
-  projectUid: z.string().trim().min(1).max(200).optional(),
-  states: z.array(LoopStateSchema).max(20).optional(),
-  includeResolved: z.boolean().optional().default(false),
-  limit: z.number().int().min(1).max(1000).optional().default(50),
-  offset: z.number().int().min(0).optional().default(0),
-});
-
-export const CountDedicatedOpenLoopsInputSchema = ListDedicatedOpenLoopsInputSchema.pick({
-  projectUid: true,
-  states: true,
-  includeResolved: true,
-}).extend({
-  byProject: z.boolean().optional().default(false),
-});
-
-export const TransitionOpenLoopInputSchema = z.object({
-  loopUid: NonEmptyTrimmedString.max(200),
-  nextState: z.enum(['open', 'verification_needed', 'awaiting_approval', 'awaiting_user', 'externally_blocked']),
-  reason: NonEmptyTrimmedString.max(2000),
-  actor: ActorContextSchema,
-  expectedVersion: z.number().int().positive(),
-  idempotencyKey: IdempotencyKeySchema,
-  correlationUid: z.string().trim().min(1).max(200).optional(),
-});
-
-export const AddLoopEvidenceReferenceInputSchema = z.object({
-  kind: EvidenceKindSchema,
-  reference: NonEmptyTrimmedString.max(4000),
-  description: NonEmptyTrimmedString.max(2000),
-  immutableHash: z.string().trim().min(8).max(256).optional(),
-});
-
-export const AddLoopEvidenceInputSchema = z.object({
-  loopUid: NonEmptyTrimmedString.max(200),
-  evidence: z.array(AddLoopEvidenceReferenceInputSchema).min(1).max(50),
-  currentEvidenceSummary: NonEmptyTrimmedString.max(5000),
-  actor: ActorContextSchema,
-  expectedVersion: z.number().int().positive(),
-  idempotencyKey: IdempotencyKeySchema,
-  transitionToVerification: z.boolean().optional().default(false),
-  correlationUid: z.string().trim().min(1).max(200).optional(),
-});
-
-export const ResolveOpenLoopInputSchema = z.object({
-  loopUid: NonEmptyTrimmedString.max(200),
-  outcome: LoopOutcomeSchema,
-  resolutionNote: NonEmptyTrimmedString.max(5000),
-  verifier: ActorContextSchema,
-  expectedVersion: z.number().int().positive(),
-  idempotencyKey: IdempotencyKeySchema,
-  duplicateOfLoopUid: z.string().trim().min(1).max(200).optional(),
-  correlationUid: z.string().trim().min(1).max(200).optional(),
-}).superRefine((input, context) => {
-  if (input.outcome === 'duplicate' && !input.duplicateOfLoopUid) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ['duplicateOfLoopUid'], message: 'Duplicate resolution requires a canonical replacement loop UID' });
-  }
-});
-
-export const RecoverOpenLoopInputSchema = z.object({
-  loopUid: NonEmptyTrimmedString.max(200),
-  reason: NonEmptyTrimmedString.max(5000),
-  actor: ActorContextSchema,
-  expectedVersion: z.number().int().positive(),
-  idempotencyKey: IdempotencyKeySchema,
-  authorizationRequestUid: z.string().trim().min(1).max(200).optional(),
-  recoveryState: z.enum(['open', 'verification_needed', 'awaiting_approval', 'awaiting_user', 'externally_blocked']).optional().default('open'),
-  correlationUid: z.string().trim().min(1).max(200).optional(),
-});
-
-export const RequestLoopSnoozeInputSchema = z.object({
-  loopUid: NonEmptyTrimmedString.max(200),
-  reason: NonEmptyTrimmedString.max(2000),
-  snoozedUntil: MomentSchema.optional(),
-  dependencyTrigger: z.string().trim().min(1).max(2000).optional(),
-  requester: ActorContextSchema,
-  expectedVersion: z.number().int().positive(),
-  idempotencyKey: IdempotencyKeySchema,
-}).superRefine((input, context) => {
-  if (Boolean(input.snoozedUntil) === Boolean(input.dependencyTrigger)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide exactly one snooze expiry or dependency trigger' });
-  }
-});
-
-export const DecideLoopSnoozeInputSchema = z.object({
-  requestUid: NonEmptyTrimmedString.max(200),
-  loopUid: NonEmptyTrimmedString.max(200),
-  decision: ApprovalDecisionSchema,
-  reason: NonEmptyTrimmedString.max(2000),
-  approver: ActorContextSchema,
-  expectedVersion: z.number().int().positive(),
-  idempotencyKey: IdempotencyKeySchema,
-});
-
-export const EvaluateProjectGateInputSchema = z.object({
-  projectUid: NonEmptyTrimmedString.max(200),
-  workIntent: WorkIntentSchema,
-  relatedLoopUid: z.string().trim().min(1).max(200).optional(),
-  actor: ActorContextSchema,
-  idempotencyKey: IdempotencyKeySchema,
-  authorizationRequestUid: z.string().trim().min(1).max(200).optional(),
-});

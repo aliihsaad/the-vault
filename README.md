@@ -195,7 +195,7 @@ The Vault is:
 | Graphify extension | Optional Vault-managed graph runtime that builds project graph artifacts, serves `graph.html`, and powers graph-aware recall. |
 | Project hygiene | Naming, relationship, duplicate, and canonical-decision workflows that keep project memory organized. |
 | Lifecycle states | Reversible memory states such as `active`, `stale`, `archived`, and `pending_delete` before final deletion. |
-| Project types | Every new project is created explicitly as a Work Project (may own dedicated open loops) or a Brain / Memory-Context project (permanent zero-loop invariant). Legacy projects stay `unclassified` until governed classification; names never determine type. |
+| Project types | Every new project is created explicitly as a Work Project or a Brain / Memory-Context project, which never has open loops. Legacy projects stay `unclassified` until governed classification; names never determine type. |
 
 ## Feature Overview
 
@@ -213,14 +213,13 @@ The Vault is:
 | CLI access | Command-line entry point over the same core APIs. |
 | Project hygiene | Project descriptions, project listing, naming drift handling, duplicate project merging, and relationship tracking. |
 | Lifecycle controls | Reversible memory states such as `active`, `stale`, `archived`, and `pending_delete` before deletion. |
-| Your yes | Vault asks you itself before an agent can delete a memory for good, merge projects, answer a suggestion, snooze a dedicated loop, or loosen a project's gate or type. The question opens in the client you are using. |
+| Your yes | Vault asks you itself before an agent can delete a memory for good, merge projects, answer a suggestion, or change a project's type. The question opens in the client you are using. |
 | History | Every change to a memory's text keeps the version before it, with the date and who replaced it. You can put one back in the Memory Bank, and agents can with `vault_restore_memory_version`. |
 | File check | Once a day Vault compares every memory with its Markdown file and repairs what differs, without deleting anything. |
 | Promotion | A label for memories that matter long-term. It puts them near the top at the start of a session and keeps them from being archived automatically. Vault suggests memories in heavy use; you decide. |
 | Project momentum | Per-project week-over-week activity delta (↑/↓/inactive) shown on the Overview to make stagnating projects visible. |
-| Open loops panel | Unfinished work of every kind in one list: memories with next steps, open debugging entries, and dedicated loops. Sorted by a derived priority (high/medium/low), with the number of snoozed ones. |
-| Close-the-loop on recall | `vault_recall_context` returns the most urgent open loops of both kinds, says how many there are in all, and names the tool that closes each. Other MCP tools list all of them, close many at once, or snooze one until a date. |
-| Dedicated loops and project gate | Commitments with their own record: strict admission and dedupe, explicit states, closing with evidence, snoozing only with your yes (or an outside provider's, where a project is set up for one), recovery, and append-only audit trails. Each work project has a gate, off by default: while it is on, every recall and briefing starts with a note that names the loops to finish before other work. It tells agents what you want, and can't stop one. Only you can turn it off. |
+| Open loops | Work that you or an agent marked as unfinished, in one list. Sorted by a derived priority (high/medium/low), with the number of snoozed and quiet ones. |
+| Close-the-loop on recall | `vault_recall_context` returns the most urgent open loops at the start of a session and says how many there are in all. After work that links to a loop is saved, Vault asks whether it is done. |
 | Local privacy | SQLite database and memory files stay on the user's machine unless the user explicitly pushes or exports them. Saving and recalling send nothing anywhere. |
 
 ## Interfaces
@@ -241,13 +240,13 @@ The desktop app currently includes:
 - **Projects**: searchable project directory with memory counts, descriptions, workspace signals, and momentum. Deleting a project that holds something asks which project it moves to.
 - **Handoffs**: filtered workspace for transfer notes and preserved next actions.
 - **Decisions**: promoted project choices and rationale.
-- **Loops**: open-loop control surface with project/routine/tag filtering, snooze, open, and resolve actions, plus telemetry that compares memory loops with dedicated ones.
+- **Loops**: open-loop control surface with project/routine/tag filtering, snooze, open, and resolve actions, and one list of loops that look finished, to close together.
 - **Recall**: inspect recall activity, how much of the memory each answer left out, and compact recall logs.
 - **Analytics**: operational charts from logs and memory state.
 - **Graphify**: choose a project source folder, build or rebuild Graphify artifacts, inspect graph freshness, open reports, and view the real Graphify graph.
 - **Vault Collab**: operator cockpit for the optional collaboration extension — Needs You plus Work, Agents, Events, Policy, and Registry tabs. Request agents for a selected project/workspace, approve or reject launch requests, and inspect role/session state.
 - **Settings**: configure project reviews and the clean-up of old memories, Graphify and Vault Collab extension detection/install, prompt guides, and client setup.
-- **Inspectors**: Activity, Files, and Reviews tabs for operational logs, vault files, and everything that waits for your decision: suggestions, snooze requests and memories to delete.
+- **Inspectors**: Activity, Files, and Reviews tabs for operational logs, vault files, and everything that waits for your decision: suggestions and memories to delete.
 
 ### Operations Overview
 
@@ -257,7 +256,7 @@ The Overview is the daily operator surface: live local status, activity, project
 
 ### Open Loops
 
-The Loops page turns unfinished work into an explicit queue. Operators can filter by project, routine, and tag, inspect the selected loop, then open, snooze, or resolve it.
+The Loops page turns unfinished work into an explicit queue. Operators can filter by project, routine, and tag, inspect the selected loop, then open, snooze, or resolve it. Loops that look finished are in a list of their own.
 
 ![The Vault Open Loops page showing priority metrics, filters, ranked loop queue, selected loop detail, and resolve/snooze actions](assets/screenshots/open-loops.png)
 
@@ -509,24 +508,24 @@ To see how this works out for you, `vault recall-check` asks the questions from 
 
 Promoted is a label next to the status, so a promoted memory can still be an open loop. Only an explicit decision promotes a memory. When one was opened or was the clear answer to a question 10 times, or 3 others refer to it, Vault suggests it under Reviews, with at most 10 suggestions waiting. Reject one and it isn't suggested again.
 
-An open loop is unfinished work. There are two kinds, shown together in recall, in the lists and in the desktop app:
+An open loop is work that has to be finished later. A memory becomes one only when you or an agent says so, and then it needs a next step that says what is left. Next steps without that are notes: they stay with the memory, and nobody is asked about them.
 
-- **Memory loop:** a memory with next steps, or a debugging entry that isn't closed. Close it with an outcome, or snooze it until a date.
-- **Dedicated loop:** a commitment with its own record. Closing it takes evidence, and snoozing it takes the user's decision. In a project whose gate is on, agents are told at the start to finish it before other work.
+- **It comes up at the start of every session** until it is closed with an outcome or snoozed until a date.
+- **It reminds you to close it.** When an agent saves work that links to a loop, the reply asks whether it is done now. In the lists, a loop names the later memory that may have finished it. Vault only points these out: nothing closes without your yes.
+- **It goes quiet** when nobody touches it for 30 days. It leaves the list and is still counted, and both the app and the tools can show it.
+
+In the desktop app, Loops shows everything that looks finished in one list, so you can close the ones you choose together.
 
 The main tools:
 
 | Tool | Purpose |
 | --- | --- |
+| `vault_save_memory`, `vault_update_memory` | `open_loop: true` opens a loop, and `false` takes it off the list without closing it. The reply to a save names the loops it links to and `may_close`. `snoozed_until` snoozes one, and `null` ends the snooze. |
 | `vault_recall_context` | With only a project, returns the most urgent few `open_loops`. Always says how many there are in all. |
-| `vault_resolve_loop` | Closes a memory loop with an outcome: `fixed`, `wont_fix`, `obsolete`, or `duplicate`. For a dedicated loop it says what is still needed. |
-| `vault_list_open_loops` | Lists every open loop of both kinds, page by page. `include_snoozed` adds the snoozed ones. |
-| `vault_count_open_loops` | Counts open and snoozed loops, optionally grouped by project. |
-| `vault_resolve_loop_batch` | Closes many confirmed memory loops at once and says which ones failed. |
-| `vault_update_memory` | Snoozes a memory loop with `snoozed_until`, or ends the snooze with `null`. |
-| `vault_create_open_loop` | Opens a dedicated loop. |
-| `vault_add_loop_evidence`, `vault_resolve_open_loop` | Record evidence for a dedicated loop, then close it. |
-| `vault_request_loop_snooze`, `vault_decide_loop_snooze` | Request a snooze for a dedicated loop, or ask again about one that is still waiting. Vault asks the user. |
+| `vault_resolve_loop` | Closes a loop with an outcome: `fixed`, `wont_fix`, `obsolete`, or `duplicate`. |
+| `vault_resolve_loop_batch` | Closes many confirmed loops at once and says which ones failed. |
+| `vault_list_open_loops` | Lists open loops page by page. `maybe_finished` lists only those that look finished. `include_snoozed` and `include_quiet` add the hidden ones. |
+| `vault_count_open_loops` | Counts open, snoozed and quiet loops, optionally grouped by project. |
 
 ## What Only You Decide
 
@@ -537,9 +536,7 @@ Agents work for you, but some changes can't be undone or loosen a rule you set. 
 | Delete memories for good | `vault_confirm_delete` | They wait under Reviews, Pending deletes. |
 | Merge two projects | `vault_merge_project` | It becomes a suggestion under Reviews, Proposals. |
 | Accept or reject a suggestion | `vault_decide_project_proposal` | It keeps waiting under Reviews, Proposals. |
-| Snooze a dedicated loop | `vault_request_loop_snooze` | The request waits under Reviews, Proposals. |
-| Turn a project's gate off, or let urgent work past it | `vault_transition_project_lifecycle`, `vault_evaluate_project_gate` | Refused. Do it from a client that can ask, such as Claude Code or Codex. |
-| Turn a work project into a brain, or back | `vault_convert_project_type` | Refused, as above. |
+| Turn a work project into a brain, or back | `vault_convert_project_type` | Refused. Do it from a client that can ask, such as Claude Code or Codex. |
 
 The question opens in the client you are using, if it supports MCP elicitation. Only an option you pick counts: a closed question or an empty answer changes nothing. If something changed while the question was open, Vault does nothing and says so.
 

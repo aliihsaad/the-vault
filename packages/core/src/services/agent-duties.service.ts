@@ -11,8 +11,7 @@ import { lifetimeUses, mapMemoryRow, readMemories } from './memory-record.js';
 import { countReferences, MANY_REFERENCES } from './memory-references.js';
 import { readReplacements, replaceByMerge } from './memory-replacement.service.js';
 import { searchMemories, toSearchWords } from './memory-search.service.js';
-import { openMemoryLoopUids } from './open-loop-reader.service.js';
-import { readActiveGate } from './gate-note.service.js';
+import { canBeOpen, isOpenLoop, openLoopUids } from './open-loop-reader.service.js';
 import { findProjectRow } from './project-lookup.service.js';
 import { isDiscarded, NOT_DISCARDED } from './discarded.js';
 import { createProjectProposal, isMergeSettledOrWaiting } from './proposal.service.js';
@@ -101,6 +100,8 @@ function mergeRecords(
     ])).filter((itemUid) => itemUid !== keepUid && itemUid !== mergeUid),
     priority: mergedPriority,
     promoted: mergedPromoted || undefined,
+    // Otherwise the loop would be gone with the memory that is archived now.
+    openLoop: (isOpenLoop(mergeItem) && canBeOpen(keepItem.status)) || undefined,
   });
 
   if (!updatedKeep) {
@@ -173,9 +174,9 @@ export function executeStaleArchival(
 
   const items = db.select().from(memoryItems).all().map(mapMemoryRow);
   const references = countReferences(db);
-  const openLoopUids = openMemoryLoopUids(db);
+  const openLoops = new Set(openLoopUids(db));
   for (const item of items) {
-    if (openLoopUids.has(item.itemUid)) continue;
+    if (openLoops.has(item.itemUid)) continue;
     if (item.promoted || !isLightlyUsed(item, references)) continue;
     if (NON_ARCHIVABLE_MEMORY_TYPES.has(item.memoryType)) continue;
 
@@ -328,7 +329,6 @@ export function buildProjectBriefing(
 
   return {
     project,
-    activeGate: readActiveGate(db, project),
     keyKnowledge: sections.keyKnowledge.slice(0, limit),
     promotedDecisions: sections.promotedDecisions.slice(0, limit),
     activePlans: sections.activePlans.slice(0, limit),

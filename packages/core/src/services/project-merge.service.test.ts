@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getRawDatabase } from '../database/connection.js';
-import type { ActorContext, CreateOpenLoopInput, ProjectMergePlan, SaveMemoryInput } from '../types/index.js';
+import type { ActorContext, ProjectMergePlan, SaveMemoryInput } from '../types/index.js';
 import { Vault } from '../vault.js';
 
 let root: string;
@@ -62,34 +62,13 @@ function save(project: string, title = 'Zebra migration', overrides: Partial<Sav
   }).item;
 }
 
-function loop(project: string, overrides: Partial<CreateOpenLoopInput> = {}) {
-  return vault.createOpenLoop({
-    projectUid: vault.getProject(project)!.projectUid!,
-    title: `Check ${project}`,
-    commitment: 'Deliver it.',
-    deferredReason: 'Later.',
-    ownerKind: 'user',
-    ownerReference: 'user',
-    immediateNextAction: 'Look.',
-    triggerKind: 'checkpoint',
-    triggerValue: 'next session',
-    currentEvidenceSummary: 'None.',
-    closureCriteria: 'It works.',
-    priority: 'high',
-    dedupeKey: key(),
-    sourceContext: { source: 'test' },
-    creatingActor: vault.agentActor('codex'),
-    idempotencyKey: key(),
-    ...overrides,
-  }).loop;
-}
-
-function setGate(project: string, nextState: 'gate_active' | 'shadow' = 'gate_active') {
-  vault.transitionProjectLifecycle({
-    project, nextState, reason: 'Test', actor: user,
-    evidence: [{ kind: 'test', reference: 'suite', description: 'Passed.' }],
-    expectedVersion: vault.getProject(project)!.version, idempotencyKey: key(),
-  });
+/** Leaves an entry in the history of a new project. */
+function classified(name: string): string {
+  legacy(name);
+  return vault.classifyProject({
+    project: name, targetType: 'work_project', config: { description: name, canonicalRoot: join(root, 'src', name) },
+    actor: user, expectedVersion: 0, idempotencyKey: key(),
+  }).project.projectUid!;
 }
 
 const merge = (sourceProject: string, targetProject: string, expected?: string) =>
@@ -99,8 +78,7 @@ const detail = (itemUid: string) => vault.getMemoryDetail(itemUid, { countUse: f
 
 /** Every row a merge may touch, and every file, to compare before and after. */
 function snapshot(): unknown {
-  const tables = ['projects', 'memory_items', 'open_loops', 'project_events', 'gate_events',
-    'project_relationships', 'project_proposals', 'graphify_project_state', 'settings', 'activity_logs'];
+  const tables = ['projects', 'memory_items', 'project_events', 'project_relationships', 'project_proposals', 'graphify_project_state', 'settings', 'activity_logs'];
   return {
     rows: tables.map((table) => getRawDatabase()!.prepare(`SELECT * FROM ${table} ORDER BY id`).all()),
     files: listFiles(join(root, 'projects')).map((path) => [path, readFileSync(path, 'utf-8')]),
@@ -167,14 +145,6 @@ describe('what a merge is refused for', () => {
     expectRefused('Old', 'codex-brain', /1 memory in "Old" has open next steps/);
   });
 
-  it('the same open loop in both projects', () => {
-    work('Shop');
-    work('Storefront');
-    loop('Shop', { dedupeKey: 'checkout', title: 'Verify the checkout' });
-    loop('Storefront', { dedupeKey: 'checkout' });
-    expectRefused('Shop', 'Storefront', /"Verify the checkout"/);
-  });
-
   it('an agent that did not ask the user', () => {
     work('Shop');
     work('Storefront');
@@ -204,8 +174,6 @@ describe('the preview', () => {
     work('Storefront');
     save('Shop');
     save('Shop', 'Second');
-    loop('Shop');
-    setGate('Shop');
     const before = snapshot();
 
     expect(vault.previewProjectMerge('shop', 'storefront')).toEqual({
@@ -213,11 +181,7 @@ describe('the preview', () => {
       targetProject: 'Storefront',
       projectType: 'work_project',
       memories: 2,
-      dedicatedLoops: 1,
-      openDedicatedLoops: 1,
       relationships: 0,
-      losesGate: true,
-      blocksTarget: false,
       folders: { moved: [], dropped: [join(root, 'src', 'Shop')] },
       fingerprint: expect.any(String),
     } satisfies ProjectMergePlan);
@@ -229,7 +193,7 @@ describe('the preview', () => {
     work('Storefront');
     const first = vault.previewProjectMerge('Shop', 'Storefront').fingerprint;
     expect(vault.previewProjectMerge('Shop', 'Storefront').fingerprint).toBe(first);
-    setGate('Storefront');
+    save('Shop');
     expect(vault.previewProjectMerge('Shop', 'Storefront').fingerprint).not.toBe(first);
   });
 });
@@ -239,12 +203,11 @@ describe('a merge', () => {
     work('Shop');
     work('Storefront');
     const memory = save('Shop', 'Zebra migration', { content: 'All the details.' });
-    const dedicated = loop('Shop');
 
     const result = merge('Shop', 'Storefront');
 
     expect(result).toMatchObject({
-      movedItemUids: [memory.itemUid], movedLoopUids: [dedicated.loopUid],
+      movedItemUids: [memory.itemUid],
       filesRelocated: 1, filesMissing: 0, filesWaiting: [],
     });
     expect(vault.getProject('Shop')).toBeNull();
@@ -255,37 +218,29 @@ describe('a merge', () => {
     expect(existsSync(join(root, 'projects', 'shop'))).toBe(false);
   });
 
-  it('takes along the history of a gate', () => {
-    const shop = work('Shop');
+  it('takes along the history of the project', () => {
+    classified('Shop');
     const storefront = work('Storefront');
-    setGate('Shop');
-    vault.evaluateProjectGate({ projectUid: shop.projectUid!, workIntent: 'normal_work', actor: user, idempotencyKey: key() });
 
     merge('Shop', 'Storefront');
 
-    for (const table of ['project_events', 'gate_events']) {
-      expect(getRawDatabase()!.prepare(`SELECT DISTINCT project_uid AS uid FROM ${table}`).all())
-        .toEqual([{ uid: storefront.projectUid }]);
-    }
+    expect(getRawDatabase()!.prepare('SELECT DISTINCT project_uid FROM project_events').pluck().all()).toEqual([storefront.projectUid]);
   });
 
-  it.each(['project_events', 'gate_events'])('changes nothing else about history: %s', (table) => {
-    const shop = work('Shop');
-    setGate('Shop');
-    vault.evaluateProjectGate({ projectUid: shop.projectUid!, workIntent: 'normal_work', actor: user, idempotencyKey: key() });
-    const columns = (getRawDatabase()!.pragma(`table_info(${table})`) as Array<{ name: string }>)
+  it('changes nothing else about that history', () => {
+    classified('Shop');
+    const columns = (getRawDatabase()!.pragma('table_info(project_events)') as Array<{ name: string }>)
       .map(({ name }) => name).filter((name) => name !== 'project_uid');
 
     for (const column of columns) {
-      expect(() => getRawDatabase()!.exec(`UPDATE ${table} SET ${column} = ${column}`), column).toThrow(/APPEND_ONLY/);
+      expect(() => getRawDatabase()!.exec(`UPDATE project_events SET ${column} = ${column}`), column).toThrow(/APPEND_ONLY/);
     }
-    expect(() => getRawDatabase()!.exec(`DELETE FROM ${table}`)).toThrow(/APPEND_ONLY/);
+    expect(() => getRawDatabase()!.exec('DELETE FROM project_events')).toThrow(/APPEND_ONLY/);
   });
 
   it('works in a vault that an older version made', () => {
-    work('Shop');
+    classified('Shop');
     work('Storefront');
-    setGate('Shop');
     getRawDatabase()!.exec(`
       CREATE TRIGGER trg_project_events_append_only_update BEFORE UPDATE ON project_events
       BEGIN SELECT RAISE(ABORT, 'PROJECT_EVENTS_APPEND_ONLY'); END
@@ -474,16 +429,13 @@ describe('the source folder and the graph', () => {
 
 describe('when something fails', () => {
   it.each([
-    'UPDATE ON memory_items', 'UPDATE ON open_loops', 'UPDATE ON project_events', 'UPDATE ON gate_events',
+    'UPDATE ON memory_items', 'UPDATE ON project_events',
     'UPDATE ON project_relationships', 'UPDATE ON project_proposals', 'DELETE ON projects',
     "INSERT ON activity_logs WHEN NEW.message LIKE 'Merged%'",
   ])('leaves every record and file as it was: %s', (step) => {
-    for (const name of ['Shop', 'Storefront', 'Docs']) work(name);
-    const shop = vault.getProject('Shop')!;
+    for (const name of ['Storefront', 'Docs']) work(name);
+    classified('Shop');
     save('Shop');
-    loop('Shop');
-    vault.evaluateProjectGate({ projectUid: shop.projectUid!, workIntent: 'normal_work', actor: user, idempotencyKey: key() });
-    setGate('Shop');
     vault.addProjectRelationship({ sourceProject: 'Docs', targetProject: 'Shop', linkType: 'related_to', createdBy: 'user' });
     vault.createProjectProposal({ project: 'Shop', payload: { type: 'description', description: 'x' }, createdBy: 'system' });
     const before = snapshot();

@@ -139,7 +139,7 @@ describe('a recall', () => {
   });
 
   it('names the open loops at the start of a session, and only counts them next to an answer', async () => {
-    const { item_uid } = await server.save('Login fix', { next_steps: ['Ship it'] });
+    const { item_uid } = await server.openLoop('Login fix');
     expect(await recall({})).toMatchObject({ open_loops_total: 1, open_loops: [{ item_uid, title: 'Login fix', next_steps: ['Ship it'] }] });
     const answer = await recall({ query_text: 'photos' });
     expect(answer).toMatchObject({ open_loops_total: 1 });
@@ -149,7 +149,7 @@ describe('a recall', () => {
 
   it('stays small, however much there is', async () => {
     for (let index = 0; index < 15; index += 1) {
-      await server.save(`Zebra ${index}`, { summary: `Zebra ${'and more '.repeat(80)}`, content: FILLER, next_steps: ['Feed the zebra'], tags: ['a', 'b', 'c'] });
+      await server.save(`Zebra ${index}`, { summary: `Zebra ${'and more '.repeat(80)}`, content: FILLER, next_steps: ['Feed the zebra'], open_loop: true, tags: ['a', 'b', 'c'] });
     }
     expect(JSON.stringify(await recall({ query_text: 'zebra' })).length).toBeLessThan(5_000);
     expect(JSON.stringify(await recall({})).length).toBeLessThan(8_000);

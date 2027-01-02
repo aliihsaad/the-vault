@@ -32,7 +32,7 @@ import { buildPendingDeleteReviewQuery } from '../agent-review-query.js';
 import { estimateTokensSaved } from '../cockpit-metrics.js';
 import {
   buildOpenLoopFocusList,
-  describeLoopSource,
+  describeFinisher,
   describeOpenLoopSignals,
   getOpenLoopNextAction,
   getOpenLoopStaleness,
@@ -75,7 +75,6 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
         latestResponse,
         logsResponse,
         proposalsResponse,
-        snoozesResponse,
         pendingDeleteResponse,
         momentumResponse,
         openLoopsResponse,
@@ -83,7 +82,6 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
         window.vaultAPI.getLatest(undefined, 8),
         window.vaultAPI.getRecentLogs(240),
         window.vaultAPI.listProjectProposals({ status: 'pending' }),
-        window.vaultAPI.listSnoozeRequests(),
         window.vaultAPI.findMemory(buildPendingDeleteReviewQuery()),
         window.vaultAPI.getProjectsMomentum(),
         window.vaultAPI.getOpenLoops(),
@@ -98,7 +96,7 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
       }
 
       if (proposalsResponse.success && Array.isArray(proposalsResponse.data)) {
-        setPendingProposalCount(proposalsResponse.data.length + (snoozesResponse.data?.length ?? 0));
+        setPendingProposalCount(proposalsResponse.data.length);
       }
 
       if (pendingDeleteResponse.success && Array.isArray(pendingDeleteResponse.data)) {
@@ -224,7 +222,7 @@ export function DashboardView({ vaultStatus, onOpenReview, onOpenMemory }: Dashb
           label: 'Proposals',
           value: pendingProposalCount,
           accentWhenNonZero: true,
-          activeNote: 'Suggestions and snooze requests that wait for your decision.',
+          activeNote: 'Suggestions that wait for your decision.',
           idleNote: 'Nothing is waiting for your decision.',
           onClick: onOpenReview ? () => onOpenReview('proposals') : undefined,
         })}
@@ -710,14 +708,14 @@ function OpenLoopsSection({
         <div>
           <div className="panel-title">Open loops</div>
           <div className="panel-subtitle">
-            Unfinished work surfaced from active memories with next steps and stagnant debugging items.
+            Work that you or an agent marked as unfinished.
           </div>
         </div>
         <ListChecks size={18} className="panel-icon" />
       </div>
 
       {loops.length === 0 ? (
-        <div className="empty-state">No open loops detected — everything active has been resolved or has no next steps.</div>
+        <div className="empty-state">No open loops. Nothing is waiting to be finished.</div>
       ) : (
         <>
           {distinctTags.length > 0 ? (
@@ -826,7 +824,7 @@ function OpenLoopRow({
 }) {
   const staleness = getOpenLoopStaleness(loop.daysOpen);
   const nextAction = getOpenLoopNextAction(loop);
-  const source = describeLoopSource(loop);
+  const finisher = describeFinisher(loop);
   const [busyAction, setBusyAction] = useState<'resolve' | 'snooze' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -893,41 +891,39 @@ function OpenLoopRow({
           ) : null}
         </div>
       ) : null}
-      {source.note ? <div className="open-loops-row-meta">{source.note}</div> : null}
-      {source.closesInOneClick ? (
-        <div className="open-loops-row-actions">
-          <button
-            type="button"
-            className="open-loops-row-action open-loops-row-action-resolve"
-            title="Close this loop with outcome: fixed"
-            onClick={() => void handleResolve()}
-            disabled={busyAction !== null}
-          >
-            <CheckCircle2 size={12} />
-            <span>{busyAction === 'resolve' ? 'Resolving' : 'Resolve fixed'}</span>
-          </button>
+      {finisher ? <div className="open-loops-row-meta">{finisher}</div> : null}
+      <div className="open-loops-row-actions">
+        <button
+          type="button"
+          className="open-loops-row-action open-loops-row-action-resolve"
+          title="Close this loop with outcome: fixed"
+          onClick={() => void handleResolve()}
+          disabled={busyAction !== null}
+        >
+          <CheckCircle2 size={12} />
+          <span>{busyAction === 'resolve' ? 'Resolving' : 'Resolve fixed'}</span>
+        </button>
+        <button
+          type="button"
+          className="open-loops-row-action"
+          onClick={() => void handleSnooze()}
+          disabled={busyAction !== null}
+        >
+          <Clock3 size={12} />
+          <span>{busyAction === 'snooze' ? 'Snoozing' : 'Snooze 1d'}</span>
+        </button>
+        {onOpenMemory ? (
           <button
             type="button"
             className="open-loops-row-action"
-            onClick={() => void handleSnooze()}
+            onClick={() => onOpenMemory(loop.itemUid)}
             disabled={busyAction !== null}
           >
-            <Clock3 size={12} />
-            <span>{busyAction === 'snooze' ? 'Snoozing' : 'Snooze 1d'}</span>
+            <ExternalLink size={12} />
+            <span>Open</span>
           </button>
-          {onOpenMemory ? (
-            <button
-              type="button"
-              className="open-loops-row-action"
-              onClick={() => onOpenMemory(loop.itemUid)}
-              disabled={busyAction !== null}
-            >
-              <ExternalLink size={12} />
-              <span>Open</span>
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+        ) : null}
+      </div>
       {error ? <div className="open-loops-row-error">{error}</div> : null}
     </li>
   );

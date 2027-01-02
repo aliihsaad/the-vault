@@ -9,7 +9,6 @@ import {
   projectRelationships,
   projectProposals,
   memoryItems,
-  openLoops,
 } from '../database/schema.js';
 import { now } from '../utils/datetime.js';
 import { generateProjectUid } from '../utils/uid.js';
@@ -140,6 +139,7 @@ export function createProject(
       description: validated.description || null,
       projectUid: generateProjectUid(),
       projectType: validated.projectType,
+      // Processes up to v0.7 read this. A gate is never on.
       lifecycleState: 'shadow',
       authorizationPolicyId,
       evidencePolicyId,
@@ -447,7 +447,6 @@ function mapProjectRow(row: typeof projects.$inferSelect): Project {
     projectType: row.projectType === 'work_project' || row.projectType === 'brain_context'
       ? row.projectType
       : 'unclassified',
-    lifecycleState: isProjectLifecycleState(row.lifecycleState) ? row.lifecycleState : null,
     authorizationPolicyId: row.authorizationPolicyId,
     evidencePolicyId: row.evidencePolicyId,
     classificationVersion: row.classificationVersion,
@@ -464,16 +463,6 @@ function mapProjectRow(row: typeof projects.$inferSelect): Project {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
-}
-
-function isProjectLifecycleState(
-  value: string | null,
-): value is NonNullable<Project['lifecycleState']> {
-  return value === 'legacy_cleanup'
-    || value === 'shadow'
-    || value === 'gate_ready'
-    || value === 'gate_active'
-    || value === 'suspended';
 }
 
 function parseProjectTypeConfig(value: string): Record<string, unknown> {

@@ -23,6 +23,7 @@ const INPUT: SaveMemoryInput = {
   keywords: ['postgres'],
   relatedFiles: ['src/db.ts'],
   priority: 'high',
+  openLoop: true,
 };
 
 let root: string;
@@ -75,7 +76,7 @@ describe('saving the same memory again', () => {
     ['missing full text', { content: undefined }],
     ['next steps', { nextSteps: ['Move the data'] }],
     ['order of the next steps', { nextSteps: ['Tell the team', 'Move the data'] }],
-    ['status', { status: 'resolved' }],
+    ['status', { status: 'resolved', openLoop: false }],
   ])('saves a new one with another %s', (_, change) => {
     const first = save();
     const second = save(change);
@@ -101,11 +102,12 @@ describe('saving the same memory again', () => {
     ['priority', { priority: 'low' }],
     ['routineType', { routineType: 'planning' }],
     ['status', { status: 'promoted' }],
+    ['openLoop', { openLoop: true }],
   ])('names %s that the first one lacks', (field, change) => {
-    const first = save();
-    const again = save(change);
+    const first = save({ openLoop: false });
+    const again = save({ openLoop: false, ...change });
     expect(again).toMatchObject({ alreadySaved: true, notApplied: [field], item: { itemUid: first.item.itemUid } });
-    expect(read(first.item.itemUid)).toMatchObject({ tags: first.item.tags, priority: 'high', promoted: false });
+    expect(read(first.item.itemUid)).toMatchObject({ tags: first.item.tags, priority: 'high', promoted: false, openLoop: false });
   });
 
   it('names nothing when the first one has more, such as tags from AI or a promotion', () => {

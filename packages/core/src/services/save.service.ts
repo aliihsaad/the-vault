@@ -22,7 +22,9 @@ import {
 } from './project.service.js';
 import { refuseNextStepsInBrain } from './brain-guard.js';
 import { logActivity } from './log.service.js';
-import { openLoopReason } from './open-loop-reader.service.js';
+import { suggestClosed } from './loop-hints.service.js';
+import { refuseClosedLoop, refuseEmptyLoop } from './loop-mark.js';
+import { openLoopUids } from './open-loop-reader.service.js';
 import { executeProjectReview } from './agent-duties.service.js';
 import { mapMemoryRow } from './memory-record.js';
 import { listSupersedes } from './memory-references.js';
@@ -79,8 +81,7 @@ export function saveMemory(
   const normalizedKeywords = normalizeTagLikeValues(validated.keywords || []);
   const normalizedNextSteps = normalizeOrderedValues(validated.nextSteps || []);
   const normalizedRelatedItemIds = normalizeOrderedValues(validated.relatedItemIds || []);
-  const owningProject = getProject(db, normalizedProject);
-  refuseNextStepsInBrain(owningProject, normalizedNextSteps);
+  refuseNextStepsInBrain(getProject(db, normalizedProject), normalizedNextSteps);
 
   const timestamp = now();
   const vaultPath = buildVaultPath(
@@ -110,6 +111,7 @@ export function saveMemory(
     priority: validated.priority || 'normal',
     promoted: validated.status === 'promoted',
     nextSteps: normalizedNextSteps,
+    openLoop: validated.openLoop,
     relatedItemIds: normalizedRelatedItemIds,
     relatedFiles: normalizedRelatedFiles,
     vaultPath,
@@ -121,6 +123,8 @@ export function saveMemory(
     snoozedUntil: null,
     outcome: null,
   };
+  if (item.openLoop) refuseClosedLoop(item);
+  refuseEmptyLoop(item);
 
   const { result: same, filePending } = writeMemories(db, () => {
     const same = findSameMemory(db, item);
@@ -151,9 +155,9 @@ export function saveMemory(
     success: true,
     item: saved,
     vaultPath: saved.vaultPath ?? '',
-    openLoop: openLoopReason(saved, owningProject?.projectType),
     filePending,
     mayReplace: suggestReplaced(db, saved),
+    mayClose: suggestClosed(db, saved, openLoopUids(db, saved.project)),
   };
   if (same) {
     return {
@@ -211,7 +215,12 @@ function listMissing(wanted: MemoryItem, existing: MemoryItem, input: SaveMemory
     .filter((field) => !includesAll(existing[field], wanted[field]));
   const values = (['priority', 'routineType'] as const)
     .filter((field) => input[field] !== undefined && wanted[field] !== existing[field]);
-  return [...lists, ...values, ...(wanted.promoted && !existing.promoted ? ['status' as const] : [])];
+  return [
+    ...lists,
+    ...values,
+    ...(wanted.promoted && !existing.promoted ? ['status' as const] : []),
+    ...(wanted.openLoop && !existing.openLoop ? ['openLoop' as const] : []),
+  ];
 }
 
 function includesAll(values: string[], wanted: string[]): boolean {

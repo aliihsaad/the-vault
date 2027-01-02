@@ -1,6 +1,7 @@
 // ============================================================================
-// Vault — Closing and Snoozing Tests
-// A loop leaves the list only when someone really closed or snoozed it.
+// Vault — Opening, Closing and Snoozing Tests
+// A loop opens only on purpose, and leaves the list only when someone really
+// closed or snoozed it.
 // ============================================================================
 
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -8,29 +9,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getRawDatabase } from '../database/connection.js';
-import type { LoopOutcome } from '../rules/controlled-values.js';
-import type { ActorContext, DedicatedLoopClosure, DedicatedOpenLoop, Project, SaveMemoryInput } from '../types/index.js';
+import type { SaveMemoryInput } from '../types/index.js';
 import { Vault } from '../vault.js';
-import { isOpenLoopServiceError } from './open-loop-errors.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 
 let root: string;
 let vault: Vault;
-let actor: ActorContext;
-let shop: Project;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'vault-loop-closing-'));
   vault = new Vault(root);
   vault.initialize();
-  actor = vault.userActor('desktop');
-  shop = vault.createProject({
-    name: 'Shop',
-    projectType: 'work_project',
-    description: 'Online shop.',
-    canonicalRoot: root,
-  });
+  vault.createProject({ name: 'Shop', projectType: 'work_project', description: 'Online shop.', canonicalRoot: root });
 });
 
 afterEach(() => {
@@ -50,202 +41,63 @@ function save(title: string, overrides: Partial<SaveMemoryInput> = {}) {
   });
 }
 
-function createDedicated(key = 'checkout'): DedicatedOpenLoop {
-  return vault.createOpenLoop({
-    projectUid: shop.projectUid!,
-    title: 'Verify the checkout',
-    commitment: 'Deliver a verified checkout.',
-    deferredReason: 'Needs a later check.',
-    ownerKind: 'user',
-    ownerReference: actor.actorUid,
-    immediateNextAction: 'Run the checkout test.',
-    triggerKind: 'checkpoint',
-    triggerValue: 'next session',
-    currentEvidenceSummary: 'Not checked yet.',
-    closureCriteria: 'The checkout test passes.',
-    priority: 'high',
-    dedupeKey: key,
-    sourceContext: { source: 'test' },
-    creatingActor: actor,
-    idempotencyKey: `create-${key}`,
-  }).loop;
-}
-
-function snoozeDedicated(loop: DedicatedOpenLoop, snoozedUntil: string): DedicatedOpenLoop {
-  const requested = vault.requestLoopSnooze({
-    loopUid: loop.loopUid,
-    snoozedUntil,
-    reason: 'Waiting.',
-    requester: actor,
-    expectedVersion: loop.version,
-    idempotencyKey: `snooze-${loop.loopUid}`,
-  });
-  return vault.decideLoopSnooze({
-    requestUid: requested.request.requestUid,
-    loopUid: loop.loopUid,
-    decision: 'approved',
-    reason: 'Fine.',
-    approver: actor,
-    expectedVersion: requested.loop.version,
-    idempotencyKey: `approve-${loop.loopUid}`,
-  }).loop;
-}
-
-/** The refusal a caller gets when closing a dedicated loop as if it were a memory. */
-function refusal(loopUid: string, outcome: LoopOutcome = 'fixed'): DedicatedLoopClosure {
-  try {
-    vault.resolveLoop({ itemUid: loopUid, outcome });
-  } catch (error) {
-    if (!isOpenLoopServiceError(error)) throw error;
-    expect(error.code).toBe('DEDICATED_LOOP_NEEDS_EVIDENCE');
-    return error.details['closure'] as DedicatedLoopClosure;
-  }
-  throw new Error('The loop was closed without evidence');
-}
-
-function addEvidence(loop: DedicatedOpenLoop, kind: 'test' | 'decision', verify: boolean): DedicatedOpenLoop {
-  return vault.addLoopEvidence({
-    loopUid: loop.loopUid,
-    evidence: [{ kind, reference: 'checkout.test.ts', description: 'Passes.' }],
-    currentEvidenceSummary: 'The test passes.',
-    actor,
-    expectedVersion: loop.version,
-    idempotencyKey: `evidence-${loop.loopUid}-${loop.version}`,
-    transitionToVerification: verify,
-  }).loop;
-}
+const saveLoop = (title: string, overrides: Partial<SaveMemoryInput> = {}) =>
+  save(title, { openLoop: true, ...overrides }).item.itemUid;
+const openLoops = () => vault.listOpenLoops({ project: 'Shop' }).items.map((item) => item.itemUid);
 
 /** A clock 14 hours ahead of UTC, so the text looks later than it is. */
 function inKiritimati(moment: Date): string {
   return new Date(moment.getTime() + 14 * HOUR_MS).toISOString().replace('Z', '+14:00');
 }
 
-describe('closing a dedicated loop through the memory tools', () => {
-  it('is refused with what is missing, and changes nothing', () => {
-    const loop = createDedicated();
-    expect(refusal(loop.loopUid)).toMatchObject({
-      loopUid: loop.loopUid,
-      title: 'Verify the checkout',
-      state: 'open',
-      version: 1,
-      closureCriteria: 'The checkout test passes.',
-      needsVerification: true,
-      missingEvidence: { acceptedKinds: expect.arrayContaining(['test']) },
-    });
-    expect(vault.getDedicatedOpenLoop(loop.loopUid)).toMatchObject({ state: 'open', version: 1, evidence: [] });
+describe('opening a loop', () => {
+  it('takes the mark, when saving or later', () => {
+    const later = save('Idea').item.itemUid;
+    const marked = saveLoop('Promise');
+    expect(openLoops()).toEqual([marked]);
+
+    expect(vault.updateMemory(later, { openLoop: true })?.openLoop).toBe(true);
+    expect(openLoops().sort()).toEqual([marked, later].sort());
+    vault.updateMemory(later, { openLoop: false });
+    expect(openLoops()).toEqual([marked]);
+    expect(vault.getMemoryDetail(later)).toMatchObject({ status: 'active', nextSteps: ['Finish it'] });
   });
 
-  it('says less and less is missing as the steps are followed, until it closes', () => {
-    const loop = createDedicated();
-    const verified = addEvidence(loop, 'test', true);
-    expect(refusal(loop.loopUid)).toMatchObject({
-      state: 'verification_needed',
-      version: verified.version,
-      needsVerification: false,
-      missingEvidence: null,
-    });
-    const closed = vault.resolveOpenLoop({
-      loopUid: loop.loopUid,
-      outcome: 'fixed',
-      resolutionNote: 'Verified.',
-      verifier: actor,
-      expectedVersion: verified.version,
-      idempotencyKey: 'close',
-    });
-    expect(closed.loop.state).toBe('resolved');
-    expect(() => vault.resolveLoop({ itemUid: loop.loopUid, outcome: 'fixed' })).toThrow(/already resolved/i);
+  it('needs a next step that says what is left', () => {
+    expect(() => saveLoop('Empty', { nextSteps: [] })).toThrow(/open_loop.*next step/);
+    expect(() => saveLoop('Blank', { nextSteps: ['  '] })).toThrow(/next step/);
+    const marked = saveLoop('Promise');
+    expect(() => vault.updateMemory(marked, { nextSteps: [] })).toThrow(/next step/);
+    expect(openLoops()).toEqual([marked]);
+    expect(vault.updateMemory(marked, { nextSteps: [], openLoop: false })?.nextSteps).toEqual([]);
   });
 
-  it('asks for a decision when the work is dropped, with no verification', () => {
-    const loop = createDedicated();
-    const closure = refusal(loop.loopUid, 'wont_fix');
-    expect(closure.needsVerification).toBe(false);
-    expect(closure.missingEvidence?.acceptedKinds).toContain('decision');
-    addEvidence(loop, 'decision', false);
-    expect(refusal(loop.loopUid, 'wont_fix').missingEvidence).toBeNull();
+  it('needs a memory that is still going on', () => {
+    expect(() => saveLoop('Finished', { status: 'resolved' })).toThrow(/open_loop.*active/);
+    const closed = save('Closed').item.itemUid;
+    vault.resolveLoop({ itemUid: closed, outcome: 'fixed' });
+    expect(() => vault.updateMemory(closed, { openLoop: true })).toThrow(/open_loop.*active/);
+    expect(vault.updateMemory(closed, { openLoop: true, status: 'active' })).toMatchObject({ openLoop: true, outcome: null });
   });
 
-  it('lets a snoozed loop finish early once there is evidence', () => {
-    const loop = createDedicated();
-    const snoozed = snoozeDedicated(loop, new Date(Date.now() + 24 * HOUR_MS).toISOString());
-    expect(refusal(loop.loopUid, 'wont_fix')).toMatchObject({ state: 'snoozed', needsVerification: true });
-
-    const verified = addEvidence(snoozed, 'test', true);
-    expect(verified).toMatchObject({ state: 'verification_needed', snoozedUntil: null, resumeState: null });
+  it('is kept in the Markdown file, and only there when it is a loop', () => {
+    const read = (itemUid: string) => readFileSync(vault.getMemoryDetail(itemUid)!.vaultPath!, 'utf8');
+    expect(read(saveLoop('Promise'))).toContain('\nopen_loop: true\n');
+    expect(read(save('Idea').item.itemUid)).not.toContain('open_loop');
   });
 
-  it('is reported in a batch, while the other loops close', () => {
-    const memory = save('Memory loop').item.itemUid;
-    const stale = save('Stale loop').item.itemUid;
-    getRawDatabase()!.prepare("UPDATE memory_items SET status = 'stale' WHERE item_uid = ?").run(stale);
-    const debugging = save('Debugging', { routineType: 'debugging', nextSteps: [] }).item.itemUid;
-    const loop = createDedicated();
-
-    const result = vault.resolveLoopBatch({
-      items: [memory, loop.loopUid, stale, debugging].map((itemUid) => ({ itemUid, outcome: 'fixed' as const })),
-    });
-    expect(result.resolved).toEqual([memory, stale, debugging]);
-    expect(result.failed).toEqual([expect.objectContaining({
-      itemUid: loop.loopUid,
-      reason: 'dedicated_loop',
-      closure: expect.objectContaining({ version: 1, needsVerification: true }),
-    })]);
-    expect(vault.getOpenLoops('Shop').map((open) => open.itemUid)).toEqual([loop.loopUid]);
-  });
-});
-
-describe('snoozing', () => {
-  it('stores any time zone as UTC, for both kinds', () => {
-    const moment = new Date(Date.now() + HOUR_MS);
-    const { itemUid } = save('Memory loop').item;
-    expect(vault.updateMemory(itemUid, { snoozedUntil: inKiritimati(moment) })?.snoozedUntil).toBe(moment.toISOString());
-
-    const loop = snoozeDedicated(createDedicated(), inKiritimati(moment));
-    expect(loop.snoozedUntil).toBe(moment.toISOString());
-    expect(vault.listOpenLoops({ project: 'Shop' })).toMatchObject({ total: 0, snoozed: 2 });
+  it('is said when the same memory is saved again with the mark', () => {
+    const { item } = save('Promise');
+    const again = save('Promise', { openLoop: true });
+    expect(again).toMatchObject({ alreadySaved: true, item: { itemUid: item.itemUid, openLoop: false } });
+    expect(again.notApplied).toEqual(['openLoop']);
   });
 
-  it('refuses a moment that has passed, whatever its time zone', () => {
-    const past = inKiritimati(new Date(Date.now() - HOUR_MS));
-    const { itemUid } = save('Memory loop').item;
-    expect(() => vault.updateMemory(itemUid, { snoozedUntil: past })).toThrow(/not in the future/);
-    expect(() => vault.updateMemory(itemUid, { snoozedUntil: 'next week' })).toThrow(/YYYY-MM-DD/);
-    expect(vault.getMemoryDetail(itemUid)?.snoozedUntil).toBeNull();
-
-    const loop = createDedicated();
-    expect(() => snoozeDedicated(loop, past)).toThrow(/must be in the future/);
-    expect(vault.getDedicatedOpenLoop(loop.loopUid)?.state).toBe('open');
-  });
-
-  it('ends on time for a loop an earlier version stored in another time zone', () => {
-    const loop = snoozeDedicated(createDedicated(), new Date(Date.now() + HOUR_MS).toISOString());
-    getRawDatabase()!.prepare('UPDATE open_loops SET snoozed_until = ? WHERE loop_uid = ?')
-      .run(inKiritimati(new Date(Date.now() - HOUR_MS)), loop.loopUid);
-    expect(vault.expireDueSnoozes()).toBe(1);
-    expect(vault.getDedicatedOpenLoop(loop.loopUid)?.state).toBe('open');
-  });
-
-  it('ends when it is cleared, or when the loop is closed and opened again', () => {
-    const { itemUid } = save('Memory loop').item;
-    const tomorrow = new Date(Date.now() + 24 * HOUR_MS).toISOString();
-    vault.updateMemory(itemUid, { snoozedUntil: tomorrow });
-    expect(vault.updateMemory(itemUid, { snoozedUntil: null })?.snoozedUntil).toBeNull();
-    expect(vault.listOpenLoops({ project: 'Shop' }).total).toBe(1);
-
-    vault.updateMemory(itemUid, { snoozedUntil: tomorrow });
-    vault.resolveLoop({ itemUid, outcome: 'fixed' });
-    vault.updateMemory(itemUid, { status: 'active' });
-    expect(vault.listOpenLoops({ project: 'Shop' })).toMatchObject({ total: 1, snoozed: 0 });
-  });
-});
-
-describe('opening loops', () => {
-  it('says whether a save opened one', () => {
-    vault.createProject({ name: 'claude-code-brain', projectType: 'brain_context', memoryPurpose: 'Lessons.' });
-    expect(save('Steps').openLoop).toBe('next_steps');
-    expect(save('Debugging', { routineType: 'debugging', nextSteps: [] }).openLoop).toBe('debugging');
-    expect(save('Finished', { nextSteps: [] }).openLoop).toBeNull();
-    expect(save('Quirk', { project: 'claude-code-brain', routineType: 'debugging', nextSteps: [] }).openLoop).toBeNull();
+  it('passes on to the memory that is kept in a merge', () => {
+    const kept = save('Checkout').item.itemUid;
+    const merged = saveLoop('Checkout again');
+    vault.mergeMemoryItems(kept, merged);
+    expect(openLoops()).toEqual([kept]);
   });
 
   it('refuses to reopen next steps in a brain, by status or by promoting', () => {
@@ -255,7 +107,7 @@ describe('opening loops', () => {
       project: 'old-brain',
       targetType: 'brain_context',
       config: { memoryPurpose: 'Lessons.' },
-      actor,
+      actor: vault.userActor('desktop'),
       expectedVersion: 0,
       idempotencyKey: 'classify',
     });
@@ -265,5 +117,90 @@ describe('opening loops', () => {
     expect(vault.getMemoryDetail(itemUid)).toMatchObject({ status: 'archived', promoted: false });
     expect(vault.updateMemory(itemUid, { status: 'active', nextSteps: [] })?.status).toBe('active');
     expect(vaultPath && readFileSync(vault.getMemoryDetail(itemUid)!.vaultPath!, 'utf8')).toContain('status: active');
+  });
+});
+
+describe('closing a loop', () => {
+  it('keeps the mark, so that opening it again brings it back', () => {
+    const itemUid = saveLoop('Promise');
+    expect(vault.resolveLoop({ itemUid, outcome: 'fixed' })).toMatchObject({ status: 'resolved', outcome: 'fixed' });
+    expect(openLoops()).toEqual([]);
+    vault.updateMemory(itemUid, { status: 'active' });
+    expect(openLoops()).toEqual([itemUid]);
+  });
+
+  it('closes several at once, and names those that are not open loops', () => {
+    const loop = saveLoop('Promise');
+    const stale = saveLoop('Old promise');
+    getRawDatabase()!.prepare("UPDATE memory_items SET status = 'stale' WHERE item_uid = ?").run(stale);
+    const idea = save('Idea').item.itemUid;
+
+    const result = vault.resolveLoopBatch({
+      items: [loop, stale, idea].map((itemUid) => ({ itemUid, outcome: 'fixed' as const })),
+    });
+    expect(result.resolved).toEqual([loop, stale]);
+    expect(result.failed).toEqual([expect.objectContaining({ itemUid: idea, reason: 'not_open_loop' })]);
+  });
+});
+
+describe('what a new memory may have finished', () => {
+  const mayClose = (title: string, overrides: Partial<SaveMemoryInput> = {}) =>
+    save(title, { nextSteps: [], ...overrides }).mayClose.map(({ itemUid }) => itemUid);
+
+  it('names the open loops it links to or replaces', () => {
+    const [linked, replaced] = [saveLoop('Order emails'), saveLoop('Card payment fails')];
+    expect(mayClose('Mail templates done', { relatedItemIds: [linked] })).toEqual([linked]);
+    expect(mayClose('Payment provider changed', { supersedes: [replaced] })).toEqual([replaced]);
+  });
+
+  it('does not guess from the words: work on the same thing is mostly not the end of it', () => {
+    const subject = 'Checkout card payment';
+    saveLoop('Card payment fails at checkout', { subject });
+    expect(mayClose('Card payment at checkout fails in Safari too', { subject })).toEqual([]);
+  });
+
+  it('leaves out closed loops, other projects and text without the mark', () => {
+    const closed = saveLoop('Order emails');
+    vault.resolveLoop({ itemUid: closed, outcome: 'fixed' });
+    const elsewhere = saveLoop('Blog emails', { project: 'Blog' });
+    const idea = save('Emails could have pictures').item.itemUid;
+    expect(mayClose('Mail templates done', { relatedItemIds: [closed, elsewhere, idea] })).toEqual([]);
+  });
+
+  it('finds a loop that has gone quiet or is snoozed', () => {
+    const [quiet, snoozed] = [saveLoop('Order emails'), saveLoop('Order texts')];
+    getRawDatabase()!.prepare("UPDATE memory_items SET updated_at = '2026-01-01T00:00:00.000Z' WHERE item_uid = ?").run(quiet);
+    vault.updateMemory(snoozed, { snoozedUntil: new Date(Date.now() + 24 * HOUR_MS).toISOString() });
+    expect(mayClose('All messages done', { relatedItemIds: [quiet, snoozed] })).toEqual([quiet, snoozed]);
+  });
+});
+
+describe('snoozing', () => {
+  it('stores any time zone as UTC', () => {
+    const moment = new Date(Date.now() + HOUR_MS);
+    const itemUid = saveLoop('Promise');
+    expect(vault.updateMemory(itemUid, { snoozedUntil: inKiritimati(moment) })?.snoozedUntil).toBe(moment.toISOString());
+    expect(vault.listOpenLoops({ project: 'Shop' })).toMatchObject({ total: 0, snoozed: 1 });
+  });
+
+  it('refuses a moment that has passed, whatever its time zone', () => {
+    const itemUid = saveLoop('Promise');
+    const past = inKiritimati(new Date(Date.now() - HOUR_MS));
+    expect(() => vault.updateMemory(itemUid, { snoozedUntil: past })).toThrow(/not in the future/);
+    expect(() => vault.updateMemory(itemUid, { snoozedUntil: 'next week' })).toThrow(/YYYY-MM-DD/);
+    expect(vault.getMemoryDetail(itemUid)?.snoozedUntil).toBeNull();
+  });
+
+  it('ends when it is cleared, or when the loop is closed and opened again', () => {
+    const itemUid = saveLoop('Promise');
+    const tomorrow = new Date(Date.now() + 24 * HOUR_MS).toISOString();
+    vault.updateMemory(itemUid, { snoozedUntil: tomorrow });
+    expect(vault.updateMemory(itemUid, { snoozedUntil: null })?.snoozedUntil).toBeNull();
+    expect(openLoops()).toEqual([itemUid]);
+
+    vault.updateMemory(itemUid, { snoozedUntil: tomorrow });
+    vault.resolveLoop({ itemUid, outcome: 'fixed' });
+    vault.updateMemory(itemUid, { status: 'active' });
+    expect(vault.listOpenLoops({ project: 'Shop' })).toMatchObject({ total: 1, snoozed: 0 });
   });
 });

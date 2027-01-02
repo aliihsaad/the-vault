@@ -6,7 +6,7 @@ import type {
   GraphifyProjectBuildResult,
   GraphifyRecallContextResult,
 } from '@the-vault/core';
-import { describeRecall, gateNote, OTHER_WORDS } from './recall-replies.js';
+import { describeRecall, OTHER_WORDS } from './recall-replies.js';
 import { describeError } from './tool-errors.js';
 
 export const GRAPHIFY_MCP_TOOL_NAMES = [
@@ -358,7 +358,7 @@ export function registerGraphifyMcpTools(
 
   registerTool(
     'vault_recall_with_graph_context',
-    'Combine Vault memory recall with optional Graphify graph context, returning budgeted likely files, central nodes, paths, report snippets, freshness warnings, and next file reads. gate_note and recall are the same as the reply of vault_recall_context.',
+    'Combine Vault memory recall with optional Graphify graph context, returning budgeted likely files, central nodes, paths, report snippets, freshness warnings, and next file reads. recall is the same as the reply of vault_recall_context.',
     {
       project: z.string().describe('Project name'),
       subject: z.string().optional().describe('What the question is about'),
@@ -673,7 +673,6 @@ function formatRecallWithGraphContext(value: unknown, askedProject?: string): Re
   const context = value as GraphifyRecallContextResult;
   const graph = context.graph;
   return {
-    ...gateNote(context.recall),
     recall: describeRecall(context.recall, askedProject),
     graph: {
       used: graph.used,

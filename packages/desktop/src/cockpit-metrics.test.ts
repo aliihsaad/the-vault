@@ -51,6 +51,7 @@ function memory(overrides: Partial<VaultMemory>): VaultMemory {
     status: 'active',
     priority: 'normal',
     promoted: false,
+    openLoop: false,
     nextSteps: [],
     relatedItemIds: [],
     relatedFiles: [],
@@ -222,8 +223,8 @@ describe('cockpit metrics', () => {
   it('derives project cockpit rows from real project, workspace, log, memory, and loop inputs', () => {
     const rows = buildProjectCockpitRows({
       projects: [
-        { id: 1, name: 'the-vault', slug: 'the-vault', projectType: 'work_project', lifecycleState: 'gate_active', description: 'Memory system', createdAt: '2026-05-01T00:00:00.000Z', updatedAt: '', memoryCount: 12 },
-        { id: 2, name: 'other', slug: 'other', projectType: 'brain_context', lifecycleState: 'shadow', description: null, createdAt: '', updatedAt: '', memoryCount: 2 },
+        { id: 1, name: 'the-vault', slug: 'the-vault', projectType: 'work_project', description: 'Memory system', createdAt: '2026-05-01T00:00:00.000Z', updatedAt: '', memoryCount: 12 },
+        { id: 2, name: 'other', slug: 'other', projectType: 'brain_context', description: null, createdAt: '', updatedAt: '', memoryCount: 2 },
       ],
       momentum: [
         { name: 'the-vault', last7dCount: 5, prior7dCount: 2, delta: 3, direction: 'up', lastActivityAt: '2026-05-18T00:00:00.000Z' },
@@ -235,11 +236,8 @@ describe('cockpit metrics', () => {
       logs: [log({ project: 'the-vault' }), log({ project: 'the-vault', actionType: 'save' })],
       openLoops: [
         {
-          kind: 'memory',
-          reason: 'next_steps',
-          state: 'active',
-          version: null,
           snoozedUntil: null,
+          maybeFinishedBy: null,
           itemUid: 'loop',
           title: 'Loop',
           project: 'the-vault',
@@ -264,7 +262,6 @@ describe('cockpit metrics', () => {
       name: 'the-vault',
       slug: 'the-vault',
       projectType: 'work_project',
-      lifecycleState: 'gate_active',
       createdAt: '2026-05-01T00:00:00.000Z',
       memoryCount: 12,
       last7dCount: 5,
@@ -317,7 +314,6 @@ describe('cockpit metrics', () => {
       workspacePath: null,
       workspaceTrusted: false,
       logCount: 0,
-      lifecycleState: 'shadow' as const,
       version: 1,
       canonicalRoot: null,
     };

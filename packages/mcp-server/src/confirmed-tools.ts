@@ -156,8 +156,6 @@ function briefPlan(plan: ProjectMergePlan) {
     source_project: plan.sourceProject,
     target_project: plan.targetProject,
     memories: plan.memories,
-    dedicated_loops: plan.dedicatedLoops,
-    open_dedicated_loops: plan.openDedicatedLoops,
     relationships: plan.relationships,
     what_happens: describeProjectMerge(plan),
   };
@@ -169,7 +167,6 @@ function briefMerge(result: MergeProjectResult) {
     target_project: result.targetProject,
     source_project_deleted: true,
     moved_item_count: result.movedItemUids.length,
-    moved_loop_uids: result.movedLoopUids,
     files_relocated: result.filesRelocated,
     files_missing: result.filesMissing,
     files_waiting: result.filesWaiting,

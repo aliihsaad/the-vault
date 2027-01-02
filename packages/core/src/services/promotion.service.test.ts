@@ -43,7 +43,7 @@ describe('promotion', () => {
   }
 
   function saveLoop(input: Partial<SaveMemoryInput> = {}): MemoryItem {
-    return save({ nextSteps: ['Deploy the fix'], ...input });
+    return save({ nextSteps: ['Deploy the fix'], openLoop: true, ...input });
   }
 
   function read(itemUid: string): MemoryItem {

@@ -53,7 +53,7 @@ import {
   type GraphifyArtifactName,
   type GraphifyArtifactUrlRequest,
 } from '../src/graphify-artifact-url.js';
-import { userActions } from './user-actions.js';
+import { userActions, type OpenLoopFilters } from './user-actions.js';
 import { buildVaultCollabCommandContent } from './vault-collab-command.js';
 import {
   compareSkillReference,
@@ -1502,39 +1502,20 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('vault:getOpenLoops', (_, project?: string) => {
-    try {
-      const projectArg = typeof project === 'string' && project.trim().length > 0 ? project : undefined;
-      return { success: true, data: vault.getOpenLoops(projectArg) };
-    } catch (e: any) {
-      return { success: false, error: e.message };
-    }
-  });
+  ipcMain.handle('vault:getOpenLoops', (_, filters?: OpenLoopFilters) => runVaultOperation(
+    () => vault.getOpenLoops(filters?.project?.trim() || undefined, { includeQuiet: filters?.includeQuiet }),
+  ));
 
   ipcMain.handle('vault:countOpenLoops', (_, project?: string) => runVaultOperation(
     () => vault.countOpenLoops({ project: project?.trim() || undefined }),
   ));
 
+  ipcMain.handle('vault:listOpenLoops', (_, input) => runVaultOperation(() => vault.listOpenLoops(input)));
+
   ipcMain.handle('vault:createProject', (_, input) => runVaultOperation(() => vault.createProject(input)));
 
-  // Dedicated open loops. In a project whose gate is active, core refuses new
-  // tasks while one of them holds it.
-  ipcMain.handle('vault:createOpenLoop', (_, input) => runVaultOperation(() => asUser.createOpenLoop(input)));
-  ipcMain.handle('vault:getDedicatedOpenLoop', (_, loopUid) => runVaultOperation(() => vault.getDedicatedOpenLoop(loopUid)));
-  ipcMain.handle('vault:listDedicatedOpenLoops', (_, input) => runVaultOperation(() => vault.listDedicatedOpenLoops(input)));
-  ipcMain.handle('vault:countDedicatedOpenLoops', (_, input) => runVaultOperation(() => vault.countDedicatedOpenLoops(input)));
-  ipcMain.handle('vault:addLoopEvidence', (_, input) => runVaultOperation(() => asUser.addLoopEvidence(input)));
-  ipcMain.handle('vault:evaluateProjectGate', (_, input) => runVaultOperation(() => asUser.evaluateProjectGate(input)));
-  ipcMain.handle('vault:transitionProjectLifecycle', (_, input) => runVaultOperation(() => asUser.transitionProjectLifecycle(input)));
-  ipcMain.handle('vault:requestLoopSnooze', (_, input) => runVaultOperation(() => asUser.requestLoopSnooze(input)));
-  ipcMain.handle('vault:decideLoopSnooze', (_, input) => runVaultOperation(() => asUser.decideLoopSnooze(input)));
-  ipcMain.handle('vault:resolveOpenLoop', (_, input) => runVaultOperation(() => asUser.resolveOpenLoop(input)));
-  ipcMain.handle('vault:recoverOpenLoop', (_, input) => runVaultOperation(() => asUser.recoverOpenLoop(input)));
-  ipcMain.handle('vault:listSnoozeRequests', () => runVaultOperation(() => vault.listSnoozeRequests()));
   ipcMain.handle('vault:classifyProject', (_, input) => runVaultOperation(() => asUser.classifyProject(input)));
   ipcMain.handle('vault:convertProjectType', (_, input) => runVaultOperation(() => asUser.convertProjectType(input)));
-  ipcMain.handle('vault:inventoryLegacyLoopCandidates', (_, project) => runVaultOperation(() => vault.inventoryLegacyLoopCandidates(project)));
-  ipcMain.handle('vault:getOpenLoopShadowTelemetry', (_, project) => runVaultOperation(() => vault.getOpenLoopShadowTelemetry(project)));
 
   ipcMain.handle('vault:saveMemory', (_, input) => {
     try {
@@ -1648,6 +1629,7 @@ app.whenReady().then(() => {
   ipcMain.handle('vault:promoteMemory', (_, uid) => runVaultOperation(() => asUser.promoteMemory(uid)));
   ipcMain.handle('vault:archiveMemory', (_, uid) => runVaultOperation(() => asUser.archiveMemory(uid)));
   ipcMain.handle('vault:resolveLoop', (_, input) => runVaultOperation(() => asUser.resolveLoop(input)));
+  ipcMain.handle('vault:resolveLoopBatch', (_, input) => runVaultOperation(() => asUser.resolveLoopBatch(input)));
 
   ipcMain.handle('vault:listProjectProposals', (_, query) => {
     try {

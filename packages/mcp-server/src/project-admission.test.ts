@@ -11,7 +11,6 @@ function project(overrides: Partial<Project> = {}): Project {
     description: 'Local-first memory system',
     projectUid: 'vp_test',
     projectType: 'work_project',
-    lifecycleState: 'shadow',
     authorizationPolicyId: null,
     evidencePolicyId: null,
     classificationVersion: 1,

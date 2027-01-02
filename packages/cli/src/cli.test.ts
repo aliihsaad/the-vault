@@ -28,15 +28,6 @@ beforeAll(async () => {
     title: 'Use Postgres', project: 'Shop', memoryType: 'decision', subject: 'database', summary: 'For JSON.', supersedes: [item.itemUid],
   });
   vault.saveMemory({ title: 'Comments', project: 'Blog', memoryType: 'session', subject: 'comments', summary: 'Readers can answer.' });
-  vault.transitionProjectLifecycle({
-    project: 'Museum',
-    nextState: 'gate_active',
-    reason: 'Finish open work first.',
-    evidence: [{ kind: 'test', reference: 'suite', description: 'Passed.' }],
-    actor: vault.userActor('desktop'),
-    expectedVersion: vault.getProject('Museum')!.version,
-    idempotencyKey: 'gate-museum',
-  });
   for (let day = 1; day <= 120; day += 1) {
     vault.saveMemory({ title: `Day ${day}`, project: 'Garden', memoryType: 'session', subject: `day ${day}`, summary: `Watered bed ${day}.` });
   }
@@ -97,10 +88,12 @@ it('counts every memory, and shows the version of the program', async () => {
   expect(version.output.trim()).toBe(createRequire(import.meta.url)('../package.json').version);
 });
 
-it('says first that a project has a gate', async () => {
-  const [museum, shop] = await Promise.all([run('recall', '-p', 'museum'), run('recall', '-p', 'Shop')]);
-  expect(museum.output).toMatch(/^The gate of "Museum" is on/);
-  expect(shop.output).not.toContain('gate');
+it('opens a loop only when asked to', async () => {
+  const save = (subject: string, ...extra: string[]) =>
+    run('save', '-p', 'Museum', '-t', 'plan', '-s', subject, '--summary', subject, '--next-steps', 'Print the labels', ...extra);
+  const [idea, loop] = [await save('New labels'), await save('Old labels', '--open-loop')];
+  expect(idea.output).not.toContain('open loop');
+  expect(loop.output).toContain('It is an open loop until you close it.');
 });
 
 it('asks the questions from the activity log again', async () => {
